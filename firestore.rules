@@ -1,0 +1,971 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return isValidId(data.userId) &&
+        isValidString(data.displayName, 1, 80) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.timezone, 2, 60) &&
+        data.notificationsEnabled is bool &&
+        isOptString(data, 'photoUrl', 500) &&
+        isOptString(data, 'phone', 40) &&
+        isOptString(data, 'jobTitle', 80) &&
+        isOptString(data, 'bio', 400) &&
+        isOptString(data, 'activeTeamId', 128) &&
+        (!('skills' in data) || isValidStringList(data.skills, 15));
+    }
+
+    function isValidTeam(data) {
+      return isValidString(data.name, 2, 80) &&
+        isOptString(data, 'description', 400) &&
+        isValidString(data.timezone, 2, 60) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.adminEmail, 3, 160) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 && data.memberUids[0] is string &&
+        data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 25 && data.memberEmails[0] is string &&
+        data.weeklyTargetHours is int && data.weeklyTargetHours >= 1 && data.weeklyTargetHours <= 168 &&
+        data.allowSelfRevision is bool;
+    }
+
+    function isValidTeamMember(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.uid) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.displayName, 1, 80) &&
+        data.role in ['ADMIN', 'MEMBER'] &&
+        data.accountStatus in ['ACTIVE', 'DEACTIVATED'] &&
+        isOptString(data, 'photoUrl', 500) &&
+        isOptString(data, 'jobTitle', 80) &&
+        isOptString(data, 'bio', 500) &&
+        (!('skills' in data) || isValidStringList(data.skills, 15)) &&
+        (!('achievements' in data) || isValidStringList(data.achievements, 20)) &&
+        (!('workSamples' in data) || isValidStringList(data.workSamples, 15)) &&
+        (!('totalFinalizedPoints' in data) || (data.totalFinalizedPoints is number && data.totalFinalizedPoints >= 0 && data.totalFinalizedPoints <= 1000000));
+    }
+
+    function isValidInvitation(data) {
+      return isValidId(data.teamId) &&
+        isValidString(data.teamName, 2, 80) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.invitedName, 1, 80) &&
+        data.role == 'MEMBER' &&
+        data.status in ['PENDING', 'ACCEPTED', 'REVOKED'] &&
+        isValidId(data.adminUid) &&
+        isValidString(data.invitedByName, 1, 80);
+    }
+
+    function isValidTask(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.title, 2, 120) &&
+        isOptString(data, 'description', 2000) &&
+        isOptString(data, 'instructions', 2000) &&
+        isValidString(data.category, 1, 50) &&
+        (!('tags' in data) || isValidStringList(data.tags, 10)) &&
+        data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+        data.status in ['ASSIGNED', 'IN_PROGRESS', 'SUBMITTED', 'APPROVED', 'REJECTED', 'BLOCKED', 'CANCELLED'] &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        data.assigneeNames is list && data.assigneeNames.size() >= 1 && data.assigneeNames.size() <= 10 && data.assigneeNames[0] is string &&
+        isValidId(data.createdByUid) &&
+        isValidString(data.createdByName, 1, 80) &&
+        isValidString(data.startDate, 8, 20) &&
+        isValidString(data.dueDate, 8, 20) &&
+        isValidString(data.dueTime, 3, 12) &&
+        data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 500 &&
+        data.loggedHours is number && data.loggedHours >= 0 && data.loggedHours <= 1000 &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        isOptString(data, 'blockerReason', 500) &&
+        isOptString(data, 'cancellationReason', 500) &&
+        isOptString(data, 'latestFeedback', 1000) &&
+        isOptString(data, 'latestSubmissionSummary', 1000) &&
+        (!('assignedAtMillis' in data) || (data.assignedAtMillis is int && data.assignedAtMillis >= 0)) &&
+        (!('deadlineAtMillis' in data) || (data.deadlineAtMillis is int && data.deadlineAtMillis >= 0)) &&
+        (!('maxPoints' in data) || (data.maxPoints is number && data.maxPoints >= 0 && data.maxPoints <= 10000)) &&
+        data.archived is bool &&
+        (!('approvedAt' in data) || isValidTimestamp(data.approvedAt)) &&
+        isOptString(data, 'approvedByUid', 128) &&
+        isOptString(data, 'approvedByName', 80);
+    }
+
+    function isValidSubmission(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        data.revisionNumber is int && data.revisionNumber >= 1 && data.revisionNumber <= 1000 &&
+        isValidString(data.workCompleted, 1, 2000) &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        isOptString(data, 'explanation', 2000) &&
+        isOptString(data, 'challenges', 1000) &&
+        isOptString(data, 'blockers', 1000) &&
+        isOptString(data, 'nextAction', 1000) &&
+        data.hoursSpent is number && data.hoursSpent >= 0 && data.hoursSpent <= 500 &&
+        (!('submittedAtMillis' in data) || (data.submittedAtMillis is int && data.submittedAtMillis >= 0)) &&
+        (!('autoCalculatedPoints' in data) || (data.autoCalculatedPoints is number && data.autoCalculatedPoints >= 0 && data.autoCalculatedPoints <= 10000)) &&
+        data.reviewStatus in ['PENDING', 'APPROVED', 'REJECTED', 'CHANGES_REQUESTED'] &&
+        isOptString(data, 'reviewFeedback', 1000) &&
+        isOptString(data, 'reviewedByUid', 128) &&
+        isOptString(data, 'reviewedByName', 80) &&
+        (!('reviewedAt' in data) || isValidTimestamp(data.reviewedAt));
+    }
+
+    function isValidTaskAssignment(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidString(data.taskTitle, 1, 140) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        data.assignmentStatus in ['ASSIGNED', 'REMOVED'] &&
+        data.workStatus in ['NOT_STARTED', 'IN_PROGRESS', 'SUBMITTED', 'APPROVED', 'REJECTED', 'BLOCKED'] &&
+        data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+        data.loggedHours is number && data.loggedHours >= 0 && data.loggedHours <= 1000 &&
+        data.submissionStatus in ['NOT_SUBMITTED', 'SUBMITTED', 'RESUBMITTED'] &&
+        data.submissionCount is int && data.submissionCount >= 0 && data.submissionCount <= 1000 &&
+        data.assignedAtMillis is int && data.assignedAtMillis >= 0 &&
+        data.deadlineAtMillis is int && data.deadlineAtMillis >= 0 &&
+        data.maxPoints is number && data.maxPoints >= 0 && data.maxPoints <= 10000 &&
+        data.autoPoints is number && data.autoPoints >= 0 && data.autoPoints <= 10000 &&
+        data.finalPoints is number && data.finalPoints >= 0 && data.finalPoints <= 10000 &&
+        data.approvalStatus in ['NOT_SUBMITTED', 'PENDING', 'APPROVED', 'REJECTED', 'CHANGES_REQUESTED'] &&
+        data.proofStatus in ['NONE', 'UPLOADED'] &&
+        data.proofCount is int && data.proofCount >= 0 && data.proofCount <= 500;
+    }
+
+    function isValidTeamReport(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.title, 2, 160) &&
+        data.reportType in ['DAILY_TEAM', 'WEEKLY_TEAM', 'INDIVIDUAL_MEMBER', 'MONTHLY_TEAM', 'CUSTOM_RANGE', 'TASK_SUMMARY', 'TEAM_PERFORMANCE'] &&
+        isValidString(data.dateRangeLabel, 1, 100) &&
+        isOptString(data, 'targetMemberUid', 128) &&
+        isOptString(data, 'targetMemberName', 80) &&
+        isOptString(data, 'targetTaskId', 128) &&
+        data.taskCount is int && data.taskCount >= 0 && data.taskCount <= 10000 &&
+        data.approvedCount is int && data.approvedCount >= 0 && data.approvedCount <= 10000 &&
+        data.dailyUpdatesCount is int && data.dailyUpdatesCount >= 0 && data.dailyUpdatesCount <= 10000 &&
+        data.totalHours is number && data.totalHours >= 0 && data.totalHours <= 100000 &&
+        isValidString(data.fileName, 1, 200) &&
+        isValidId(data.generatedByUid) &&
+        isValidString(data.generatedByName, 1, 80);
+    }
+
+    function isValidPointTransaction(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidString(data.taskTitle, 1, 140) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 && data.memberUids[0] is string &&
+        data.autoPoints is number && data.autoPoints >= 0 && data.autoPoints <= 10000 &&
+        (!('manualAdjustedPoints' in data) || (data.manualAdjustedPoints is number && data.manualAdjustedPoints >= 0 && data.manualAdjustedPoints <= 10000)) &&
+        data.finalPoints is number && data.finalPoints >= 0 && data.finalPoints <= 10000 &&
+        isOptString(data, 'adjustmentReason', 500) &&
+        isOptString(data, 'adjustedByUid', 128) &&
+        isOptString(data, 'adjustedByName', 80) &&
+        data.assignedAtMillis is int && data.assignedAtMillis >= 0 &&
+        data.deadlineAtMillis is int && data.deadlineAtMillis >= 0 &&
+        data.firstSubmittedAtMillis is int && data.firstSubmittedAtMillis >= 0 &&
+        data.awardedAtMillis is int && data.awardedAtMillis >= 0;
+    }
+
+    function isValidPointAdjustment(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidString(data.taskTitle, 1, 140) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        isValidId(data.adminUid) &&
+        data.previousPoints is number && data.previousPoints >= 0 && data.previousPoints <= 10000 &&
+        data.originalAutoPoints is number && data.originalAutoPoints >= 0 && data.originalAutoPoints <= 10000 &&
+        data.adjustedPoints is number && data.adjustedPoints >= 0 && data.adjustedPoints <= 10000 &&
+        data.finalPoints is number && data.finalPoints >= 0 && data.finalPoints <= 10000 &&
+        isValidString(data.reason, 2, 500) &&
+        isValidId(data.adjustedByUid) &&
+        isValidString(data.adjustedByName, 1, 80);
+    }
+
+    function isValidComment(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidId(data.adminUid) &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        isValidId(data.authorUid) &&
+        isValidString(data.authorName, 1, 80) &&
+        data.authorRole in ['ADMIN', 'MEMBER'] &&
+        isValidString(data.body, 1, 1500) &&
+        isOptString(data, 'attachmentName', 200);
+    }
+
+    function isValidAttachment(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidId(data.adminUid) &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        isValidId(data.uploaderUid) &&
+        isValidString(data.uploaderName, 1, 80) &&
+        isValidString(data.fileName, 1, 200) &&
+        isValidString(data.mimeType, 3, 120) &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 10485760 &&
+        isOptString(data, 'previewBase64', 450000) &&
+        isOptString(data, 'submissionId', 128);
+    }
+
+    function isValidDailyUpdate(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        isValidString(data.date, 8, 20) &&
+        isValidString(data.completedToday, 1, 2000) &&
+        isOptString(data, 'workInProgress', 2000) &&
+        isOptString(data, 'pendingTasks', 2000) &&
+        isOptString(data, 'challenges', 1000) &&
+        isOptString(data, 'blockers', 1000) &&
+        isOptString(data, 'tomorrowPlan', 1500) &&
+        data.hoursWorked is number && data.hoursWorked >= 0 && data.hoursWorked <= 24 &&
+        data.revisionCount is int && data.revisionCount >= 1 && data.revisionCount <= 100 &&
+        isOptString(data, 'attachmentName', 200);
+    }
+
+    function isValidDailyRevision(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.updateId) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.memberUid) &&
+        data.revisionNumber is int && data.revisionNumber >= 1 && data.revisionNumber <= 100 &&
+        isValidString(data.completedToday, 1, 2000) &&
+        isOptString(data, 'workInProgress', 2000) &&
+        isOptString(data, 'pendingTasks', 2000) &&
+        isOptString(data, 'challenges', 1000) &&
+        isOptString(data, 'blockers', 1000) &&
+        isOptString(data, 'tomorrowPlan', 1500) &&
+        data.hoursWorked is number && data.hoursWorked >= 0 && data.hoursWorked <= 24;
+    }
+
+    function isValidAnnouncement(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.title, 2, 120) &&
+        isValidString(data.content, 2, 3000) &&
+        isValidId(data.authorUid) &&
+        isValidString(data.authorName, 1, 80) &&
+        data.priority in ['NORMAL', 'IMPORTANT', 'URGENT'] &&
+        data.pinned is bool &&
+        isOptString(data, 'expiresAtDate', 20) &&
+        isOptString(data, 'attachmentName', 200) &&
+        isValidStringList(data.readByUids, 25) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 && data.memberUids[0] is string;
+    }
+
+    function isValidNotification(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.recipientUid) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.type, 2, 50) &&
+        isValidString(data.title, 1, 120) &&
+        isValidString(data.message, 1, 500) &&
+        isValidString(data.targetType, 2, 40) &&
+        isValidString(data.targetId, 1, 128) &&
+        data.read is bool &&
+        isValidString(data.actorName, 1, 80);
+    }
+
+    function isValidActivityLog(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.actorUid) &&
+        isValidString(data.actorName, 1, 80) &&
+        data.actorRole in ['ADMIN', 'MEMBER'] &&
+        isValidString(data.action, 2, 60) &&
+        isValidString(data.targetType, 2, 40) &&
+        isValidString(data.targetId, 1, 128) &&
+        isValidString(data.targetTitle, 1, 140) &&
+        isValidString(data.details, 1, 500);
+    }
+
+    function isValidApprovalHistory(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.taskId) &&
+        isValidString(data.taskTitle, 1, 120) &&
+        isValidId(data.submissionId) &&
+        isValidId(data.memberUid) &&
+        isValidString(data.memberName, 1, 80) &&
+        isValidId(data.adminUid) &&
+        isValidId(data.reviewerUid) &&
+        isValidString(data.reviewerName, 1, 80) &&
+        data.decision in ['APPROVED', 'REJECTED', 'CHANGES_REQUESTED'] &&
+        isValidString(data.feedback, 1, 1000);
+    }
+
+    // --- COLLECTION RULES ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'timezone', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    match /teams/{teamId} {
+      allow get: if isSignedIn() && isValidId(teamId) && (
+        request.auth.uid in existing().memberUids ||
+        (hasVerifiedEmail() && request.auth.token.email in existing().memberEmails)
+      );
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.memberUids ||
+        (hasVerifiedEmail() && request.auth.token.email in resource.data.memberEmails)
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(teamId) &&
+        isValidTeam(incoming()) &&
+        incoming().adminUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().keys().hasAll(['name', 'timezone', 'adminUid', 'adminEmail', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'description', 'timezone', 'adminUid', 'adminEmail', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'createdAt', 'updatedAt']) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isSignedIn() &&
+        isValidId(teamId) &&
+        isValidTeam(incoming()) &&
+        incoming().adminUid == existing().adminUid &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) && (
+          (existing().adminUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'timezone', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'updatedAt'])) ||
+          (hasVerifiedEmail() &&
+           request.auth.token.email in existing().memberEmails &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+           request.auth.uid in incoming().memberUids &&
+           incoming().memberUids.hasAll(existing().memberUids) &&
+           incoming().memberUids.size() <= existing().memberUids.size() + 1)
+        );
+
+      allow delete: if isSignedIn() && isValidId(teamId) && existing().adminUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(memberUid) && (
+          existing().uid == request.auth.uid || existing().adminUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.uid == request.auth.uid || resource.data.adminUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(memberUid) &&
+          isValidTeamMember(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().uid == memberUid &&
+          incoming().keys().hasAll(['teamId', 'uid', 'adminUid', 'email', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'uid', 'adminUid', 'email', 'displayName', 'photoUrl', 'role', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (incoming().adminUid == request.auth.uid &&
+             incoming().uid == request.auth.uid &&
+             incoming().role == 'ADMIN' &&
+             get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid) ||
+            (incoming().uid == request.auth.uid &&
+             incoming().role == 'MEMBER' &&
+             incoming().accountStatus == 'ACTIVE' &&
+             hasVerifiedEmail() &&
+             request.auth.token.email in get(/databases/$(database)/documents/teams/$(teamId)).data.memberEmails &&
+             incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid)
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(memberUid) &&
+          isValidTeamMember(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().uid == existing().uid &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (existing().adminUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
+            (existing().uid == request.auth.uid &&
+             existing().accountStatus == 'ACTIVE' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(memberUid) && existing().adminUid == request.auth.uid;
+      }
+
+      match /invitations/{inviteId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && (
+          existing().adminUid == request.auth.uid ||
+          (hasVerifiedEmail() && existing().email == request.auth.token.email)
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid ||
+          (hasVerifiedEmail() && resource.data.email == request.auth.token.email)
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(inviteId) &&
+          isValidInvitation(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().role == 'MEMBER' &&
+          incoming().status == 'PENDING' &&
+          incoming().keys().hasAll(['teamId', 'teamName', 'email', 'invitedName', 'role', 'status', 'adminUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'teamName', 'email', 'invitedName', 'role', 'status', 'adminUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(inviteId) &&
+          isValidInvitation(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (existing().adminUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'invitedName', 'updatedAt'])) ||
+            (hasVerifiedEmail() &&
+             existing().email == request.auth.token.email &&
+             existing().status == 'PENDING' &&
+             incoming().status == 'ACCEPTED' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && existing().adminUid == request.auth.uid;
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && (
+          existing().adminUid == request.auth.uid ||
+          request.auth.uid in existing().assigneeUids
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid ||
+          request.auth.uid in resource.data.assigneeUids
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'ASSIGNED' &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'category', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'archived', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(taskId) &&
+          isValidTask(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (existing().adminUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt'])) ||
+            (request.auth.uid in existing().assigneeUids &&
+             existing().status != 'APPROVED' &&
+             existing().status != 'CANCELLED' &&
+             incoming().status in ['IN_PROGRESS', 'SUBMITTED', 'BLOCKED'] &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'loggedHours', 'blockerReason', 'latestSubmissionSummary', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && existing().adminUid == request.auth.uid;
+
+        match /submissions/{submissionId} {
+          allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(submissionId) && (
+            existing().adminUid == request.auth.uid ||
+            existing().memberUid == request.auth.uid ||
+            request.auth.uid in existing().assigneeUids
+          );
+          allow list: if isSignedIn() && (
+            resource.data.adminUid == request.auth.uid ||
+            resource.data.memberUid == request.auth.uid ||
+            request.auth.uid in resource.data.assigneeUids
+          );
+
+          allow create: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(taskId) &&
+            isValidId(submissionId) &&
+            isValidSubmission(incoming()) &&
+            incoming().teamId == teamId &&
+            incoming().taskId == taskId &&
+            incoming().memberUid == request.auth.uid &&
+            incoming().reviewStatus == 'PENDING' &&
+            incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'memberUid', 'memberName', 'assigneeUids', 'revisionNumber', 'workCompleted', 'progressPercent', 'hoursSpent', 'reviewStatus', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'memberUid', 'memberName', 'assigneeUids', 'revisionNumber', 'workCompleted', 'progressPercent', 'explanation', 'challenges', 'blockers', 'nextAction', 'hoursSpent', 'submittedAtMillis', 'autoCalculatedPoints', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+            isValidTimestamp(incoming().createdAt) &&
+            isValidTimestamp(incoming().updatedAt) &&
+            request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids &&
+            incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.adminUid;
+
+          allow update: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(taskId) &&
+            isValidId(submissionId) &&
+            isValidSubmission(incoming()) &&
+            existing().adminUid == request.auth.uid &&
+            existing().reviewStatus != 'APPROVED' &&
+            incoming().teamId == existing().teamId &&
+            incoming().taskId == existing().taskId &&
+            incoming().adminUid == existing().adminUid &&
+            incoming().memberUid == existing().memberUid &&
+            incoming().createdAt == existing().createdAt &&
+            isValidTimestamp(incoming().updatedAt) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['autoCalculatedPoints', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt']);
+
+          allow delete: if false;
+        }
+
+        match /comments/{commentId} {
+          allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(commentId) && (
+            existing().adminUid == request.auth.uid || request.auth.uid in existing().assigneeUids
+          );
+          allow list: if isSignedIn() && (
+            resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids
+          );
+
+          allow create: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(taskId) &&
+            isValidId(commentId) &&
+            isValidComment(incoming()) &&
+            incoming().teamId == teamId &&
+            incoming().taskId == taskId &&
+            incoming().authorUid == request.auth.uid &&
+            incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'authorUid', 'authorName', 'authorRole', 'body', 'createdAt']) &&
+            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'authorUid', 'authorName', 'authorRole', 'body', 'attachmentName', 'createdAt']) &&
+            isValidTimestamp(incoming().createdAt) && (
+              get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.adminUid == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids
+            );
+
+          allow update, delete: if false;
+        }
+
+        match /attachments/{attachmentId} {
+          allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(attachmentId) && (
+            existing().adminUid == request.auth.uid || request.auth.uid in existing().assigneeUids
+          );
+          allow list: if isSignedIn() && (
+            resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids
+          );
+
+          allow create: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(taskId) &&
+            isValidId(attachmentId) &&
+            isValidAttachment(incoming()) &&
+            incoming().teamId == teamId &&
+            incoming().taskId == taskId &&
+            incoming().uploaderUid == request.auth.uid &&
+            incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'createdAt']) &&
+            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'previewBase64', 'submissionId', 'createdAt']) &&
+            isValidTimestamp(incoming().createdAt) && (
+              get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.adminUid == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids
+            );
+
+          allow update: if false;
+          allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(attachmentId) && (
+            existing().adminUid == request.auth.uid || existing().uploaderUid == request.auth.uid
+          );
+        }
+      }
+
+      match /daily_updates/{updateId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && (
+          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(updateId) &&
+          isValidDailyUpdate(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().memberUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'memberUid', 'memberName', 'date', 'completedToday', 'hoursWorked', 'revisionCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'memberUid', 'memberName', 'date', 'completedToday', 'workInProgress', 'pendingTasks', 'challenges', 'blockers', 'tomorrowPlan', 'hoursWorked', 'revisionCount', 'attachmentName', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids &&
+          incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(updateId) &&
+          isValidDailyUpdate(incoming()) &&
+          existing().memberUid == request.auth.uid &&
+          incoming().teamId == existing().teamId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().date == existing().date &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.allowSelfRevision == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['completedToday', 'workInProgress', 'pendingTasks', 'challenges', 'blockers', 'tomorrowPlan', 'hoursWorked', 'revisionCount', 'attachmentName', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && existing().adminUid == request.auth.uid;
+
+        match /revisions/{revId} {
+          allow get: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && isValidId(revId) && (
+            existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+          );
+          allow list: if isSignedIn() && (
+            resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+          );
+
+          allow create: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(updateId) &&
+            isValidId(revId) &&
+            isValidDailyRevision(incoming()) &&
+            incoming().teamId == teamId &&
+            incoming().updateId == updateId &&
+            incoming().memberUid == request.auth.uid &&
+            incoming().keys().hasAll(['teamId', 'updateId', 'adminUid', 'memberUid', 'revisionNumber', 'completedToday', 'hoursWorked', 'createdAt']) &&
+            incoming().keys().hasOnly(['teamId', 'updateId', 'adminUid', 'memberUid', 'revisionNumber', 'completedToday', 'workInProgress', 'pendingTasks', 'challenges', 'blockers', 'tomorrowPlan', 'hoursWorked', 'createdAt']) &&
+            isValidTimestamp(incoming().createdAt) &&
+            get(/databases/$(database)/documents/teams/$(teamId)/daily_updates/$(updateId)).data.memberUid == request.auth.uid;
+
+          allow update, delete: if false;
+        }
+      }
+
+      match /announcements/{announcementId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(announcementId) && (
+          existing().adminUid == request.auth.uid || request.auth.uid in existing().memberUids
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.memberUids
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(announcementId) &&
+          isValidAnnouncement(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'content', 'authorUid', 'authorName', 'priority', 'pinned', 'readByUids', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'content', 'authorUid', 'authorName', 'priority', 'pinned', 'expiresAtDate', 'attachmentName', 'readByUids', 'memberUids', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(announcementId) &&
+          isValidAnnouncement(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (existing().adminUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'priority', 'pinned', 'expiresAtDate', 'attachmentName', 'memberUids', 'readByUids', 'updatedAt'])) ||
+            (request.auth.uid in existing().memberUids &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']) &&
+             request.auth.uid in incoming().readByUids &&
+             incoming().readByUids.hasAll(existing().readByUids))
+          );
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(announcementId) && existing().adminUid == request.auth.uid;
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(notificationId) && existing().recipientUid == request.auth.uid;
+        allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(notificationId) &&
+          isValidNotification(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().keys().hasAll(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(notificationId) &&
+          isValidNotification(incoming()) &&
+          existing().recipientUid == request.auth.uid &&
+          incoming().teamId == existing().teamId &&
+          incoming().recipientUid == existing().recipientUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(notificationId) && (
+          existing().recipientUid == request.auth.uid || existing().adminUid == request.auth.uid
+        );
+      }
+
+      match /task_assignments/{assignmentId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(assignmentId) && (
+          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(assignmentId) &&
+          isValidTaskAssignment(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'autoPoints', 'finalPoints', 'approvalStatus', 'proofStatus', 'proofCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberEmail', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'latestSubmissionId', 'latestSubmissionSummary', 'blockerReason', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAt', 'firstSubmittedAtMillis', 'lastSubmittedAt', 'lastSubmittedAtMillis', 'timeTakenMillis', 'maxPoints', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'adjustedAtMillis', 'approvalStatus', 'latestFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'proofStatus', 'proofCount', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(assignmentId) &&
+          isValidTaskAssignment(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().taskId == existing().taskId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (existing().adminUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['taskTitle', 'memberName', 'memberEmail', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'latestSubmissionId', 'latestSubmissionSummary', 'blockerReason', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAt', 'firstSubmittedAtMillis', 'lastSubmittedAt', 'lastSubmittedAtMillis', 'timeTakenMillis', 'maxPoints', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'adjustedAtMillis', 'approvalStatus', 'latestFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'proofStatus', 'proofCount', 'updatedAt'])) ||
+            (existing().memberUid == request.auth.uid &&
+             existing().assignmentStatus == 'ASSIGNED' &&
+             existing().approvalStatus != 'APPROVED' &&
+             incoming().workStatus in ['NOT_STARTED', 'IN_PROGRESS', 'SUBMITTED', 'BLOCKED'] &&
+             incoming().approvalStatus in ['NOT_SUBMITTED', 'PENDING'] &&
+             incoming().finalPoints == existing().finalPoints &&
+             (!('firstSubmittedAtMillis' in existing()) || existing().firstSubmittedAtMillis <= 0 || incoming().firstSubmittedAtMillis == existing().firstSubmittedAtMillis) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'latestSubmissionId', 'latestSubmissionSummary', 'blockerReason', 'firstSubmittedAt', 'firstSubmittedAtMillis', 'lastSubmittedAt', 'lastSubmittedAtMillis', 'timeTakenMillis', 'autoPoints', 'approvalStatus', 'proofStatus', 'proofCount', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(assignmentId) &&
+          existing().adminUid == request.auth.uid &&
+          existing().approvalStatus != 'APPROVED';
+      }
+
+      match /activity_logs/{logId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(logId) && (
+          existing().adminUid == request.auth.uid || existing().actorUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || resource.data.actorUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(logId) &&
+          isValidActivityLog(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'targetTitle', 'details', 'createdAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'targetTitle', 'details', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids &&
+          incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid;
+
+        allow update, delete: if false;
+      }
+
+      match /approval_history/{historyId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(historyId) && (
+          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(historyId) &&
+          isValidApprovalHistory(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().reviewerUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'submissionId', 'memberUid', 'memberName', 'adminUid', 'reviewerUid', 'reviewerName', 'decision', 'feedback', 'createdAt']) &&
+          incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'submissionId', 'memberUid', 'memberName', 'adminUid', 'reviewerUid', 'reviewerName', 'decision', 'feedback', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update, delete: if false;
+      }
+
+      match /reports/{reportId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && existing().adminUid == request.auth.uid;
+        allow list: if isSignedIn() && resource.data.adminUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(reportId) &&
+          isValidTeamReport(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().generatedByUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'reportType', 'dateRangeLabel', 'taskCount', 'approvedCount', 'dailyUpdatesCount', 'totalHours', 'fileName', 'generatedByUid', 'generatedByName', 'createdAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'reportType', 'dateRangeLabel', 'targetMemberUid', 'targetMemberName', 'targetTaskId', 'taskCount', 'approvedCount', 'dailyUpdatesCount', 'totalHours', 'fileName', 'generatedByUid', 'generatedByName', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && existing().adminUid == request.auth.uid && existing().teamId == teamId;
+      }
+
+      match /point_transactions/{txId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(txId) && (
+          existing().adminUid == request.auth.uid || request.auth.uid in existing().memberUids
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.memberUids
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(txId) &&
+          isValidPointTransaction(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberUids', 'autoPoints', 'finalPoints', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAtMillis', 'awardedAtMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberUids', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAtMillis', 'awardedAtMillis', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(txId) &&
+          isValidPointTransaction(incoming()) &&
+          existing().adminUid == request.auth.uid &&
+          incoming().teamId == existing().teamId &&
+          incoming().taskId == existing().taskId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().assignedAtMillis == existing().assignedAtMillis &&
+          incoming().deadlineAtMillis == existing().deadlineAtMillis &&
+          incoming().firstSubmittedAtMillis == existing().firstSubmittedAtMillis &&
+          incoming().awardedAtMillis == existing().awardedAtMillis &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['taskTitle', 'memberName', 'memberUids', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /point_adjustments/{adjustmentId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(adjustmentId) && (
+          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(adjustmentId) &&
+          isValidPointAdjustment(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == request.auth.uid &&
+          incoming().adjustedByUid == request.auth.uid &&
+          incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'memberUid', 'memberName', 'adminUid', 'previousPoints', 'originalAutoPoints', 'adjustedPoints', 'finalPoints', 'reason', 'adjustedByUid', 'adjustedByName', 'createdAt']) &&
+          incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'memberUid', 'memberName', 'adminUid', 'previousPoints', 'originalAutoPoints', 'adjustedPoints', 'finalPoints', 'reason', 'adjustedByUid', 'adjustedByName', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

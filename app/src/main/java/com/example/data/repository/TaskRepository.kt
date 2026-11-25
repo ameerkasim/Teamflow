@@ -1,0 +1,1712 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.R
+import com.example.data.firebase.OperationType
+import com.example.data.firebase.handleFirestoreError
+import com.example.data.firebase.unwrapFirestoreError
+import com.example.data.model.AccountStatus
+import com.example.data.model.ApprovalHistory
+import com.example.data.model.AssignmentStatus
+import com.example.data.model.AssignmentSubmissionStatus
+import com.example.data.model.AssignmentWorkStatus
+import com.example.data.model.DailyUpdate
+import com.example.data.model.DailyUpdateRevision
+import com.example.data.model.MemberRole
+import com.example.data.model.PointAdjustment
+import com.example.data.model.PointTransaction
+import com.example.data.model.ProofStatus
+import com.example.data.model.SubmissionReviewStatus
+import com.example.data.model.TaskAssignment
+import com.example.data.model.TaskAttachment
+import com.example.data.model.TaskComment
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.TaskStatus
+import com.example.data.model.TaskSubmission
+import com.example.data.model.Team
+import com.example.data.model.TeamMember
+import com.example.util.IstTime
+import com.example.util.PointsCalculator
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class TaskRepository(
+    private val db: FirebaseFirestore,
+    private val teamRepository: TeamRepository,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        teamRepository = TeamRepository(context.applicationContext)
+    )
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    fun observeTasks(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskItem>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/tasks"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereArrayContains("assigneeUids", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    fun observeTask(teamId: String, taskId: String, currentUid: String): Flow<TaskItem?> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "teams/$teamId/tasks/$taskId"
+        db.document(path)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObject(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.GET, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    suspend fun createTask(
+        team: Team,
+        title: String,
+        description: String?,
+        instructions: String?,
+        category: String,
+        tags: List<String>,
+        priority: TaskPriority,
+        assignees: List<TeamMember>,
+        startDate: String,
+        dueDate: String,
+        dueTime: String,
+        estimatedHours: Double,
+        createdByName: String
+    ): Result<String> {
+        val path = "teams/${team.id}/tasks"
+        return try {
+            val uid = requireUserId()
+            check(uid == team.adminUid) { "Only admin can create tasks." }
+            val cleanTitle = title.trim()
+            require(cleanTitle.length in 2..120) { "Task title must be 2 to 120 characters." }
+            require(assignees.isNotEmpty()) { "Select at least one team member." }
+
+            val taskRef = db.collection(path).document()
+            val selectedAssignees = assignees
+                .distinctBy { it.uid }
+                .filter { it.parsedRole == MemberRole.MEMBER && it.parsedStatus == AccountStatus.ACTIVE }
+                .take(10)
+            require(selectedAssignees.isNotEmpty()) {
+                "Select at least one active team member (Admins cannot be assigned)."
+            }
+
+            val initialAssignedAt = System.currentTimeMillis()
+            val deadlineMillis = IstTime.parseIstDateTimeToMillis(dueDate, dueTime.ifBlank { "18:00" })
+            val initialMaxPoints = PointsCalculator.calculateMaxPoints(initialAssignedAt, deadlineMillis)
+
+            val task = TaskItem(
+                teamId = team.id,
+                adminUid = uid,
+                title = cleanTitle,
+                description = description?.trim()?.takeIf { it.isNotBlank() },
+                instructions = instructions?.trim()?.takeIf { it.isNotBlank() },
+                category = category.trim().ifBlank { "General" }.take(50),
+                tags = tags.map { it.trim() }.filter { it.isNotBlank() }.take(10),
+                priority = priority.name,
+                status = TaskStatus.ASSIGNED.name,
+                assigneeUids = selectedAssignees.map { it.uid },
+                assigneeNames = selectedAssignees.map { it.displayName },
+                createdByUid = uid,
+                createdByName = createdByName.ifBlank { "Admin" },
+                startDate = startDate,
+                dueDate = dueDate,
+                dueTime = dueTime.ifBlank { "18:00" },
+                estimatedHours = estimatedHours.coerceIn(0.0, 500.0),
+                assignedAtMillis = initialAssignedAt,
+                deadlineAtMillis = deadlineMillis,
+                maxPoints = initialMaxPoints
+            )
+            taskRef.set(task.toCreateMap()).await()
+
+            val createdSnap = runCatching { taskRef.get().await() }.getOrNull()
+            val serverAssignedAt = createdSnap?.getTimestamp("createdAt")?.toDate()?.time ?: initialAssignedAt
+            val authoritativeMaxPoints = PointsCalculator.calculateMaxPoints(serverAssignedAt, deadlineMillis)
+            if (serverAssignedAt != initialAssignedAt || authoritativeMaxPoints != initialMaxPoints) {
+                runCatching {
+                    taskRef.update(
+                        mapOf(
+                            "assignedAtMillis" to serverAssignedAt,
+                            "maxPoints" to authoritativeMaxPoints,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            for (member in selectedAssignees) {
+                val assignmentRef = db.collection("teams").document(team.id)
+                    .collection("task_assignments").document("${taskRef.id}_${member.uid}")
+                val assignment = TaskAssignment(
+                    teamId = team.id,
+                    taskId = taskRef.id,
+                    taskTitle = cleanTitle,
+                    adminUid = uid,
+                    memberUid = member.uid,
+                    memberName = member.displayName,
+                    memberEmail = member.email,
+                    assignmentStatus = AssignmentStatus.ASSIGNED.name,
+                    workStatus = AssignmentWorkStatus.NOT_STARTED.name,
+                    progressPercent = 0L,
+                    loggedHours = 0.0,
+                    submissionStatus = AssignmentSubmissionStatus.NOT_SUBMITTED.name,
+                    submissionCount = 0L,
+                    assignedAtMillis = serverAssignedAt,
+                    deadlineAtMillis = deadlineMillis,
+                    maxPoints = authoritativeMaxPoints,
+                    autoPoints = 0.0,
+                    finalPoints = 0.0,
+                    approvalStatus = "NOT_SUBMITTED",
+                    proofStatus = ProofStatus.NONE.name,
+                    proofCount = 0L
+                )
+                assignmentRef.set(assignment.toCreateMap()).await()
+
+                if (member.uid != uid) {
+                    teamRepository.createNotificationInternal(
+                        teamId = team.id,
+                        recipientUid = member.uid,
+                        adminUid = uid,
+                        type = "TASK_ASSIGNED",
+                        title = "New Task Assigned: $cleanTitle",
+                        message = "Priority: ${priority.label} • Due $dueDate at $dueTime • Max ${PointsCalculator.formatPoints(authoritativeMaxPoints)}",
+                        targetType = "TASK",
+                        targetId = taskRef.id,
+                        actorName = createdByName
+                    )
+                }
+            }
+
+            teamRepository.logActivityInternal(
+                teamId = team.id,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = createdByName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "TASK_CREATED",
+                targetType = "TASK",
+                targetId = taskRef.id,
+                targetTitle = cleanTitle,
+                details = "Assigned to ${selectedAssignees.joinToString { it.displayName }} (Due $dueDate)"
+            )
+            Result.success(taskRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTaskByAdmin(
+        task: TaskItem,
+        title: String,
+        description: String?,
+        instructions: String?,
+        category: String,
+        tags: List<String>,
+        priority: TaskPriority,
+        assignees: List<TeamMember>,
+        startDate: String,
+        dueDate: String,
+        dueTime: String,
+        estimatedHours: Double,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == task.adminUid) { "Only admin can edit task settings." }
+            val cleanTitle = title.trim()
+            require(cleanTitle.length in 2..120) { "Task title must be 2 to 120 characters." }
+
+            val selected = assignees
+                .distinctBy { it.uid }
+                .filter { it.parsedRole == MemberRole.MEMBER && it.parsedStatus == AccountStatus.ACTIVE }
+                .take(10)
+            require(selected.isNotEmpty()) { "Select at least one active team member." }
+
+            // Preserve original assignedAt timestamp when editing task
+            val assignedAt = PointsCalculator.effectiveAssignedAtMillis(task)
+            val newDeadline = IstTime.parseIstDateTimeToMillis(dueDate, dueTime.ifBlank { "18:00" })
+            val newMaxPoints = PointsCalculator.calculateMaxPoints(assignedAt, newDeadline)
+
+            val updates = buildMap<String, Any> {
+                put("title", cleanTitle)
+                description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(2000)) }
+                instructions?.trim()?.takeIf { it.isNotBlank() }?.let { put("instructions", it.take(2000)) }
+                put("category", category.trim().ifBlank { "General" }.take(50))
+                put("tags", tags.map { it.trim() }.filter { it.isNotBlank() }.take(10))
+                put("priority", priority.name)
+                put("assigneeUids", selected.map { it.uid })
+                put("assigneeNames", selected.map { it.displayName })
+                put("startDate", startDate.take(20))
+                put("dueDate", dueDate.take(20))
+                put("dueTime", dueTime.take(12))
+                put("estimatedHours", estimatedHours.coerceIn(0.0, 500.0))
+                put("assignedAtMillis", assignedAt)
+                put("deadlineAtMillis", newDeadline)
+                put("maxPoints", newMaxPoints)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(path).update(updates).await()
+
+            // Sync independent TaskAssignment docs without resetting submission timestamps
+            val selectedUids = selected.map { it.uid }.toSet()
+            val assignCol = db.collection("teams").document(task.teamId).collection("task_assignments")
+            for (member in selected) {
+                val aRef = assignCol.document("${task.id}_${member.uid}")
+                val snap = aRef.get().await()
+                if (snap.exists()) {
+                    val firstSubMs = snap.getLong("firstSubmittedAtMillis") ?: 0L
+                    val recalculatedAuto = if (firstSubMs > 0L) {
+                        PointsCalculator.calculateAutoEarnedPoints(assignedAt, newDeadline, firstSubMs)
+                    } else 0.0
+                    val updateMap = buildMap<String, Any> {
+                        put("taskTitle", cleanTitle)
+                        put("memberName", member.displayName)
+                        put("assignmentStatus", AssignmentStatus.ASSIGNED.name)
+                        put("deadlineAtMillis", newDeadline)
+                        put("maxPoints", newMaxPoints)
+                        if (firstSubMs > 0L) {
+                            put("autoPoints", recalculatedAuto)
+                        }
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    aRef.update(updateMap).await()
+                } else {
+                    val assignment = TaskAssignment(
+                        teamId = task.teamId,
+                        taskId = task.id,
+                        taskTitle = cleanTitle,
+                        adminUid = uid,
+                        memberUid = member.uid,
+                        memberName = member.displayName,
+                        memberEmail = member.email,
+                        assignmentStatus = AssignmentStatus.ASSIGNED.name,
+                        workStatus = AssignmentWorkStatus.NOT_STARTED.name,
+                        progressPercent = 0L,
+                        loggedHours = 0.0,
+                        submissionStatus = AssignmentSubmissionStatus.NOT_SUBMITTED.name,
+                        submissionCount = 0L,
+                        assignedAtMillis = assignedAt,
+                        deadlineAtMillis = newDeadline,
+                        maxPoints = newMaxPoints,
+                        autoPoints = 0.0,
+                        finalPoints = 0.0,
+                        approvalStatus = "NOT_SUBMITTED",
+                        proofStatus = ProofStatus.NONE.name,
+                        proofCount = 0L
+                    )
+                    aRef.set(assignment.toCreateMap()).await()
+                }
+            }
+
+            // Mark unselected previous assignees as REMOVED if not yet approved
+            val removedUids = task.assigneeUids.filter { it !in selectedUids }
+            for (removedUid in removedUids) {
+                val aRef = assignCol.document("${task.id}_$removedUid")
+                val snap = aRef.get().await()
+                if (snap.exists() && snap.getString("approvalStatus") != SubmissionReviewStatus.APPROVED.name) {
+                    aRef.update(
+                        mapOf(
+                            "assignmentStatus" to AssignmentStatus.REMOVED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "TASK_UPDATED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = cleanTitle,
+                details = "Updated task details, deadline ($dueDate), or assignees"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun memberUpdateTaskStatus(
+        task: TaskItem,
+        newStatus: TaskStatus,
+        progressPercent: Long,
+        loggedHours: Double,
+        blockerReason: String?,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            require(newStatus in setOf(TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED)) {
+                "Members can only set In Progress or Blocked here."
+            }
+            if (newStatus == TaskStatus.BLOCKED) {
+                require(!blockerReason.isNullOrBlank()) { "Please provide a blocker reason." }
+            }
+
+            // Update ONLY calling member's TaskAssignment independently
+            val assignRef = db.collection("teams").document(task.teamId)
+                .collection("task_assignments").document("${task.id}_$uid")
+            val assignSnap = runCatching { assignRef.get().await() }.getOrNull()
+            if (assignSnap != null && assignSnap.exists() &&
+                assignSnap.getString("approvalStatus") != SubmissionReviewStatus.APPROVED.name
+            ) {
+                val assignUpdates = buildMap<String, Any> {
+                    put(
+                        "workStatus",
+                        if (newStatus == TaskStatus.BLOCKED) AssignmentWorkStatus.BLOCKED.name
+                        else AssignmentWorkStatus.IN_PROGRESS.name
+                    )
+                    put("progressPercent", progressPercent.coerceIn(0L, 100L))
+                    put("loggedHours", loggedHours.coerceIn(0.0, 1000.0))
+                    blockerReason?.trim()?.takeIf { it.isNotBlank() }?.let { put("blockerReason", it.take(500)) }
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                assignRef.update(assignUpdates).await()
+            }
+
+            val updates = buildMap<String, Any> {
+                put("status", newStatus.name)
+                put("progressPercent", progressPercent.coerceIn(0L, 100L))
+                put("loggedHours", loggedHours.coerceIn(0.0, 1000.0))
+                blockerReason?.trim()?.takeIf { it.isNotBlank() }?.let { put("blockerReason", it.take(500)) }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(path).update(updates).await()
+
+            if (newStatus == TaskStatus.BLOCKED && task.adminUid != uid) {
+                teamRepository.createNotificationInternal(
+                    teamId = task.teamId,
+                    recipientUid = task.adminUid,
+                    adminUid = task.adminUid,
+                    type = "TASK_UPDATED",
+                    title = "Task Blocked: ${task.title}",
+                    message = blockerReason?.trim()?.take(200) ?: "Blocker reported by $actorName",
+                    targetType = "TASK",
+                    targetId = task.id,
+                    actorName = actorName
+                )
+            }
+
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = task.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.MEMBER.name,
+                action = if (newStatus == TaskStatus.BLOCKED) "TASK_BLOCKED" else "TASK_PROGRESS_UPDATED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "Status -> ${newStatus.label}, Progress ${progressPercent}%"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun archiveTask(task: TaskItem, archived: Boolean, actorName: String): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == task.adminUid) { "Only admin can archive tasks." }
+            db.document(path).update(
+                mapOf(
+                    "archived" to archived,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.ADMIN.name,
+                action = if (archived) "TASK_ARCHIVED" else "TASK_UNARCHIVED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = if (archived) "Archived task" else "Restored archived task"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelTask(task: TaskItem, reason: String, actorName: String): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == task.adminUid) { "Only admin can cancel tasks." }
+            val cleanReason = reason.trim()
+            require(cleanReason.isNotBlank()) { "Please enter a cancellation reason." }
+            db.document(path).update(
+                mapOf(
+                    "status" to TaskStatus.CANCELLED.name,
+                    "cancellationReason" to cleanReason.take(500),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "TASK_CANCELLED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "Cancelled: ${cleanReason.take(200)}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTask(task: TaskItem, actorName: String): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == task.adminUid) { "Only admin can delete tasks." }
+            db.document(path).delete().await()
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "TASK_DELETED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "Deleted task ${task.title}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSubmissions(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskSubmission>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/tasks/$taskId/submissions"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereArrayContains("assigneeUids", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(TaskSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.revisionNumber }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    suspend fun fetchSubmissionsForTask(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): List<TaskSubmission> {
+        val path = "teams/$teamId/tasks/$taskId/submissions"
+        return try {
+            val query = if (isAdmin) {
+                db.collection(path).whereEqualTo("adminUid", currentUid)
+            } else {
+                db.collection(path).whereArrayContains("assigneeUids", currentUid)
+            }
+            query.get().await()
+                .toObjects(TaskSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.revisionNumber }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            emptyList()
+        }
+    }
+
+    suspend fun submitTaskWork(
+        task: TaskItem,
+        memberName: String,
+        revisionNumber: Long,
+        workCompleted: String,
+        progressPercent: Long,
+        explanation: String?,
+        challenges: String?,
+        blockers: String?,
+        nextAction: String?,
+        hoursSpent: Double
+    ): Result<String> {
+        val path = "teams/${task.teamId}/tasks/${task.id}/submissions"
+        return try {
+            val uid = requireUserId()
+            val cleanWork = workCompleted.trim()
+            require(cleanWork.length in 1..2000) { "Work completed summary is required." }
+
+            val initialSubMillis = System.currentTimeMillis()
+            val assignedAt = PointsCalculator.effectiveAssignedAtMillis(task)
+            val deadlineAt = PointsCalculator.effectiveDeadlineAtMillis(task)
+
+            // Check existing assignment to preserve original firstSubmittedAtMillis on resubmission
+            val assignRef = db.collection("teams").document(task.teamId)
+                .collection("task_assignments").document("${task.id}_$uid")
+            val assignSnap = runCatching { assignRef.get().await() }.getOrNull()
+            val existingFirstSub = assignSnap?.getLong("firstSubmittedAtMillis") ?: 0L
+
+            val subRef = db.collection(path).document()
+            val tentativeFirstSub = if (existingFirstSub > 0L) existingFirstSub else initialSubMillis
+            val tentativeAutoPts = PointsCalculator.calculateAutoEarnedPoints(
+                assignedAtMillis = assignedAt,
+                deadlineAtMillis = deadlineAt,
+                firstValidSubmissionAtMillis = tentativeFirstSub
+            )
+
+            val submission = TaskSubmission(
+                teamId = task.teamId,
+                taskId = task.id,
+                adminUid = task.adminUid,
+                memberUid = uid,
+                memberName = memberName.ifBlank { "Member" },
+                assigneeUids = task.assigneeUids,
+                revisionNumber = revisionNumber.coerceIn(1L, 1000L),
+                workCompleted = cleanWork,
+                progressPercent = progressPercent.coerceIn(0L, 100L),
+                explanation = explanation?.trim()?.takeIf { it.isNotBlank() },
+                challenges = challenges?.trim()?.takeIf { it.isNotBlank() },
+                blockers = blockers?.trim()?.takeIf { it.isNotBlank() },
+                nextAction = nextAction?.trim()?.takeIf { it.isNotBlank() },
+                hoursSpent = hoursSpent.coerceIn(0.0, 500.0),
+                submittedAtMillis = initialSubMillis,
+                autoCalculatedPoints = tentativeAutoPts,
+                reviewStatus = SubmissionReviewStatus.PENDING.name
+            )
+            subRef.set(submission.toCreateMap()).await()
+
+            // Authoritative server submission timestamp
+            val subSnap = runCatching { subRef.get().await() }.getOrNull()
+            val serverSubMillis = subSnap?.getTimestamp("createdAt")?.toDate()?.time ?: initialSubMillis
+            val firstSubMillis = if (existingFirstSub > 0L) existingFirstSub else serverSubMillis
+            val autoPoints = PointsCalculator.calculateAutoEarnedPoints(
+                assignedAtMillis = assignedAt,
+                deadlineAtMillis = deadlineAt,
+                firstValidSubmissionAtMillis = firstSubMillis
+            )
+
+            // Update ONLY calling member's TaskAssignment record independently
+            if (assignSnap != null && assignSnap.exists() &&
+                assignSnap.getString("approvalStatus") != SubmissionReviewStatus.APPROVED.name
+            ) {
+                val prevCount = assignSnap.getLong("submissionCount") ?: 0L
+                val prevHours = assignSnap.getDouble("loggedHours") ?: 0.0
+                val isResub = prevCount >= 1L
+                val assignUpdates = buildMap<String, Any> {
+                    put("workStatus", AssignmentWorkStatus.SUBMITTED.name)
+                    put("progressPercent", progressPercent.coerceIn(0L, 100L))
+                    put("loggedHours", (prevHours + hoursSpent).coerceIn(0.0, 1000.0))
+                    put(
+                        "submissionStatus",
+                        if (isResub) AssignmentSubmissionStatus.RESUBMITTED.name
+                        else AssignmentSubmissionStatus.SUBMITTED.name
+                    )
+                    put("submissionCount", (prevCount + 1L).coerceIn(1L, 1000L))
+                    put("latestSubmissionId", subRef.id)
+                    put("latestSubmissionSummary", cleanWork.take(1000))
+                    if (existingFirstSub <= 0L) {
+                        put("firstSubmittedAt", FieldValue.serverTimestamp())
+                        put("firstSubmittedAtMillis", firstSubMillis)
+                    }
+                    put("lastSubmittedAt", FieldValue.serverTimestamp())
+                    put("lastSubmittedAtMillis", serverSubMillis)
+                    put("timeTakenMillis", (firstSubMillis - assignedAt).coerceAtLeast(0L))
+                    put("autoPoints", autoPoints)
+                    put("approvalStatus", SubmissionReviewStatus.PENDING.name)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                assignRef.update(assignUpdates).await()
+            }
+
+            val totalHours = (task.loggedHours + hoursSpent).coerceIn(0.0, 1000.0)
+            db.collection("teams").document(task.teamId)
+                .collection("tasks").document(task.id)
+                .update(
+                    mapOf(
+                        "status" to TaskStatus.SUBMITTED.name,
+                        "progressPercent" to progressPercent.coerceIn(0L, 100L),
+                        "loggedHours" to totalHours,
+                        "latestSubmissionSummary" to cleanWork.take(1000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+            if (task.adminUid != uid) {
+                teamRepository.createNotificationInternal(
+                    teamId = task.teamId,
+                    recipientUid = task.adminUid,
+                    adminUid = task.adminUid,
+                    type = "SUBMISSION_RECEIVED",
+                    title = "Submission Ready: ${task.title}",
+                    message = "$memberName submitted Rev #$revisionNumber (${progressPercent}%)",
+                    targetType = "TASK",
+                    targetId = task.id,
+                    actorName = memberName
+                )
+            }
+
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = task.adminUid,
+                actorUid = uid,
+                actorName = memberName,
+                actorRole = MemberRole.MEMBER.name,
+                action = "SUBMISSION_CREATED",
+                targetType = "SUBMISSION",
+                targetId = subRef.id,
+                targetTitle = task.title,
+                details = "Submitted revision #$revisionNumber ($progressPercent%, ${hoursSpent}h)"
+            )
+            Result.success(subRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewSubmission(
+        task: TaskItem,
+        submission: TaskSubmission,
+        decision: SubmissionReviewStatus,
+        feedback: String,
+        reviewerName: String,
+        manualAdjustedPoints: Double? = null,
+        adjustmentReason: String? = null
+    ): Result<Unit> {
+        val subPath = "teams/${task.teamId}/tasks/${task.id}/submissions/${submission.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == task.adminUid) { "Only admin can approve or reject submissions." }
+            val cleanFeedback = feedback.trim()
+            if (decision == SubmissionReviewStatus.REJECTED || decision == SubmissionReviewStatus.CHANGES_REQUESTED) {
+                require(cleanFeedback.isNotBlank()) { "Rejection or revision request must include feedback." }
+            }
+            if (manualAdjustedPoints != null) {
+                require(manualAdjustedPoints >= 0.0) { "Adjusted points cannot be negative." }
+                require(!adjustmentReason.isNullOrBlank()) { "Provide a reason for manual points adjustment." }
+            }
+            val effectiveFeedback = cleanFeedback.ifBlank { "Approved by $reviewerName" }.take(1000)
+
+            val assignedAt = PointsCalculator.effectiveAssignedAtMillis(task)
+            val deadlineAt = PointsCalculator.effectiveDeadlineAtMillis(task)
+            val maxPoints = PointsCalculator.effectiveMaxPoints(task)
+            val assignRef = db.collection("teams").document(task.teamId)
+                .collection("task_assignments").document("${task.id}_${submission.memberUid}")
+            val assignSnap = runCatching { assignRef.get().await() }.getOrNull()
+
+            // Determine authoritative first valid submission timestamp for this member on this task
+            val existingFirstSub = assignSnap?.getLong("firstSubmittedAtMillis") ?: 0L
+            val fallbackSubTime = if (submission.submittedAtMillis > 0L) {
+                submission.submittedAtMillis
+            } else {
+                submission.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            }
+            val firstSubMillis = if (existingFirstSub > 0L) existingFirstSub else fallbackSubTime
+            val autoPoints = PointsCalculator.calculateAutoEarnedPoints(assignedAt, deadlineAt, firstSubMillis)
+            val nowMillis = System.currentTimeMillis()
+
+            val subUpdate = buildMap<String, Any> {
+                put("autoCalculatedPoints", autoPoints)
+                put("reviewStatus", decision.name)
+                put("reviewFeedback", effectiveFeedback)
+                put("reviewedByUid", uid)
+                put("reviewedByName", reviewerName.take(80))
+                put("reviewedAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(subPath).update(subUpdate).await()
+
+            val finalPointsForDecision = if (decision == SubmissionReviewStatus.APPROVED) {
+                manualAdjustedPoints?.let { PointsCalculator.round2(it.coerceAtLeast(0.0)) } ?: autoPoints
+            } else {
+                0.0
+            }
+
+            // Upsert/update this member's TaskAssignment independently
+            if (assignSnap != null && assignSnap.exists()) {
+                val assignUpdate = buildMap<String, Any> {
+                    put(
+                        "workStatus",
+                        when (decision) {
+                            SubmissionReviewStatus.APPROVED -> AssignmentWorkStatus.APPROVED.name
+                            SubmissionReviewStatus.REJECTED -> AssignmentWorkStatus.REJECTED.name
+                            SubmissionReviewStatus.CHANGES_REQUESTED -> AssignmentWorkStatus.IN_PROGRESS.name
+                            SubmissionReviewStatus.PENDING -> AssignmentWorkStatus.SUBMITTED.name
+                        }
+                    )
+                    if (decision == SubmissionReviewStatus.APPROVED) {
+                        put("progressPercent", 100L)
+                    }
+                    put("autoPoints", autoPoints)
+                    if (decision == SubmissionReviewStatus.APPROVED && manualAdjustedPoints != null) {
+                        put("manualAdjustedPoints", finalPointsForDecision)
+                        put("adjustmentReason", adjustmentReason!!.trim().take(500))
+                        put("adjustedByUid", uid)
+                        put("adjustedByName", reviewerName.take(80))
+                        put("adjustedAtMillis", nowMillis)
+                    }
+                    put("finalPoints", finalPointsForDecision)
+                    put("approvalStatus", decision.name)
+                    put("latestFeedback", effectiveFeedback)
+                    put("reviewedByUid", uid)
+                    put("reviewedByName", reviewerName.take(80))
+                    put("reviewedAtMillis", nowMillis)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                assignRef.update(assignUpdate).await()
+            } else {
+                val newAssignment = TaskAssignment(
+                    teamId = task.teamId,
+                    taskId = task.id,
+                    taskTitle = task.title,
+                    adminUid = uid,
+                    memberUid = submission.memberUid,
+                    memberName = submission.memberName,
+                    assignmentStatus = AssignmentStatus.ASSIGNED.name,
+                    workStatus = when (decision) {
+                        SubmissionReviewStatus.APPROVED -> AssignmentWorkStatus.APPROVED.name
+                        SubmissionReviewStatus.REJECTED -> AssignmentWorkStatus.REJECTED.name
+                        else -> AssignmentWorkStatus.SUBMITTED.name
+                    },
+                    progressPercent = if (decision == SubmissionReviewStatus.APPROVED) 100L else submission.progressPercent,
+                    loggedHours = submission.hoursSpent,
+                    submissionStatus = if (submission.revisionNumber > 1L) AssignmentSubmissionStatus.RESUBMITTED.name else AssignmentSubmissionStatus.SUBMITTED.name,
+                    submissionCount = submission.revisionNumber,
+                    latestSubmissionId = submission.id,
+                    latestSubmissionSummary = submission.workCompleted,
+                    assignedAtMillis = assignedAt,
+                    deadlineAtMillis = deadlineAt,
+                    firstSubmittedAtMillis = firstSubMillis,
+                    lastSubmittedAtMillis = fallbackSubTime,
+                    timeTakenMillis = (firstSubMillis - assignedAt).coerceAtLeast(0L),
+                    maxPoints = maxPoints,
+                    autoPoints = autoPoints,
+                    manualAdjustedPoints = if (decision == SubmissionReviewStatus.APPROVED) manualAdjustedPoints?.let { PointsCalculator.round2(it) } else null,
+                    finalPoints = finalPointsForDecision,
+                    approvalStatus = decision.name
+                )
+                assignRef.set(newAssignment.toCreateMap()).await()
+            }
+
+            // Deterministic finalized PointTransaction ONLY when APPROVED
+            if (decision == SubmissionReviewStatus.APPROVED) {
+                val teamSnap = db.collection("teams").document(task.teamId).get().await()
+                val teamMemberUids = ((teamSnap.get("memberUids") as? List<*>)
+                    ?.filterIsInstance<String>().orEmpty() + listOf(uid, submission.memberUid))
+                    .distinct()
+                    .take(25)
+
+                val txRef = db.collection("teams").document(task.teamId)
+                    .collection("point_transactions").document("${task.id}_${submission.memberUid}")
+                val existingTx = txRef.get().await()
+                if (existingTx.exists()) {
+                    val txUpdates = buildMap<String, Any> {
+                        put("taskTitle", task.title.take(140))
+                        put("memberName", submission.memberName.take(80))
+                        put("memberUids", teamMemberUids)
+                        put("autoPoints", autoPoints)
+                        if (manualAdjustedPoints != null) {
+                            put("manualAdjustedPoints", finalPointsForDecision)
+                            put("adjustmentReason", adjustmentReason!!.trim().take(500))
+                            put("adjustedByUid", uid)
+                            put("adjustedByName", reviewerName.take(80))
+                        }
+                        put("finalPoints", finalPointsForDecision)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    txRef.update(txUpdates).await()
+                } else {
+                    val tx = PointTransaction(
+                        teamId = task.teamId,
+                        taskId = task.id,
+                        taskTitle = task.title,
+                        adminUid = uid,
+                        memberUid = submission.memberUid,
+                        memberName = submission.memberName,
+                        memberUids = teamMemberUids,
+                        autoPoints = autoPoints,
+                        manualAdjustedPoints = manualAdjustedPoints?.let { finalPointsForDecision },
+                        finalPoints = finalPointsForDecision,
+                        adjustmentReason = adjustmentReason?.trim()?.takeIf { it.isNotBlank() },
+                        adjustedByUid = if (manualAdjustedPoints != null) uid else null,
+                        adjustedByName = if (manualAdjustedPoints != null) reviewerName else null,
+                        assignedAtMillis = assignedAt,
+                        deadlineAtMillis = deadlineAt,
+                        firstSubmittedAtMillis = firstSubMillis,
+                        awardedAtMillis = nowMillis
+                    )
+                    txRef.set(tx.toCreateMap()).await()
+                }
+
+                if (manualAdjustedPoints != null) {
+                    val adjRef = db.collection("teams").document(task.teamId)
+                        .collection("point_adjustments").document()
+                    val adj = PointAdjustment(
+                        teamId = task.teamId,
+                        taskId = task.id,
+                        taskTitle = task.title,
+                        memberUid = submission.memberUid,
+                        memberName = submission.memberName,
+                        adminUid = uid,
+                        previousPoints = autoPoints,
+                        originalAutoPoints = autoPoints,
+                        adjustedPoints = finalPointsForDecision,
+                        finalPoints = finalPointsForDecision,
+                        reason = adjustmentReason!!.trim(),
+                        adjustedByUid = uid,
+                        adjustedByName = reviewerName
+                    )
+                    adjRef.set(adj.toCreateMap()).await()
+                }
+
+                recomputeMemberTotalPointsInternal(task.teamId, uid, submission.memberUid)
+            }
+
+            // Compute TaskItem status safely across assignees
+            val taskAssignmentsSnap = db.collection("teams").document(task.teamId)
+                .collection("task_assignments")
+                .whereEqualTo("adminUid", uid)
+                .get()
+                .await()
+                .documents
+                .filter { it.getString("taskId") == task.id && it.getString("assignmentStatus") != AssignmentStatus.REMOVED.name }
+
+            val nextTaskStatus = if (taskAssignmentsSnap.size > 1) {
+                val statuses = taskAssignmentsSnap.map { it.getString("approvalStatus") ?: "NOT_SUBMITTED" }
+                when {
+                    statuses.all { it == SubmissionReviewStatus.APPROVED.name } -> TaskStatus.APPROVED
+                    statuses.any { it == SubmissionReviewStatus.PENDING.name } -> TaskStatus.SUBMITTED
+                    decision == SubmissionReviewStatus.APPROVED -> TaskStatus.IN_PROGRESS
+                    decision == SubmissionReviewStatus.REJECTED || decision == SubmissionReviewStatus.CHANGES_REQUESTED -> TaskStatus.REJECTED
+                    else -> TaskStatus.IN_PROGRESS
+                }
+            } else {
+                when (decision) {
+                    SubmissionReviewStatus.APPROVED -> TaskStatus.APPROVED
+                    SubmissionReviewStatus.REJECTED, SubmissionReviewStatus.CHANGES_REQUESTED -> TaskStatus.REJECTED
+                    SubmissionReviewStatus.PENDING -> TaskStatus.SUBMITTED
+                }
+            }
+
+            val taskUpdates = buildMap<String, Any> {
+                put("status", nextTaskStatus.name)
+                put("latestFeedback", effectiveFeedback)
+                if (nextTaskStatus == TaskStatus.APPROVED) {
+                    put("progressPercent", 100L)
+                    put("approvedAt", FieldValue.serverTimestamp())
+                    put("approvedByUid", uid)
+                    put("approvedByName", reviewerName.take(80))
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("teams").document(task.teamId)
+                .collection("tasks").document(task.id)
+                .update(taskUpdates)
+                .await()
+
+            val historyRef = db.collection("teams").document(task.teamId)
+                .collection("approval_history").document()
+            historyRef.set(
+                mapOf(
+                    "teamId" to task.teamId,
+                    "taskId" to task.id,
+                    "taskTitle" to task.title.take(120),
+                    "submissionId" to submission.id,
+                    "memberUid" to submission.memberUid,
+                    "memberName" to submission.memberName.take(80),
+                    "adminUid" to uid,
+                    "reviewerUid" to uid,
+                    "reviewerName" to reviewerName.take(80),
+                    "decision" to decision.name,
+                    "feedback" to effectiveFeedback,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val notifType = when (decision) {
+                SubmissionReviewStatus.APPROVED -> "SUBMISSION_APPROVED"
+                SubmissionReviewStatus.REJECTED -> "SUBMISSION_REJECTED"
+                else -> "FEEDBACK_ADDED"
+            }
+            val ptsMsg = if (decision == SubmissionReviewStatus.APPROVED) {
+                " • +${PointsCalculator.formatPoints(finalPointsForDecision)}"
+            } else ""
+            teamRepository.createNotificationInternal(
+                teamId = task.teamId,
+                recipientUid = submission.memberUid,
+                adminUid = uid,
+                type = notifType,
+                title = "${decision.label}: ${task.title}$ptsMsg",
+                message = effectiveFeedback.take(240),
+                targetType = "TASK",
+                targetId = task.id,
+                actorName = reviewerName
+            )
+
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = reviewerName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "SUBMISSION_${decision.name}",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "${decision.label} Rev #${submission.revisionNumber}$ptsMsg: ${effectiveFeedback.take(150)}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, subPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adjustTaskMemberPoints(
+        team: Team,
+        task: TaskItem,
+        assignment: TaskAssignment,
+        adjustedPoints: Double,
+        reason: String,
+        actorName: String
+    ): Result<Unit> {
+        val txPath = "teams/${team.id}/point_transactions/${task.id}_${assignment.memberUid}"
+        return try {
+            val uid = requireUserId()
+            check(uid == team.adminUid) { "Only authorized Admin can manually adjust points." }
+            check(assignment.approvalStatus == SubmissionReviewStatus.APPROVED.name) {
+                "Only approved submissions can hold leaderboard points."
+            }
+            val cleanReason = reason.trim()
+            require(cleanReason.length >= 2) { "Provide an adjustment reason (min 2 characters)." }
+            require(adjustedPoints in 0.0..10000.0) { "Points must be between 0 and 10,000." }
+
+            val cleanFinal = PointsCalculator.round2(adjustedPoints)
+            val nowMillis = System.currentTimeMillis()
+            val assignRef = db.collection("teams").document(team.id)
+                .collection("task_assignments").document("${task.id}_${assignment.memberUid}")
+            val assignSnap = assignRef.get().await()
+
+            val assignedAt = assignment.assignedAtMillis.takeIf { it > 0L }
+                ?: PointsCalculator.effectiveAssignedAtMillis(task)
+            val deadlineAt = assignment.deadlineAtMillis.takeIf { it > 0L }
+                ?: PointsCalculator.effectiveDeadlineAtMillis(task)
+            val firstSubAt = assignment.firstSubmittedAtMillis.takeIf { it > 0L } ?: nowMillis
+            val autoPts = if (assignment.autoPoints > 0.0 || assignment.firstSubmittedAtMillis > 0L) {
+                PointsCalculator.round2(assignment.autoPoints)
+            } else {
+                PointsCalculator.calculateAutoEarnedPoints(assignedAt, deadlineAt, firstSubAt)
+            }
+            val previousPts = PointsCalculator.round2(assignment.finalPoints)
+
+            if (assignSnap.exists()) {
+                assignRef.update(
+                    mapOf(
+                        "manualAdjustedPoints" to cleanFinal,
+                        "finalPoints" to cleanFinal,
+                        "adjustmentReason" to cleanReason.take(500),
+                        "adjustedByUid" to uid,
+                        "adjustedByName" to actorName.take(80),
+                        "adjustedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val createdAssign = assignment.copy(
+                    assignedAtMillis = assignedAt,
+                    deadlineAtMillis = deadlineAt,
+                    firstSubmittedAtMillis = firstSubAt,
+                    autoPoints = autoPts,
+                    manualAdjustedPoints = cleanFinal,
+                    finalPoints = cleanFinal,
+                    adjustmentReason = cleanReason,
+                    adjustedByUid = uid,
+                    adjustedByName = actorName,
+                    adjustedAtMillis = nowMillis,
+                    approvalStatus = SubmissionReviewStatus.APPROVED.name
+                )
+                assignRef.set(createdAssign.toCreateMap()).await()
+            }
+
+            val txRef = db.document(txPath)
+            val existingTx = txRef.get().await()
+            val activeMemberUids = (team.memberUids + listOf(uid, assignment.memberUid))
+                .distinct()
+                .take(25)
+
+            if (existingTx.exists()) {
+                txRef.update(
+                    mapOf(
+                        "taskTitle" to task.title.take(140),
+                        "memberName" to assignment.memberName.take(80),
+                        "memberUids" to activeMemberUids,
+                        "autoPoints" to autoPts,
+                        "manualAdjustedPoints" to cleanFinal,
+                        "finalPoints" to cleanFinal,
+                        "adjustmentReason" to cleanReason.take(500),
+                        "adjustedByUid" to uid,
+                        "adjustedByName" to actorName.take(80),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val tx = PointTransaction(
+                    teamId = team.id,
+                    taskId = task.id,
+                    taskTitle = task.title,
+                    adminUid = uid,
+                    memberUid = assignment.memberUid,
+                    memberName = assignment.memberName,
+                    memberUids = activeMemberUids,
+                    autoPoints = autoPts,
+                    manualAdjustedPoints = cleanFinal,
+                    finalPoints = cleanFinal,
+                    adjustmentReason = cleanReason,
+                    adjustedByUid = uid,
+                    adjustedByName = actorName,
+                    assignedAtMillis = assignedAt,
+                    deadlineAtMillis = deadlineAt,
+                    firstSubmittedAtMillis = firstSubAt,
+                    awardedAtMillis = assignment.reviewedAtMillis.takeIf { it > 0L } ?: nowMillis
+                )
+                txRef.set(tx.toCreateMap()).await()
+            }
+
+            val adjRef = db.collection("teams").document(team.id)
+                .collection("point_adjustments").document()
+            val adj = PointAdjustment(
+                teamId = team.id,
+                taskId = task.id,
+                taskTitle = task.title,
+                memberUid = assignment.memberUid,
+                memberName = assignment.memberName,
+                adminUid = uid,
+                previousPoints = previousPts,
+                originalAutoPoints = autoPts,
+                adjustedPoints = cleanFinal,
+                finalPoints = cleanFinal,
+                reason = cleanReason,
+                adjustedByUid = uid,
+                adjustedByName = actorName
+            )
+            adjRef.set(adj.toCreateMap()).await()
+
+            recomputeMemberTotalPointsInternal(team.id, uid, assignment.memberUid)
+
+            teamRepository.createNotificationInternal(
+                teamId = team.id,
+                recipientUid = assignment.memberUid,
+                adminUid = uid,
+                type = "POINTS_ADJUSTED",
+                title = "Points Adjusted: ${task.title}",
+                message = "Points updated from ${PointsCalculator.formatPoints(previousPts)} to ${PointsCalculator.formatPoints(cleanFinal)}. Reason: $cleanReason",
+                targetType = "TASK",
+                targetId = task.id,
+                actorName = actorName
+            )
+
+            teamRepository.logActivityInternal(
+                teamId = team.id,
+                adminUid = uid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.ADMIN.name,
+                action = "POINTS_ADJUSTED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "${assignment.memberName}: ${PointsCalculator.formatPoints(previousPts)} -> ${PointsCalculator.formatPoints(cleanFinal)} ($cleanReason)"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, txPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun recomputeMemberTotalPointsInternal(
+        teamId: String,
+        adminUid: String,
+        memberUid: String
+    ) {
+        val txDocs = db.collection("teams").document(teamId)
+            .collection("point_transactions")
+            .whereEqualTo("adminUid", adminUid)
+            .get()
+            .await()
+        val total = PointsCalculator.round2(
+            txDocs.documents
+                .filter { it.getString("memberUid") == memberUid }
+                .sumOf { it.getDouble("finalPoints") ?: 0.0 }
+        )
+        val memberRef = db.collection("teams").document(teamId)
+            .collection("members").document(memberUid)
+        val memberSnap = runCatching { memberRef.get().await() }.getOrNull()
+        if (memberSnap != null && memberSnap.exists()) {
+            memberRef.update(
+                mapOf(
+                    "totalFinalizedPoints" to total,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    fun observeComments(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskComment>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/tasks/$taskId/comments"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereArrayContains("assigneeUids", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(TaskComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    suspend fun addComment(
+        task: TaskItem,
+        authorName: String,
+        authorRole: MemberRole,
+        body: String,
+        attachmentName: String? = null
+    ): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}/comments"
+        return try {
+            val uid = requireUserId()
+            val cleanBody = body.trim()
+            require(cleanBody.length in 1..1500) { "Comment must be 1 to 1500 characters." }
+
+            val comment = TaskComment(
+                teamId = task.teamId,
+                taskId = task.id,
+                adminUid = task.adminUid,
+                assigneeUids = task.assigneeUids,
+                authorUid = uid,
+                authorName = authorName.ifBlank { "Member" },
+                authorRole = authorRole.name,
+                body = cleanBody,
+                attachmentName = attachmentName
+            )
+            db.collection(path).document().set(comment.toCreateMap()).await()
+
+            val recipients = if (authorRole == MemberRole.ADMIN) {
+                task.assigneeUids.filter { it != uid }
+            } else {
+                listOf(task.adminUid).filter { it != uid }
+            }
+            for (recipient in recipients) {
+                teamRepository.createNotificationInternal(
+                    teamId = task.teamId,
+                    recipientUid = recipient,
+                    adminUid = task.adminUid,
+                    type = "FEEDBACK_ADDED",
+                    title = "New Comment on ${task.title}",
+                    message = "$authorName: ${cleanBody.take(140)}",
+                    targetType = "TASK",
+                    targetId = task.id,
+                    actorName = authorName
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAttachments(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskAttachment>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/tasks/$taskId/attachments"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereArrayContains("assigneeUids", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(TaskAttachment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    suspend fun addAttachment(
+        task: TaskItem,
+        uploaderName: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        previewBase64: String? = null,
+        submissionId: String? = null
+    ): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}/attachments"
+        return try {
+            val uid = requireUserId()
+            require(sizeBytes <= 10_485_760L) { "Maximum file size is 10 MB." }
+            val attachment = TaskAttachment(
+                teamId = task.teamId,
+                taskId = task.id,
+                adminUid = task.adminUid,
+                assigneeUids = task.assigneeUids,
+                uploaderUid = uid,
+                uploaderName = uploaderName.ifBlank { "Member" },
+                fileName = fileName.take(200),
+                mimeType = mimeType.take(120),
+                sizeBytes = sizeBytes,
+                previewBase64 = previewBase64?.take(450_000),
+                submissionId = submissionId
+            )
+            db.collection(path).document().set(attachment.toCreateMap()).await()
+            val assignRef = db.collection("teams").document(task.teamId)
+                .collection("task_assignments").document("${task.id}_$uid")
+            val assignSnap = runCatching { assignRef.get().await() }.getOrNull()
+            if (assignSnap != null && assignSnap.exists() &&
+                assignSnap.getString("approvalStatus") != SubmissionReviewStatus.APPROVED.name
+            ) {
+                val nextCount = ((assignSnap.getLong("proofCount") ?: 0L) + 1L).coerceIn(1L, 500L)
+                assignRef.update(
+                    mapOf(
+                        "proofStatus" to ProofStatus.UPLOADED.name,
+                        "proofCount" to nextCount,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAttachment(teamId: String, taskId: String, attachmentId: String): Result<Unit> {
+        val path = "teams/$teamId/tasks/$taskId/attachments/$attachmentId"
+        return try {
+            val uid = requireUserId()
+            val snap = runCatching { db.document(path).get().await() }.getOrNull()
+            val uploaderUid = snap?.getString("uploaderUid") ?: uid
+            db.document(path).delete().await()
+            if (uploaderUid == uid) {
+                val assignRef = db.collection("teams").document(teamId)
+                    .collection("task_assignments").document("${taskId}_$uploaderUid")
+                val assignSnap = runCatching { assignRef.get().await() }.getOrNull()
+                if (assignSnap != null && assignSnap.exists() &&
+                    assignSnap.getString("approvalStatus") != SubmissionReviewStatus.APPROVED.name
+                ) {
+                    val remaining = ((assignSnap.getLong("proofCount") ?: 1L) - 1L).coerceAtLeast(0L)
+                    assignRef.update(
+                        mapOf(
+                            "proofStatus" to if (remaining > 0L) ProofStatus.UPLOADED.name else ProofStatus.NONE.name,
+                            "proofCount" to remaining,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeDailyUpdates(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<DailyUpdate>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/daily_updates"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereEqualTo("memberUid", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(DailyUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.date }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    fun observeDailyUpdateRevisions(
+        teamId: String,
+        updateId: String,
+        isAdmin: Boolean,
+        currentUid: String
+    ): Flow<List<DailyUpdateRevision>> = flow {
+        if (teamId.isBlank() || updateId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/daily_updates/$updateId/revisions"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereEqualTo("memberUid", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(DailyUpdateRevision::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.revisionNumber }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    suspend fun submitOrReviseDailyUpdate(
+        team: Team,
+        existingUpdate: DailyUpdate?,
+        memberName: String,
+        date: String,
+        completedToday: String,
+        workInProgress: String?,
+        pendingTasks: String?,
+        challenges: String?,
+        blockers: String?,
+        tomorrowPlan: String?,
+        hoursWorked: Double,
+        attachmentName: String? = null
+    ): Result<Unit> {
+        val basePath = "teams/${team.id}/daily_updates"
+        return try {
+            val uid = requireUserId()
+            val cleanCompleted = completedToday.trim()
+            require(cleanCompleted.length in 1..2000) { "Completed work today is required." }
+
+            val updateRef = if (existingUpdate != null && existingUpdate.id.isNotBlank()) {
+                db.collection(basePath).document(existingUpdate.id)
+            } else {
+                db.collection(basePath).document()
+            }
+            val nextRevision = (existingUpdate?.revisionCount ?: 0L) + 1L
+
+            if (existingUpdate == null) {
+                val daily = DailyUpdate(
+                    teamId = team.id,
+                    adminUid = team.adminUid,
+                    memberUid = uid,
+                    memberName = memberName.ifBlank { "Member" },
+                    date = date,
+                    completedToday = cleanCompleted,
+                    workInProgress = workInProgress?.trim()?.takeIf { it.isNotBlank() },
+                    pendingTasks = pendingTasks?.trim()?.takeIf { it.isNotBlank() },
+                    challenges = challenges?.trim()?.takeIf { it.isNotBlank() },
+                    blockers = blockers?.trim()?.takeIf { it.isNotBlank() },
+                    tomorrowPlan = tomorrowPlan?.trim()?.takeIf { it.isNotBlank() },
+                    hoursWorked = hoursWorked.coerceIn(0.0, 24.0),
+                    revisionCount = 1L,
+                    attachmentName = attachmentName?.takeIf { it.isNotBlank() }
+                )
+                updateRef.set(daily.toCreateMap()).await()
+            } else {
+                check(team.allowSelfRevision) { "Daily update self-revision is disabled by workspace admin." }
+                val updates = buildMap<String, Any> {
+                    put("completedToday", cleanCompleted.take(2000))
+                    workInProgress?.trim()?.takeIf { it.isNotBlank() }?.let { put("workInProgress", it.take(2000)) }
+                    pendingTasks?.trim()?.takeIf { it.isNotBlank() }?.let { put("pendingTasks", it.take(2000)) }
+                    challenges?.trim()?.takeIf { it.isNotBlank() }?.let { put("challenges", it.take(1000)) }
+                    blockers?.trim()?.takeIf { it.isNotBlank() }?.let { put("blockers", it.take(1000)) }
+                    tomorrowPlan?.trim()?.takeIf { it.isNotBlank() }?.let { put("tomorrowPlan", it.take(1500)) }
+                    put("hoursWorked", hoursWorked.coerceIn(0.0, 24.0))
+                    put("revisionCount", nextRevision)
+                    attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                updateRef.update(updates).await()
+            }
+
+            // Record immutable historical revision
+            val revPayload = buildMap<String, Any> {
+                put("teamId", team.id)
+                put("updateId", updateRef.id)
+                put("adminUid", team.adminUid)
+                put("memberUid", uid)
+                put("revisionNumber", nextRevision)
+                put("completedToday", cleanCompleted.take(2000))
+                workInProgress?.trim()?.takeIf { it.isNotBlank() }?.let { put("workInProgress", it.take(2000)) }
+                pendingTasks?.trim()?.takeIf { it.isNotBlank() }?.let { put("pendingTasks", it.take(2000)) }
+                challenges?.trim()?.takeIf { it.isNotBlank() }?.let { put("challenges", it.take(1000)) }
+                blockers?.trim()?.takeIf { it.isNotBlank() }?.let { put("blockers", it.take(1000)) }
+                tomorrowPlan?.trim()?.takeIf { it.isNotBlank() }?.let { put("tomorrowPlan", it.take(1500)) }
+                put("hoursWorked", hoursWorked.coerceIn(0.0, 24.0))
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            updateRef.collection("revisions").document().set(revPayload).await()
+
+            teamRepository.logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = memberName,
+                actorRole = if (uid == team.adminUid) MemberRole.ADMIN.name else MemberRole.MEMBER.name,
+                action = if (existingUpdate == null) "DAILY_UPDATE_SUBMITTED" else "DAILY_UPDATE_REVISED",
+                targetType = "DAILY_UPDATE",
+                targetId = updateRef.id,
+                targetTitle = "Daily Update ($date)",
+                details = "Logged ${hoursWorked}h (Revision #$nextRevision)"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, basePath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeApprovalHistory(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<ApprovalHistory>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/approval_history"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereEqualTo("memberUid", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(ApprovalHistory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    fun observeTeamTaskAssignments(
+        teamId: String,
+        isAdmin: Boolean,
+        currentUid: String
+    ): Flow<List<TaskAssignment>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/task_assignments"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereEqualTo("memberUid", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(TaskAssignment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    fun observePointTransactions(
+        teamId: String,
+        isAdmin: Boolean,
+        currentUid: String
+    ): Flow<List<PointTransaction>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/point_transactions"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereArrayContains("memberUids", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(PointTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.awardedAtMillis }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+
+    fun observePointAdjustments(
+        teamId: String,
+        isAdmin: Boolean,
+        currentUid: String
+    ): Flow<List<PointAdjustment>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "teams/$teamId/point_adjustments"
+        val query = if (isAdmin) {
+            db.collection(path).whereEqualTo("adminUid", currentUid)
+        } else {
+            db.collection(path).whereEqualTo("memberUid", currentUid)
+        }
+        query.snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(PointAdjustment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .collect { emit(it) }
+    }
+}
+

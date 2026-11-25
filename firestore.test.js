@@ -1,0 +1,814 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ADMIN_UID = "admin_user_01";
+const MEMBER_A_UID = "member_alice_02";
+const MEMBER_B_UID = "member_bob_03";
+const OUTSIDER_UID = "outsider_eve_04";
+const TEAM_ID = "team_alpha_01";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastDate(msOffset = 2000) {
+  return new Date(Date.now() - msOffset);
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+async function seedTeamAndMembers() {
+  const now = pastDate(10000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("teams").doc(TEAM_ID).set({
+      name: "Core Product Team",
+      description: "Mobile and platform squad",
+      timezone: "Asia/Kolkata",
+      adminUid: ADMIN_UID,
+      adminEmail: "admin@teamflow.app",
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID],
+      memberEmails: ["admin@teamflow.app", "alice@teamflow.app", "bob@teamflow.app"],
+      weeklyTargetHours: 40,
+      allowSelfRevision: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("teams").doc(TEAM_ID).collection("members").doc(ADMIN_UID).set({
+      teamId: TEAM_ID,
+      uid: ADMIN_UID,
+      adminUid: ADMIN_UID,
+      email: "admin@teamflow.app",
+      displayName: "Admin Lead",
+      role: "ADMIN",
+      accountStatus: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).set({
+      teamId: TEAM_ID,
+      uid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      email: "alice@teamflow.app",
+      displayName: "Alice",
+      role: "MEMBER",
+      accountStatus: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).set({
+      teamId: TEAM_ID,
+      uid: MEMBER_B_UID,
+      adminUid: ADMIN_UID,
+      email: "bob@teamflow.app",
+      displayName: "Bob",
+      role: "MEMBER",
+      accountStatus: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+test("Unauthenticated requests are denied across all collections", async () => {
+  await seedTeamAndMembers();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("users").doc(ADMIN_UID).get());
+  await assertFails(unauth.collection("teams").where("memberUids", "array-contains", ADMIN_UID).get());
+  await assertFails(unauth.collection("teams").doc(TEAM_ID).collection("tasks").get());
+});
+
+test("User profiles: owner read/write succeeds, cross-user read/write fails, @DocumentId id rejected", async () => {
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(3000);
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).set({
+      userId: MEMBER_A_UID,
+      displayName: "Alice Sharma",
+      email: "alice@teamflow.app",
+      timezone: "Asia/Kolkata",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Reject ghost field / @DocumentId id
+  await assertFails(
+    bob.collection("users").doc(MEMBER_B_UID).set({
+      id: MEMBER_B_UID,
+      userId: MEMBER_B_UID,
+      displayName: "Bob",
+      email: "bob@teamflow.app",
+      timezone: "Asia/Kolkata",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cross-user PII read denied
+  await assertFails(bob.collection("users").doc(MEMBER_A_UID).get());
+});
+
+test("Teams and invitations: verified email only, no self-admin escalation", async () => {
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).set({
+      name: "TeamFlow Core",
+      timezone: "Asia/Kolkata",
+      adminUid: ADMIN_UID,
+      adminEmail: "admin@teamflow.app",
+      memberUids: [ADMIN_UID],
+      memberEmails: ["admin@teamflow.app"],
+      weeklyTargetHours: 40,
+      allowSelfRevision: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Unverified email spoof cannot list or join via memberEmails
+  const spoofAlice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: false,
+  }).firestore();
+  await assertFails(
+    spoofAlice.collection("teams").where("memberEmails", "array-contains", "alice@teamflow.app").get()
+  );
+
+  // Admin invites Alice as MEMBER
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).update({
+      memberEmails: ["admin@teamflow.app", "alice@teamflow.app"],
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_1").set({
+      teamId: TEAM_ID,
+      teamName: "TeamFlow Core",
+      email: "alice@teamflow.app",
+      invitedName: "Alice",
+      role: "MEMBER",
+      status: "PENDING",
+      adminUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Verified Alice can join team and create her MEMBER doc, but NEVER ADMIN role
+  const verifiedAlice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(
+    verifiedAlice.collection("teams").doc(TEAM_ID).update({
+      memberUids: [ADMIN_UID, MEMBER_A_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    verifiedAlice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).set({
+      teamId: TEAM_ID,
+      uid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      email: "alice@teamflow.app",
+      displayName: "Alice",
+      role: "ADMIN",
+      accountStatus: "ACTIVE",
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    verifiedAlice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).set({
+      teamId: TEAM_ID,
+      uid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      email: "alice@teamflow.app",
+      displayName: "Alice",
+      role: "MEMBER",
+      accountStatus: "ACTIVE",
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("Tasks & Submissions: strict member isolation, no self-approval, immutable terminal state", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  const taskRef = admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1");
+  const ts = pastDate(4000);
+
+  // Member cannot create tasks
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_hack").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Unauthorized Task",
+      category: "Engineering",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: MEMBER_A_UID,
+      createdByName: "Alice",
+      startDate: "2026-11-25",
+      dueDate: "2026-11-28",
+      dueTime: "18:00",
+      estimatedHours: 4,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin creates task for Alice
+  await assertSucceeds(
+    taskRef.set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Build Auth Module",
+      description: "Implement Google Sign-In",
+      category: "Engineering",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-11-25",
+      dueDate: "2026-11-28",
+      dueTime: "18:00",
+      estimatedHours: 6,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob cannot read Alice's private task or list all tasks
+  await assertFails(bob.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").get());
+  await assertFails(bob.collection("teams").doc(TEAM_ID).collection("tasks").get());
+
+  // Aligned queries succeed
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").where("assigneeUids", "array-contains", MEMBER_A_UID).get()
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").where("adminUid", "==", ADMIN_UID).get()
+  );
+
+  // Alice starts task & submits work, CANNOT self-approve
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").update({
+      status: "IN_PROGRESS",
+      progressPercent: 50,
+      loggedHours: 3,
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").update({
+      status: "APPROVED",
+      progressPercent: 100,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").collection("submissions").doc("sub_1").set({
+      teamId: TEAM_ID,
+      taskId: "task_1",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assigneeUids: [MEMBER_A_UID],
+      revisionNumber: 1,
+      workCompleted: "Auth flow complete",
+      progressPercent: 100,
+      hoursSpent: 6,
+      reviewStatus: "PENDING",
+      createdAt: pastDate(1200),
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Alice cannot approve her own submission
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").collection("submissions").doc("sub_1").update({
+      reviewStatus: "APPROVED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin approves submission & task; immutable terminal state blocks Alice edits afterward
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").collection("submissions").doc("sub_1").update({
+      reviewStatus: "APPROVED",
+      reviewFeedback: "Clean work",
+      reviewedByUid: ADMIN_UID,
+      reviewedByName: "Admin Lead",
+      reviewedAt: pastDate(900),
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertSucceeds(
+    taskRef.update({
+      status: "APPROVED",
+      progressPercent: 100,
+      latestFeedback: "Clean work",
+      approvedAt: pastDate(800),
+      approvedByUid: ADMIN_UID,
+      approvedByName: "Admin Lead",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Alice cannot reopen an approved task
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_1").update({
+      status: "IN_PROGRESS",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Daily updates, announcements, notifications, and immutable audit logs", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  // Daily update: Alice creates, Bob cannot read
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("upd_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      date: "2026-11-25",
+      completedToday: "Finished Firestore rules",
+      hoursWorked: 7.5,
+      revisionCount: 1,
+      createdAt: pastDate(3000),
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertFails(bob.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("upd_1").get());
+  await assertSucceeds(admin.collection("teams").doc(TEAM_ID).collection("daily_updates").where("adminUid", "==", ADMIN_UID).get());
+
+  // Announcement: Admin publishes, Member marks as read, Member cannot edit title
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("announcements").doc("ann_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Sprint Review Friday",
+      content: "Please submit all pending tasks by 5 PM IST.",
+      authorUid: ADMIN_UID,
+      authorName: "Admin Lead",
+      priority: "IMPORTANT",
+      pinned: true,
+      readByUids: [ADMIN_UID],
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID],
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("announcements").doc("ann_1").update({
+      readByUids: [ADMIN_UID, MEMBER_A_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("announcements").doc("ann_1").update({
+      title: "Hijacked",
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Activity log: immutable after create
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("activity_logs").doc("log_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      actorUid: MEMBER_A_UID,
+      actorName: "Alice",
+      actorRole: "MEMBER",
+      action: "TASK_SUBMITTED",
+      targetType: "TASK",
+      targetId: "task_1",
+      targetTitle: "Build Auth Module",
+      details: "Submitted revision 1",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("activity_logs").doc("log_1").update({
+      details: "Tampered",
+    })
+  );
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("activity_logs").doc("log_1").delete()
+  );
+});
+
+test("Reports: Admin can create and delete single report while preserving others; Members denied", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const reportsCol = admin.collection("teams").doc(TEAM_ID).collection("reports");
+  const ts = pastDate(3000);
+
+  await assertSucceeds(
+    reportsCol.doc("rep_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Weekly Sprint Report",
+      reportType: "WEEKLY_TEAM",
+      dateRangeLabel: "Last 7 Days",
+      taskCount: 5,
+      approvedCount: 3,
+      dailyUpdatesCount: 8,
+      totalHours: 32.5,
+      fileName: "weekly_report.pdf",
+      generatedByUid: ADMIN_UID,
+      generatedByName: "Admin Lead",
+      createdAt: ts,
+    })
+  );
+  await assertSucceeds(
+    reportsCol.doc("rep_2").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Daily Team Report",
+      reportType: "DAILY_TEAM",
+      dateRangeLabel: "Today",
+      taskCount: 2,
+      approvedCount: 1,
+      dailyUpdatesCount: 3,
+      totalHours: 12.0,
+      fileName: "daily_report.pdf",
+      generatedByUid: ADMIN_UID,
+      generatedByName: "Admin Lead",
+      createdAt: ts,
+    })
+  );
+
+  // Member cannot create, read, or delete reports
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("reports").doc("rep_1").get()
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("reports").doc("rep_1").delete()
+  );
+
+  // Admin deletes only rep_1; rep_2 remains intact
+  await assertSucceeds(reportsCol.doc("rep_1").delete());
+  const rep2Snap = await assertSucceeds(reportsCol.doc("rep_2").get());
+  if (!rep2Snap.exists) {
+    throw new Error("Expected rep_2 to be preserved after deleting rep_1");
+  }
+});
+
+test("TaskAssignments & Member Deletion: independent per-assignee state, no member point tampering", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+  const assignedAt = Date.now() - 3_600_000 * 6;
+  const deadlineAt = assignedAt + 3_600_000 * 24;
+
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_multi").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Multi-Member Release Prep",
+      category: "Release",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID, MEMBER_B_UID],
+      assigneeNames: ["Alice", "Bob"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-11-25",
+      dueDate: "2026-11-26",
+      dueTime: "18:00",
+      estimatedHours: 8,
+      loggedHours: 0,
+      progressPercent: 0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      maxPoints: 12.0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const aliceAssignRef = admin.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`);
+  const bobAssignRef = admin.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_B_UID}`);
+
+  await assertSucceeds(
+    aliceAssignRef.set({
+      teamId: TEAM_ID,
+      taskId: "task_multi",
+      taskTitle: "Multi-Member Release Prep",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assignmentStatus: "ASSIGNED",
+      workStatus: "NOT_STARTED",
+      progressPercent: 0,
+      loggedHours: 0,
+      submissionStatus: "NOT_SUBMITTED",
+      submissionCount: 0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      maxPoints: 12.0,
+      autoPoints: 0.0,
+      finalPoints: 0.0,
+      approvalStatus: "NOT_SUBMITTED",
+      proofStatus: "NONE",
+      proofCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bobAssignRef.set({
+      teamId: TEAM_ID,
+      taskId: "task_multi",
+      taskTitle: "Multi-Member Release Prep",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_B_UID,
+      memberName: "Bob",
+      assignmentStatus: "ASSIGNED",
+      workStatus: "NOT_STARTED",
+      progressPercent: 0,
+      loggedHours: 0,
+      submissionStatus: "NOT_SUBMITTED",
+      submissionCount: 0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      maxPoints: 12.0,
+      autoPoints: 0.0,
+      finalPoints: 0.0,
+      approvalStatus: "NOT_SUBMITTED",
+      proofStatus: "NONE",
+      proofCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice can submit her own assignment but cannot read/edit Bob's or tamper with finalPoints / APPROVED status
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).get()
+  );
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      workStatus: "SUBMITTED",
+      progressPercent: 100,
+      loggedHours: 4,
+      submissionStatus: "SUBMITTED",
+      submissionCount: 1,
+      firstSubmittedAtMillis: assignedAt + 3_600_000 * 4,
+      lastSubmittedAtMillis: assignedAt + 3_600_000 * 4,
+      timeTakenMillis: 3_600_000 * 4,
+      autoPoints: 10.0,
+      approvalStatus: "PENDING",
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      finalPoints: 99.0,
+      approvalStatus: "APPROVED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Admin approves Alice's assignment cleanly
+  await assertSucceeds(
+    aliceAssignRef.update({
+      workStatus: "APPROVED",
+      approvalStatus: "APPROVED",
+      finalPoints: 10.0,
+      latestFeedback: "Great delivery",
+      reviewedByUid: ADMIN_UID,
+      reviewedByName: "Admin Lead",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Admin can permanently delete Bob's unapproved member record and assignment, while Alice cannot delete anyone
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).delete()
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).delete()
+  );
+  await assertSucceeds(bobAssignRef.delete());
+});
+
+test("PointTransactions & PointAdjustments: Admin-only writes, immutable adjustments, team-visible leaderboard", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const outsider = testEnv.authenticatedContext(OUTSIDER_UID, {
+    email: "eve@outsider.app",
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(3000);
+  const assignedAt = Date.now() - 3_600_000 * 10;
+  const deadlineAt = assignedAt + 3_600_000 * 24;
+  const submittedAt = assignedAt + 3_600_000 * 6;
+  const txRef = admin.collection("teams").doc(TEAM_ID).collection("point_transactions").doc(`task_1_${MEMBER_A_UID}`);
+
+  // Member cannot create point transaction or edit their totalFinalizedPoints
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).update({
+      totalFinalizedPoints: 500,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("point_transactions").doc(`task_1_${MEMBER_A_UID}`).set({
+      teamId: TEAM_ID,
+      taskId: "task_1",
+      taskTitle: "Auth",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID],
+      autoPoints: 9.0,
+      finalPoints: 9.0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      firstSubmittedAtMillis: submittedAt,
+      awardedAtMillis: submittedAt,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin creates deterministic point transaction
+  await assertSucceeds(
+    txRef.set({
+      teamId: TEAM_ID,
+      taskId: "task_1",
+      taskTitle: "Auth",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID],
+      autoPoints: 9.0,
+      finalPoints: 9.0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      firstSubmittedAtMillis: submittedAt,
+      awardedAtMillis: submittedAt,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Team members can query leaderboard; outsider is denied
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("point_transactions").where("memberUids", "array-contains", MEMBER_A_UID).get()
+  );
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).collection("point_transactions").doc(`task_1_${MEMBER_A_UID}`).get()
+  );
+
+  // Admin manual adjustment creates immutable audit record & updates transaction; update/delete on audit fails
+  const adjRef = admin.collection("teams").doc(TEAM_ID).collection("point_adjustments").doc("adj_1");
+  await assertSucceeds(
+    adjRef.set({
+      teamId: TEAM_ID,
+      taskId: "task_1",
+      taskTitle: "Auth",
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      adminUid: ADMIN_UID,
+      previousPoints: 9.0,
+      originalAutoPoints: 9.0,
+      adjustedPoints: 11.5,
+      finalPoints: 11.5,
+      reason: "Exceptional edge-case security tests included",
+      adjustedByUid: ADMIN_UID,
+      adjustedByName: "Admin Lead",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    txRef.update({
+      manualAdjustedPoints: 11.5,
+      finalPoints: 11.5,
+      adjustmentReason: "Exceptional edge-case security tests included",
+      adjustedByUid: ADMIN_UID,
+      adjustedByName: "Admin Lead",
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(adjRef.update({ adjustedPoints: 50 }));
+  await assertFails(adjRef.delete());
+});
+

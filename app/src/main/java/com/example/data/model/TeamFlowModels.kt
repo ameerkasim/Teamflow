@@ -1,0 +1,826 @@
+package com.example.data.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class MemberRole(val label: String) {
+    ADMIN("Admin"),
+    MEMBER("Member");
+
+    companion object {
+        fun fromRaw(raw: String?): MemberRole =
+            entries.firstOrNull { it.name == raw } ?: MEMBER
+    }
+}
+
+enum class AccountStatus(val label: String) {
+    ACTIVE("Active"),
+    DEACTIVATED("Deactivated");
+
+    companion object {
+        fun fromRaw(raw: String?): AccountStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+enum class TaskPriority(val label: String, val sortWeight: Int) {
+    LOW("Low", 1),
+    MEDIUM("Medium", 2),
+    HIGH("High", 3),
+    URGENT("Urgent", 4);
+
+    companion object {
+        fun fromRaw(raw: String?): TaskPriority =
+            entries.firstOrNull { it.name == raw } ?: MEDIUM
+    }
+}
+
+enum class TaskStatus(val label: String) {
+    ASSIGNED("Assigned"),
+    IN_PROGRESS("In Progress"),
+    SUBMITTED("Submitted"),
+    APPROVED("Approved"),
+    REJECTED("Rejected"),
+    BLOCKED("Blocked"),
+    CANCELLED("Cancelled");
+
+    companion object {
+        fun fromRaw(raw: String?): TaskStatus =
+            entries.firstOrNull { it.name == raw } ?: ASSIGNED
+    }
+}
+
+enum class SubmissionReviewStatus(val label: String) {
+    PENDING("Pending Review"),
+    APPROVED("Approved"),
+    REJECTED("Rejected"),
+    CHANGES_REQUESTED("Changes Requested");
+
+    companion object {
+        fun fromRaw(raw: String?): SubmissionReviewStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+enum class AnnouncementPriority(val label: String) {
+    NORMAL("Normal"),
+    IMPORTANT("Important"),
+    URGENT("Urgent");
+
+    companion object {
+        fun fromRaw(raw: String?): AnnouncementPriority =
+            entries.firstOrNull { it.name == raw } ?: NORMAL
+    }
+}
+
+enum class ReportType(val label: String, val description: String) {
+    DAILY_TEAM("Daily Team Report", "Today's tasks, progress, and daily updates"),
+    WEEKLY_TEAM("Weekly Team Report", "Monday to Sunday productivity breakdown"),
+    INDIVIDUAL_MEMBER("Individual Member Report", "Task completion and hours for a single member"),
+    MONTHLY_TEAM("Monthly Team Report", "30-day delivery, approval, and overdue summary"),
+    CUSTOM_RANGE("Custom Date-Range Report", "Filtered activity across chosen dates"),
+    TASK_SUMMARY("Task Report", "Detailed lifecycle breakdown for filtered tasks"),
+    TEAM_PERFORMANCE("Team Performance Report", "On-time delivery, rejection rate, and update consistency");
+
+    companion object {
+        fun fromRaw(raw: String?): ReportType =
+            entries.firstOrNull { it.name == raw } ?: TASK_SUMMARY
+    }
+}
+
+enum class AssignmentStatus(val label: String) {
+    ASSIGNED("Assigned"),
+    REMOVED("Removed");
+
+    companion object {
+        fun fromRaw(raw: String?): AssignmentStatus =
+            entries.firstOrNull { it.name == raw } ?: ASSIGNED
+    }
+}
+
+enum class AssignmentWorkStatus(val label: String) {
+    NOT_STARTED("Not Started"),
+    IN_PROGRESS("In Progress"),
+    SUBMITTED("Submitted"),
+    APPROVED("Approved"),
+    REJECTED("Rejected"),
+    BLOCKED("Blocked");
+
+    companion object {
+        fun fromRaw(raw: String?): AssignmentWorkStatus =
+            entries.firstOrNull { it.name == raw } ?: NOT_STARTED
+    }
+}
+
+enum class AssignmentSubmissionStatus(val label: String) {
+    NOT_SUBMITTED("Not Submitted"),
+    SUBMITTED("Submitted"),
+    RESUBMITTED("Resubmitted");
+
+    companion object {
+        fun fromRaw(raw: String?): AssignmentSubmissionStatus =
+            entries.firstOrNull { it.name == raw } ?: NOT_SUBMITTED
+    }
+}
+
+enum class ProofStatus(val label: String) {
+    NONE("No Proof"),
+    UPLOADED("Uploaded");
+
+    companion object {
+        fun fromRaw(raw: String?): ProofStatus =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class UserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val email: String = "",
+    val photoUrl: String? = null,
+    val phone: String? = null,
+    val jobTitle: String? = null,
+    val bio: String? = null,
+    val skills: List<String> = emptyList(),
+    val activeTeamId: String? = null,
+    val timezone: String = "Asia/Kolkata",
+    val notificationsEnabled: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("userId", userId)
+        put("displayName", displayName)
+        put("email", email)
+        photoUrl?.takeIf { it.isNotBlank() }?.let { put("photoUrl", it.take(500)) }
+        phone?.takeIf { it.isNotBlank() }?.let { put("phone", it.take(40)) }
+        jobTitle?.takeIf { it.isNotBlank() }?.let { put("jobTitle", it.take(80)) }
+        bio?.takeIf { it.isNotBlank() }?.let { put("bio", it.take(400)) }
+        if (skills.isNotEmpty()) put("skills", skills.take(15))
+        activeTeamId?.takeIf { it.isNotBlank() }?.let { put("activeTeamId", it) }
+        put("timezone", timezone)
+        put("notificationsEnabled", notificationsEnabled)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Team(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val timezone: String = "Asia/Kolkata",
+    val adminUid: String = "",
+    val adminEmail: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberEmails: List<String> = emptyList(),
+    val weeklyTargetHours: Long = 40L,
+    val allowSelfRevision: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("name", name.take(80))
+        description?.takeIf { it.isNotBlank() }?.let { put("description", it.take(400)) }
+        put("timezone", timezone.take(60))
+        put("adminUid", adminUid)
+        put("adminEmail", adminEmail.take(160))
+        put("memberUids", memberUids.take(25))
+        put("memberEmails", memberEmails.take(25))
+        put("weeklyTargetHours", weeklyTargetHours.coerceIn(1L, 168L))
+        put("allowSelfRevision", allowSelfRevision)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TeamMember(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val uid: String = "",
+    val adminUid: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val photoUrl: String? = null,
+    val role: String = MemberRole.MEMBER.name,
+    val accountStatus: String = AccountStatus.ACTIVE.name,
+    val jobTitle: String? = null,
+    val bio: String? = null,
+    val skills: List<String> = emptyList(),
+    val achievements: List<String> = emptyList(),
+    val workSamples: List<String> = emptyList(),
+    val totalFinalizedPoints: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedRole: MemberRole get() = MemberRole.fromRaw(role)
+    val parsedStatus: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("uid", uid)
+        put("adminUid", adminUid)
+        put("email", email.take(160))
+        put("displayName", displayName.take(80))
+        photoUrl?.takeIf { it.isNotBlank() }?.let { put("photoUrl", it.take(500)) }
+        put("role", role)
+        put("accountStatus", accountStatus)
+        jobTitle?.takeIf { it.isNotBlank() }?.let { put("jobTitle", it.take(80)) }
+        bio?.takeIf { it.isNotBlank() }?.let { put("bio", it.take(500)) }
+        if (skills.isNotEmpty()) put("skills", skills.take(15))
+        if (achievements.isNotEmpty()) put("achievements", achievements.take(20))
+        if (workSamples.isNotEmpty()) put("workSamples", workSamples.take(15))
+        put("totalFinalizedPoints", totalFinalizedPoints.coerceIn(0.0, 1_000_000.0))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TeamInvitation(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val teamName: String = "",
+    val email: String = "",
+    val invitedName: String = "",
+    val role: String = MemberRole.MEMBER.name,
+    val status: String = "PENDING",
+    val adminUid: String = "",
+    val invitedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "teamId" to teamId,
+        "teamName" to teamName.take(80),
+        "email" to email.trim().lowercase().take(160),
+        "invitedName" to invitedName.trim().take(80),
+        "role" to MemberRole.MEMBER.name,
+        "status" to "PENDING",
+        "adminUid" to adminUid,
+        "invitedByName" to invitedByName.take(80),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TaskItem(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val title: String = "",
+    val description: String? = null,
+    val instructions: String? = null,
+    val category: String = "General",
+    val tags: List<String> = emptyList(),
+    val priority: String = TaskPriority.MEDIUM.name,
+    val status: String = TaskStatus.ASSIGNED.name,
+    val assigneeUids: List<String> = emptyList(),
+    val assigneeNames: List<String> = emptyList(),
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val startDate: String = "",
+    val dueDate: String = "",
+    val dueTime: String = "18:00",
+    val estimatedHours: Double = 2.0,
+    val loggedHours: Double = 0.0,
+    val progressPercent: Long = 0L,
+    val assignedAtMillis: Long = 0L,
+    val deadlineAtMillis: Long = 0L,
+    val maxPoints: Double = 0.0,
+    val blockerReason: String? = null,
+    val cancellationReason: String? = null,
+    val latestFeedback: String? = null,
+    val latestSubmissionSummary: String? = null,
+    val archived: Boolean = false,
+    val approvedAt: Timestamp? = null,
+    val approvedByUid: String? = null,
+    val approvedByName: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedPriority: TaskPriority get() = TaskPriority.fromRaw(priority)
+    val parsedStatus: TaskStatus get() = TaskStatus.fromRaw(status)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("title", title.trim().take(120))
+        description?.takeIf { it.isNotBlank() }?.let { put("description", it.take(2000)) }
+        instructions?.takeIf { it.isNotBlank() }?.let { put("instructions", it.take(2000)) }
+        put("category", category.trim().ifBlank { "General" }.take(50))
+        if (tags.isNotEmpty()) put("tags", tags.take(10))
+        put("priority", priority)
+        put("status", TaskStatus.ASSIGNED.name)
+        put("assigneeUids", assigneeUids.take(10))
+        put("assigneeNames", assigneeNames.take(10))
+        put("createdByUid", createdByUid)
+        put("createdByName", createdByName.take(80))
+        put("startDate", startDate.take(20))
+        put("dueDate", dueDate.take(20))
+        put("dueTime", dueTime.take(12))
+        put("estimatedHours", estimatedHours.coerceIn(0.0, 500.0))
+        put("loggedHours", 0.0)
+        put("progressPercent", 0L)
+        if (assignedAtMillis > 0L) put("assignedAtMillis", assignedAtMillis)
+        if (deadlineAtMillis > 0L) put("deadlineAtMillis", deadlineAtMillis)
+        if (maxPoints >= 0.0) put("maxPoints", maxPoints.coerceIn(0.0, 10000.0))
+        put("archived", false)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TaskSubmission(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val adminUid: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val assigneeUids: List<String> = emptyList(),
+    val revisionNumber: Long = 1L,
+    val workCompleted: String = "",
+    val progressPercent: Long = 100L,
+    val explanation: String? = null,
+    val challenges: String? = null,
+    val blockers: String? = null,
+    val nextAction: String? = null,
+    val hoursSpent: Double = 0.0,
+    val submittedAtMillis: Long = 0L,
+    val autoCalculatedPoints: Double = 0.0,
+    val reviewStatus: String = SubmissionReviewStatus.PENDING.name,
+    val reviewFeedback: String? = null,
+    val reviewedByUid: String? = null,
+    val reviewedByName: String? = null,
+    val reviewedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedReviewStatus: SubmissionReviewStatus
+        get() = SubmissionReviewStatus.fromRaw(reviewStatus)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("adminUid", adminUid)
+        put("memberUid", memberUid)
+        put("memberName", memberName.take(80))
+        put("assigneeUids", assigneeUids.take(10))
+        put("revisionNumber", revisionNumber.coerceIn(1L, 1000L))
+        put("workCompleted", workCompleted.trim().take(2000))
+        put("progressPercent", progressPercent.coerceIn(0L, 100L))
+        explanation?.takeIf { it.isNotBlank() }?.let { put("explanation", it.take(2000)) }
+        challenges?.takeIf { it.isNotBlank() }?.let { put("challenges", it.take(1000)) }
+        blockers?.takeIf { it.isNotBlank() }?.let { put("blockers", it.take(1000)) }
+        nextAction?.takeIf { it.isNotBlank() }?.let { put("nextAction", it.take(1000)) }
+        put("hoursSpent", hoursSpent.coerceIn(0.0, 500.0))
+        if (submittedAtMillis > 0L) put("submittedAtMillis", submittedAtMillis)
+        if (autoCalculatedPoints >= 0.0) put("autoCalculatedPoints", autoCalculatedPoints.coerceIn(0.0, 10000.0))
+        put("reviewStatus", SubmissionReviewStatus.PENDING.name)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TaskComment(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val adminUid: String = "",
+    val assigneeUids: List<String> = emptyList(),
+    val authorUid: String = "",
+    val authorName: String = "",
+    val authorRole: String = MemberRole.MEMBER.name,
+    val body: String = "",
+    val attachmentName: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("adminUid", adminUid)
+        put("assigneeUids", assigneeUids.take(10))
+        put("authorUid", authorUid)
+        put("authorName", authorName.take(80))
+        put("authorRole", authorRole)
+        put("body", body.trim().take(1500))
+        attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+        put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TaskAttachment(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val adminUid: String = "",
+    val assigneeUids: List<String> = emptyList(),
+    val uploaderUid: String = "",
+    val uploaderName: String = "",
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val previewBase64: String? = null,
+    val submissionId: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("adminUid", adminUid)
+        put("assigneeUids", assigneeUids.take(10))
+        put("uploaderUid", uploaderUid)
+        put("uploaderName", uploaderName.take(80))
+        put("fileName", fileName.take(200))
+        put("mimeType", mimeType.take(120))
+        put("sizeBytes", sizeBytes.coerceIn(0L, 10_485_760L))
+        previewBase64?.takeIf { it.isNotBlank() }?.let { put("previewBase64", it.take(450_000)) }
+        submissionId?.takeIf { it.isNotBlank() }?.let { put("submissionId", it) }
+        put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DailyUpdate(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val date: String = "",
+    val completedToday: String = "",
+    val workInProgress: String? = null,
+    val pendingTasks: String? = null,
+    val challenges: String? = null,
+    val blockers: String? = null,
+    val tomorrowPlan: String? = null,
+    val hoursWorked: Double = 0.0,
+    val revisionCount: Long = 1L,
+    val attachmentName: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("memberUid", memberUid)
+        put("memberName", memberName.take(80))
+        put("date", date.take(20))
+        put("completedToday", completedToday.trim().take(2000))
+        workInProgress?.takeIf { it.isNotBlank() }?.let { put("workInProgress", it.take(2000)) }
+        pendingTasks?.takeIf { it.isNotBlank() }?.let { put("pendingTasks", it.take(2000)) }
+        challenges?.takeIf { it.isNotBlank() }?.let { put("challenges", it.take(1000)) }
+        blockers?.takeIf { it.isNotBlank() }?.let { put("blockers", it.take(1000)) }
+        tomorrowPlan?.takeIf { it.isNotBlank() }?.let { put("tomorrowPlan", it.take(1500)) }
+        put("hoursWorked", hoursWorked.coerceIn(0.0, 24.0))
+        put("revisionCount", revisionCount.coerceIn(1L, 100L))
+        attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DailyUpdateRevision(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val updateId: String = "",
+    val adminUid: String = "",
+    val memberUid: String = "",
+    val revisionNumber: Long = 1L,
+    val completedToday: String = "",
+    val workInProgress: String? = null,
+    val pendingTasks: String? = null,
+    val challenges: String? = null,
+    val blockers: String? = null,
+    val tomorrowPlan: String? = null,
+    val hoursWorked: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Announcement(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val title: String = "",
+    val content: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val priority: String = AnnouncementPriority.NORMAL.name,
+    val pinned: Boolean = false,
+    val expiresAtDate: String? = null,
+    val attachmentName: String? = null,
+    val readByUids: List<String> = emptyList(),
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedPriority: AnnouncementPriority get() = AnnouncementPriority.fromRaw(priority)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("title", title.trim().take(120))
+        put("content", content.trim().take(3000))
+        put("authorUid", authorUid)
+        put("authorName", authorName.take(80))
+        put("priority", priority)
+        put("pinned", pinned)
+        expiresAtDate?.takeIf { it.isNotBlank() }?.let { put("expiresAtDate", it.take(20)) }
+        attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+        put("readByUids", readByUids.take(25))
+        put("memberUids", memberUids.take(25))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TeamNotification(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val recipientUid: String = "",
+    val adminUid: String = "",
+    val type: String = "TASK_ASSIGNED",
+    val title: String = "",
+    val message: String = "",
+    val targetType: String = "TASK",
+    val targetId: String = "",
+    val read: Boolean = false,
+    val actorName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ActivityLog(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val actorUid: String = "",
+    val actorName: String = "",
+    val actorRole: String = MemberRole.MEMBER.name,
+    val action: String = "",
+    val targetType: String = "",
+    val targetId: String = "",
+    val targetTitle: String = "",
+    val details: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ApprovalHistory(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val submissionId: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val adminUid: String = "",
+    val reviewerUid: String = "",
+    val reviewerName: String = "",
+    val decision: String = SubmissionReviewStatus.APPROVED.name,
+    val feedback: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TaskAssignment(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val adminUid: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val memberEmail: String? = null,
+    val assignmentStatus: String = AssignmentStatus.ASSIGNED.name,
+    val workStatus: String = AssignmentWorkStatus.NOT_STARTED.name,
+    val progressPercent: Long = 0L,
+    val loggedHours: Double = 0.0,
+    val submissionStatus: String = AssignmentSubmissionStatus.NOT_SUBMITTED.name,
+    val submissionCount: Long = 0L,
+    val latestSubmissionId: String? = null,
+    val latestSubmissionSummary: String? = null,
+    val blockerReason: String? = null,
+    val assignedAtMillis: Long = 0L,
+    val deadlineAtMillis: Long = 0L,
+    val firstSubmittedAt: Timestamp? = null,
+    val firstSubmittedAtMillis: Long = 0L,
+    val lastSubmittedAt: Timestamp? = null,
+    val lastSubmittedAtMillis: Long = 0L,
+    val timeTakenMillis: Long = 0L,
+    val maxPoints: Double = 0.0,
+    val autoPoints: Double = 0.0,
+    val manualAdjustedPoints: Double? = null,
+    val finalPoints: Double = 0.0,
+    val adjustmentReason: String? = null,
+    val adjustedByUid: String? = null,
+    val adjustedByName: String? = null,
+    val adjustedAtMillis: Long = 0L,
+    val approvalStatus: String = "NOT_SUBMITTED",
+    val latestFeedback: String? = null,
+    val reviewedByUid: String? = null,
+    val reviewedByName: String? = null,
+    val reviewedAtMillis: Long = 0L,
+    val proofStatus: String = ProofStatus.NONE.name,
+    val proofCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedAssignmentStatus: AssignmentStatus get() = AssignmentStatus.fromRaw(assignmentStatus)
+    val parsedWorkStatus: AssignmentWorkStatus get() = AssignmentWorkStatus.fromRaw(workStatus)
+    val parsedSubmissionStatus: AssignmentSubmissionStatus get() = AssignmentSubmissionStatus.fromRaw(submissionStatus)
+    val parsedProofStatus: ProofStatus get() = ProofStatus.fromRaw(proofStatus)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("taskTitle", taskTitle.trim().take(140))
+        put("adminUid", adminUid)
+        put("memberUid", memberUid)
+        put("memberName", memberName.trim().take(80))
+        memberEmail?.takeIf { it.isNotBlank() }?.let { put("memberEmail", it.take(160)) }
+        put("assignmentStatus", assignmentStatus)
+        put("workStatus", workStatus)
+        put("progressPercent", progressPercent.coerceIn(0L, 100L))
+        put("loggedHours", loggedHours.coerceIn(0.0, 1000.0))
+        put("submissionStatus", submissionStatus)
+        put("submissionCount", submissionCount.coerceIn(0L, 1000L))
+        latestSubmissionId?.takeIf { it.isNotBlank() }?.let { put("latestSubmissionId", it.take(128)) }
+        latestSubmissionSummary?.takeIf { it.isNotBlank() }?.let { put("latestSubmissionSummary", it.take(1000)) }
+        blockerReason?.takeIf { it.isNotBlank() }?.let { put("blockerReason", it.take(500)) }
+        put("assignedAtMillis", assignedAtMillis.coerceAtLeast(0L))
+        put("deadlineAtMillis", deadlineAtMillis.coerceAtLeast(0L))
+        if (firstSubmittedAtMillis > 0L) put("firstSubmittedAtMillis", firstSubmittedAtMillis)
+        if (lastSubmittedAtMillis > 0L) put("lastSubmittedAtMillis", lastSubmittedAtMillis)
+        if (timeTakenMillis > 0L) put("timeTakenMillis", timeTakenMillis)
+        put("maxPoints", maxPoints.coerceIn(0.0, 10000.0))
+        put("autoPoints", autoPoints.coerceIn(0.0, 10000.0))
+        manualAdjustedPoints?.let { put("manualAdjustedPoints", it.coerceIn(0.0, 10000.0)) }
+        put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
+        put("approvalStatus", approvalStatus)
+        put("proofStatus", proofStatus)
+        put("proofCount", proofCount.coerceIn(0L, 500L))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class TeamReport(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val title: String = "",
+    val reportType: String = ReportType.TASK_SUMMARY.name,
+    val dateRangeLabel: String = "",
+    val targetMemberUid: String? = null,
+    val targetMemberName: String? = null,
+    val targetTaskId: String? = null,
+    val taskCount: Long = 0L,
+    val approvedCount: Long = 0L,
+    val dailyUpdatesCount: Long = 0L,
+    val totalHours: Double = 0.0,
+    val fileName: String = "",
+    val generatedByUid: String = "",
+    val generatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val parsedReportType: ReportType get() = ReportType.fromRaw(reportType)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("title", title.trim().take(160))
+        put("reportType", reportType)
+        put("dateRangeLabel", dateRangeLabel.trim().take(100))
+        targetMemberUid?.takeIf { it.isNotBlank() }?.let { put("targetMemberUid", it.take(128)) }
+        targetMemberName?.takeIf { it.isNotBlank() }?.let { put("targetMemberName", it.take(80)) }
+        targetTaskId?.takeIf { it.isNotBlank() }?.let { put("targetTaskId", it.take(128)) }
+        put("taskCount", taskCount.coerceIn(0L, 10000L))
+        put("approvedCount", approvedCount.coerceIn(0L, 10000L))
+        put("dailyUpdatesCount", dailyUpdatesCount.coerceIn(0L, 10000L))
+        put("totalHours", totalHours.coerceIn(0.0, 100000.0))
+        put("fileName", fileName.trim().take(200))
+        put("generatedByUid", generatedByUid)
+        put("generatedByName", generatedByName.trim().take(80))
+        put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PointTransaction(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val adminUid: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val autoPoints: Double = 0.0,
+    val manualAdjustedPoints: Double? = null,
+    val finalPoints: Double = 0.0,
+    val adjustmentReason: String? = null,
+    val adjustedByUid: String? = null,
+    val adjustedByName: String? = null,
+    val assignedAtMillis: Long = 0L,
+    val deadlineAtMillis: Long = 0L,
+    val firstSubmittedAtMillis: Long = 0L,
+    val awardedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("taskTitle", taskTitle.trim().take(140))
+        put("adminUid", adminUid)
+        put("memberUid", memberUid)
+        put("memberName", memberName.trim().take(80))
+        put("memberUids", memberUids.distinct().take(25))
+        put("autoPoints", autoPoints.coerceIn(0.0, 10000.0))
+        manualAdjustedPoints?.let { put("manualAdjustedPoints", it.coerceIn(0.0, 10000.0)) }
+        put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
+        adjustmentReason?.takeIf { it.isNotBlank() }?.let { put("adjustmentReason", it.take(500)) }
+        adjustedByUid?.takeIf { it.isNotBlank() }?.let { put("adjustedByUid", it.take(128)) }
+        adjustedByName?.takeIf { it.isNotBlank() }?.let { put("adjustedByName", it.take(80)) }
+        put("assignedAtMillis", assignedAtMillis.coerceAtLeast(0L))
+        put("deadlineAtMillis", deadlineAtMillis.coerceAtLeast(0L))
+        put("firstSubmittedAtMillis", firstSubmittedAtMillis.coerceAtLeast(0L))
+        put("awardedAtMillis", awardedAtMillis.coerceAtLeast(0L))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PointAdjustment(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val taskId: String = "",
+    val taskTitle: String = "",
+    val memberUid: String = "",
+    val memberName: String = "",
+    val adminUid: String = "",
+    val previousPoints: Double = 0.0,
+    val originalAutoPoints: Double = 0.0,
+    val adjustedPoints: Double = 0.0,
+    val finalPoints: Double = 0.0,
+    val reason: String = "",
+    val adjustedByUid: String = "",
+    val adjustedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("taskId", taskId)
+        put("taskTitle", taskTitle.trim().take(140))
+        put("memberUid", memberUid)
+        put("memberName", memberName.trim().take(80))
+        put("adminUid", adminUid)
+        put("previousPoints", previousPoints.coerceIn(0.0, 10000.0))
+        put("originalAutoPoints", originalAutoPoints.coerceIn(0.0, 10000.0))
+        put("adjustedPoints", adjustedPoints.coerceIn(0.0, 10000.0))
+        put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
+        put("reason", reason.trim().take(500))
+        put("adjustedByUid", adjustedByUid)
+        put("adjustedByName", adjustedByName.trim().take(80))
+        put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+

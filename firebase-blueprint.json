@@ -1,0 +1,516 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and personal account preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "phone": { "type": "string" },
+        "jobTitle": { "type": "string" },
+        "bio": { "type": "string" },
+        "skills": { "type": "array" },
+        "activeTeamId": { "type": "string" },
+        "timezone": { "type": "string" },
+        "notificationsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "email", "timezone", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Private TeamFlow workspace with isolated members and settings.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "timezone": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberEmails": { "type": "array" },
+        "weeklyTargetHours": { "type": "integer" },
+        "allowSelfRevision": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "timezone", "adminUid", "adminEmail", "memberUids", "memberEmails", "weeklyTargetHours", "allowSelfRevision", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Team member directory record, role, account status, and digital portfolio.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "uid": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "DEACTIVATED"] },
+        "jobTitle": { "type": "string" },
+        "bio": { "type": "string" },
+        "skills": { "type": "array" },
+        "achievements": { "type": "array" },
+        "workSamples": { "type": "array" },
+        "totalFinalizedPoints": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "uid", "adminUid", "email", "displayName", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "TeamInvitation": {
+      "title": "TeamInvitation",
+      "description": "Admin-issued invitation for a member email to join a TeamFlow workspace.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "email": { "type": "string" },
+        "invitedName": { "type": "string" },
+        "role": { "type": "string", "enum": ["MEMBER"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED"] },
+        "adminUid": { "type": "string" },
+        "invitedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "teamName", "email", "invitedName", "role", "status", "adminUid", "invitedByName", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Assigned team task with priority, lifecycle status, deadlines, points capacity, and progress.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "instructions": { "type": "string" },
+        "category": { "type": "string" },
+        "tags": { "type": "array" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "URGENT"] },
+        "status": { "type": "string", "enum": ["ASSIGNED", "IN_PROGRESS", "SUBMITTED", "APPROVED", "REJECTED", "BLOCKED", "CANCELLED"] },
+        "assigneeUids": { "type": "array" },
+        "assigneeNames": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "startDate": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "dueTime": { "type": "string" },
+        "estimatedHours": { "type": "number" },
+        "loggedHours": { "type": "number" },
+        "progressPercent": { "type": "integer" },
+        "assignedAtMillis": { "type": "integer" },
+        "deadlineAtMillis": { "type": "integer" },
+        "maxPoints": { "type": "number" },
+        "blockerReason": { "type": "string" },
+        "cancellationReason": { "type": "string" },
+        "latestFeedback": { "type": "string" },
+        "latestSubmissionSummary": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "approvedByUid": { "type": "string" },
+        "approvedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "adminUid", "title", "category", "priority", "status", "assigneeUids", "assigneeNames", "createdByUid", "createdByName", "startDate", "dueDate", "dueTime", "estimatedHours", "loggedHours", "progressPercent", "archived", "createdAt", "updatedAt"]
+    },
+    "TaskSubmission": {
+      "title": "TaskSubmission",
+      "description": "Immutable work submission revision for admin review.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "assigneeUids": { "type": "array" },
+        "revisionNumber": { "type": "integer" },
+        "workCompleted": { "type": "string" },
+        "progressPercent": { "type": "integer" },
+        "explanation": { "type": "string" },
+        "challenges": { "type": "string" },
+        "blockers": { "type": "string" },
+        "nextAction": { "type": "string" },
+        "hoursSpent": { "type": "number" },
+        "submittedAtMillis": { "type": "integer" },
+        "autoCalculatedPoints": { "type": "number" },
+        "reviewStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "CHANGES_REQUESTED"] },
+        "reviewFeedback": { "type": "string" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "adminUid", "memberUid", "memberName", "assigneeUids", "revisionNumber", "workCompleted", "progressPercent", "hoursSpent", "reviewStatus", "createdAt", "updatedAt"]
+    },
+    "TaskAssignment": {
+      "title": "TaskAssignment",
+      "description": "Independent per-member assignment, work progress, submission timing, points, and approval state for a task.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "assignmentStatus": { "type": "string", "enum": ["ASSIGNED", "REMOVED"] },
+        "workStatus": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "SUBMITTED", "APPROVED", "REJECTED", "BLOCKED"] },
+        "progressPercent": { "type": "integer" },
+        "loggedHours": { "type": "number" },
+        "submissionStatus": { "type": "string", "enum": ["NOT_SUBMITTED", "SUBMITTED", "RESUBMITTED"] },
+        "submissionCount": { "type": "integer" },
+        "latestSubmissionId": { "type": "string" },
+        "latestSubmissionSummary": { "type": "string" },
+        "blockerReason": { "type": "string" },
+        "assignedAtMillis": { "type": "integer" },
+        "deadlineAtMillis": { "type": "integer" },
+        "firstSubmittedAt": { "type": "string", "format": "date-time" },
+        "firstSubmittedAtMillis": { "type": "integer" },
+        "lastSubmittedAt": { "type": "string", "format": "date-time" },
+        "lastSubmittedAtMillis": { "type": "integer" },
+        "timeTakenMillis": { "type": "integer" },
+        "maxPoints": { "type": "number" },
+        "autoPoints": { "type": "number" },
+        "manualAdjustedPoints": { "type": "number" },
+        "finalPoints": { "type": "number" },
+        "adjustmentReason": { "type": "string" },
+        "adjustedByUid": { "type": "string" },
+        "adjustedByName": { "type": "string" },
+        "adjustedAtMillis": { "type": "integer" },
+        "approvalStatus": { "type": "string", "enum": ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED", "CHANGES_REQUESTED"] },
+        "latestFeedback": { "type": "string" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "reviewedAtMillis": { "type": "integer" },
+        "proofStatus": { "type": "string", "enum": ["NONE", "UPLOADED"] },
+        "proofCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "taskTitle", "adminUid", "memberUid", "memberName", "assignmentStatus", "workStatus", "progressPercent", "loggedHours", "submissionStatus", "submissionCount", "assignedAtMillis", "deadlineAtMillis", "maxPoints", "autoPoints", "finalPoints", "approvalStatus", "proofStatus", "proofCount", "createdAt", "updatedAt"]
+    },
+    "TaskComment": {
+      "title": "TaskComment",
+      "description": "Task-level communication message.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "assigneeUids": { "type": "array" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "body": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "adminUid", "assigneeUids", "authorUid", "authorName", "authorRole", "body", "createdAt"]
+    },
+    "TaskAttachment": {
+      "title": "TaskAttachment",
+      "description": "Validated attachment metadata and optional inline preview for tasks.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "assigneeUids": { "type": "array" },
+        "uploaderUid": { "type": "string" },
+        "uploaderName": { "type": "string" },
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "previewBase64": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "adminUid", "assigneeUids", "uploaderUid", "uploaderName", "fileName", "mimeType", "sizeBytes", "createdAt"]
+    },
+    "DailyUpdate": {
+      "title": "DailyUpdate",
+      "description": "Member daily progress report.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "date": { "type": "string" },
+        "completedToday": { "type": "string" },
+        "workInProgress": { "type": "string" },
+        "pendingTasks": { "type": "string" },
+        "challenges": { "type": "string" },
+        "blockers": { "type": "string" },
+        "tomorrowPlan": { "type": "string" },
+        "hoursWorked": { "type": "number" },
+        "revisionCount": { "type": "integer" },
+        "attachmentName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "adminUid", "memberUid", "memberName", "date", "completedToday", "hoursWorked", "revisionCount", "createdAt", "updatedAt"]
+    },
+    "DailyUpdateRevision": {
+      "title": "DailyUpdateRevision",
+      "description": "Immutable historical revision snapshot of a daily update.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "updateId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "revisionNumber": { "type": "integer" },
+        "completedToday": { "type": "string" },
+        "workInProgress": { "type": "string" },
+        "pendingTasks": { "type": "string" },
+        "challenges": { "type": "string" },
+        "blockers": { "type": "string" },
+        "tomorrowPlan": { "type": "string" },
+        "hoursWorked": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "updateId", "adminUid", "memberUid", "revisionNumber", "completedToday", "hoursWorked", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Admin-published team announcement with pin, expiry, and read tracking.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "priority": { "type": "string", "enum": ["NORMAL", "IMPORTANT", "URGENT"] },
+        "pinned": { "type": "boolean" },
+        "expiresAtDate": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "readByUids": { "type": "array" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "adminUid", "title", "content", "authorUid", "authorName", "priority", "pinned", "readByUids", "memberUids", "createdAt", "updatedAt"]
+    },
+    "TeamNotification": {
+      "title": "TeamNotification",
+      "description": "In-app notification item scoped to recipient user.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "actorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "recipientUid", "adminUid", "type", "title", "message", "targetType", "targetId", "read", "actorName", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable workspace audit trail event.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "targetTitle": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "adminUid", "actorUid", "actorName", "actorRole", "action", "targetType", "targetId", "targetTitle", "details", "createdAt"]
+    },
+    "ApprovalHistory": {
+      "title": "ApprovalHistory",
+      "description": "Immutable record of admin review decisions.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "reviewerUid": { "type": "string" },
+        "reviewerName": { "type": "string" },
+        "decision": { "type": "string", "enum": ["APPROVED", "REJECTED", "CHANGES_REQUESTED"] },
+        "feedback": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "taskTitle", "submissionId", "memberUid", "memberName", "adminUid", "reviewerUid", "reviewerName", "decision", "feedback", "createdAt"]
+    },
+    "TeamReport": {
+      "title": "TeamReport",
+      "description": "Persisted report metadata record supporting individual Admin-only deletion.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "title": { "type": "string" },
+        "reportType": { "type": "string", "enum": ["DAILY_TEAM", "WEEKLY_TEAM", "INDIVIDUAL_MEMBER", "MONTHLY_TEAM", "CUSTOM_RANGE", "TASK_SUMMARY", "TEAM_PERFORMANCE"] },
+        "dateRangeLabel": { "type": "string" },
+        "targetMemberUid": { "type": "string" },
+        "targetMemberName": { "type": "string" },
+        "targetTaskId": { "type": "string" },
+        "taskCount": { "type": "integer" },
+        "approvedCount": { "type": "integer" },
+        "dailyUpdatesCount": { "type": "integer" },
+        "totalHours": { "type": "number" },
+        "fileName": { "type": "string" },
+        "generatedByUid": { "type": "string" },
+        "generatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "adminUid", "title", "reportType", "dateRangeLabel", "taskCount", "approvedCount", "dailyUpdatesCount", "totalHours", "fileName", "generatedByUid", "generatedByName", "createdAt"]
+    },
+    "PointTransaction": {
+      "title": "PointTransaction",
+      "description": "Deterministic finalized point transaction per approved (taskId, memberUid).",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "autoPoints": { "type": "number" },
+        "manualAdjustedPoints": { "type": "number" },
+        "finalPoints": { "type": "number" },
+        "adjustmentReason": { "type": "string" },
+        "adjustedByUid": { "type": "string" },
+        "adjustedByName": { "type": "string" },
+        "assignedAtMillis": { "type": "integer" },
+        "deadlineAtMillis": { "type": "integer" },
+        "firstSubmittedAtMillis": { "type": "integer" },
+        "awardedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "taskTitle", "adminUid", "memberUid", "memberName", "memberUids", "autoPoints", "finalPoints", "assignedAtMillis", "deadlineAtMillis", "firstSubmittedAtMillis", "awardedAtMillis", "createdAt", "updatedAt"]
+    },
+    "PointAdjustment": {
+      "title": "PointAdjustment",
+      "description": "Immutable audit record of an Admin manual point adjustment.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskTitle": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "previousPoints": { "type": "number" },
+        "originalAutoPoints": { "type": "number" },
+        "adjustedPoints": { "type": "number" },
+        "finalPoints": { "type": "number" },
+        "reason": { "type": "string" },
+        "adjustedByUid": { "type": "string" },
+        "adjustedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "taskTitle", "memberUid", "memberName", "adminUid", "previousPoints", "originalAutoPoints", "adjustedPoints", "finalPoints", "reason", "adjustedByUid", "adjustedByName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences."
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Team workspaces."
+    },
+    "/teams/{teamId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Team member directory and portfolio records."
+    },
+    "/teams/{teamId}/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeamInvitation" },
+      "description": "Pending and accepted team member invitations."
+    },
+    "/teams/{teamId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "Team tasks assigned to one or more members."
+    },
+    "/teams/{teamId}/tasks/{taskId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "Immutable submission revisions for tasks."
+    },
+    "/teams/{teamId}/tasks/{taskId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/TaskComment" },
+      "description": "Task-level comments."
+    },
+    "/teams/{teamId}/tasks/{taskId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/TaskAttachment" },
+      "description": "Task and submission attachments."
+    },
+    "/teams/{teamId}/task_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TaskAssignment" },
+      "description": "Independent per-member assignment records (ID: taskId_memberUid)."
+    },
+    "/teams/{teamId}/daily_updates/{updateId}": {
+      "schema": { "$ref": "#/entities/DailyUpdate" },
+      "description": "Daily member work updates."
+    },
+    "/teams/{teamId}/daily_updates/{updateId}/revisions/{revId}": {
+      "schema": { "$ref": "#/entities/DailyUpdateRevision" },
+      "description": "Immutable historical revisions of daily updates."
+    },
+    "/teams/{teamId}/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Team announcements."
+    },
+    "/teams/{teamId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/TeamNotification" },
+      "description": "Recipient-scoped in-app notifications."
+    },
+    "/teams/{teamId}/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable audit log of team activities."
+    },
+    "/teams/{teamId}/approval_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ApprovalHistory" },
+      "description": "Immutable approval/rejection decisions."
+    },
+    "/teams/{teamId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/TeamReport" },
+      "description": "Persisted generated PDF report summaries with Admin-only single-report deletion."
+    },
+    "/teams/{teamId}/point_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/PointTransaction" },
+      "description": "Deterministic finalized point transactions (ID: taskId_memberUid) driving the Leaderboard."
+    },
+    "/teams/{teamId}/point_adjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/PointAdjustment" },
+      "description": "Immutable audit history of manual point adjustments by Admin."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">TeamFlow</string>
+    <string name="app_tagline">Private Team Workspace &amp; Task Accountability</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+    <string name="offline_banner">You are offline. Changes will sync when connectivity returns.</string>
+</resources>
