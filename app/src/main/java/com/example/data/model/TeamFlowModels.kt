@@ -420,6 +420,7 @@ data class TaskItem(
     val adminUid: String = "",
     val title: String = "",
     val description: String? = null,
+    val descriptionImageUrls: List<String> = emptyList(),
     val instructions: String? = null,
     val category: String = "General",
     val tags: List<String> = emptyList(),
@@ -457,6 +458,12 @@ data class TaskItem(
         put("adminUid", adminUid)
         put("title", title.trim().take(120))
         description?.takeIf { it.isNotBlank() }?.let { put("description", it.take(2000)) }
+        val cleanDescriptionImages = descriptionImageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(6)
+        if (cleanDescriptionImages.isNotEmpty()) put("descriptionImageUrls", cleanDescriptionImages)
         instructions?.takeIf { it.isNotBlank() }?.let { put("instructions", it.take(2000)) }
         put("category", category.trim().ifBlank { "General" }.take(50))
         if (tags.isNotEmpty()) put("tags", tags.take(10))

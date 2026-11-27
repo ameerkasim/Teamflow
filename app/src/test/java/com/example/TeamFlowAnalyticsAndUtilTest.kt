@@ -1,6 +1,8 @@
 package com.example
 
+import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AccountStatus
 import com.example.data.model.AnnouncementPriority
@@ -12,6 +14,9 @@ import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
 import com.example.data.model.TeamMember
+import com.example.data.firebase.FirebaseStorageHelper
+import com.example.notifications.FcmPayloadParser
+import com.example.notifications.FcmTokenManager
 import com.example.util.AnalyticsCalculator
 import com.example.util.AttachmentHelper
 import com.example.util.IstTime
@@ -20,12 +25,19 @@ import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskAttachment
 import com.example.data.model.TaskSubmission
 import androidx.core.content.FileProvider
+import com.example.ui.screens.filterTasksForList
+import com.example.ui.screens.matchesGlobalSearch
 import com.example.util.LeaderboardPeriod
+import com.example.util.LocalNotificationHelper
 import com.example.util.PdfReportGenerator
 import com.example.util.PointsCalculator
+import com.google.firebase.Timestamp
 import java.io.File
+import java.util.Date
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,6 +138,12 @@ class TeamFlowAnalyticsAndUtilTest {
         assertTrue(readBack != null && String(readBack).startsWith("%PDF-"))
         assertEquals("512 B", AttachmentHelper.formatSize(512L))
         assertEquals("2 KB", AttachmentHelper.formatSize(2048L))
+
+        val cameraUriRes = FirebaseStorageHelper.createCameraTempImageUri(context)
+        assertTrue(cameraUriRes.isSuccess)
+        val cameraUri = cameraUriRes.getOrThrow()
+        assertEquals("${context.packageName}.fileprovider", cameraUri.authority)
+        assertTrue(cameraUri.toString().contains("teamflow_camera"))
     }
 
     @Test
@@ -271,5 +289,269 @@ class TeamFlowAnalyticsAndUtilTest {
         assertTrue(AttachmentHelper.isMimeAllowed("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
         assertTrue(AttachmentHelper.isMimeAllowed("video/mp4"))
         assertFalse(AttachmentHelper.isMimeAllowed("application/x-msdownload"))
+    }
+
+    @Test
+    fun `global task search filters by title assignee priority and multi token queries`() {
+        val members = listOf(
+            TeamMember(uid = "u1", displayName = "Rohan Verma", email = "rohan@team.dev", role = MemberRole.MEMBER.name),
+            TeamMember(uid = "u2", displayName = "Meera Nair", email = "meera@team.dev", role = MemberRole.MEMBER.name)
+        )
+        val task1 = TaskItem(
+            id = "t1",
+            title = "Payment Gateway Audit",
+            priority = TaskPriority.HIGH.name,
+            status = TaskStatus.IN_PROGRESS.name,
+            assigneeUids = listOf("u1"),
+            assigneeNames = listOf("Rohan Verma"),
+            dueDate = "2026-12-01"
+        )
+        val task2 = TaskItem(
+            id = "t2",
+            title = "Onboarding Copy Polish",
+            priority = TaskPriority.URGENT.name,
+            status = TaskStatus.ASSIGNED.name,
+            assigneeUids = listOf("u2"),
+            assigneeNames = emptyList(),
+            dueDate = "2026-12-02"
+        )
+        val task3 = TaskItem(
+            id = "t3",
+            title = "Archive Migration",
+            priority = TaskPriority.LOW.name,
+            status = TaskStatus.APPROVED.name,
+            assigneeUids = listOf("u1"),
+            assigneeNames = listOf("Rohan Verma"),
+            archived = true,
+            dueDate = "2026-12-03"
+        )
+        val allTasks = listOf(task1, task2, task3)
+
+        assertTrue(task1.matchesGlobalSearch("gateway", members))
+        assertTrue(task1.matchesGlobalSearch("rohan", members))
+        assertTrue(task1.matchesGlobalSearch("high", members))
+        assertTrue(task1.matchesGlobalSearch("rohan high", members))
+        assertFalse(task1.matchesGlobalSearch("urgent", members))
+        assertTrue(task2.matchesGlobalSearch("meera", members))
+
+        val byPriority = filterTasksForList(
+            tasks = allTasks,
+            members = members,
+            selectedStatusTab = "ALL",
+            searchQuery = "urgent",
+            selectedPriorityFilter = null,
+            selectedMemberFilter = null,
+            showArchived = false,
+            sortBy = "DUE_DATE"
+        )
+        assertEquals(listOf("t2"), byPriority.map { it.id })
+
+        val byAssigneeAndTitle = filterTasksForList(
+            tasks = allTasks,
+            members = members,
+            selectedStatusTab = "ALL",
+            searchQuery = "rohan payment",
+            selectedPriorityFilter = null,
+            selectedMemberFilter = null,
+            showArchived = false,
+            sortBy = "DUE_DATE"
+        )
+        assertEquals(listOf("t1"), byAssigneeAndTitle.map { it.id })
+    }
+
+    @Test
+    fun `fcm payload parser routes task assignment and approval notifications accurately`() {
+        assertEquals(
+            FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS,
+            FcmPayloadParser.channelIdForType(FcmPayloadParser.TYPE_TASK_ASSIGNED)
+        )
+        assertEquals(
+            FcmPayloadParser.CHANNEL_ID_APPROVALS,
+            FcmPayloadParser.channelIdForType(FcmPayloadParser.TYPE_SUBMISSION_APPROVED)
+        )
+        assertEquals(
+            FcmPayloadParser.CHANNEL_ID_APPROVALS,
+            FcmPayloadParser.channelIdForType(FcmPayloadParser.TYPE_TASK_APPROVED)
+        )
+        assertEquals(
+            FcmPayloadParser.CHANNEL_ID_ALERTS,
+            FcmPayloadParser.channelIdForType("GENERAL_ALERT")
+        )
+
+        val assignedPayload = FcmPayloadParser.parseDataPayload(
+            data = mapOf(
+                "notificationId" to "notif_101",
+                "teamId" to "team_abc",
+                "taskId" to "task_xyz",
+                "type" to FcmPayloadParser.TYPE_TASK_ASSIGNED,
+                "targetType" to "TASK",
+                "title" to "New Task Assigned: Ship FCM",
+                "body" to "Priority: HIGH • Due 2026-12-02",
+                "actorName" to "Lead"
+            )
+        )
+        assertNotNull(assignedPayload)
+        assertEquals("team_abc", assignedPayload!!.teamId)
+        assertEquals("task_xyz", assignedPayload.taskId)
+        assertEquals(FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS, assignedPayload.channelId)
+
+        val tapIntent = Intent().apply {
+            putExtra(FcmPayloadParser.EXTRA_TEAM_ID, "team_abc")
+            putExtra(FcmPayloadParser.EXTRA_TASK_ID, "task_xyz")
+            putExtra(FcmPayloadParser.EXTRA_TYPE, FcmPayloadParser.TYPE_SUBMISSION_APPROVED)
+            putExtra(FcmPayloadParser.EXTRA_TARGET_TYPE, "TASK")
+            putExtra(FcmPayloadParser.EXTRA_NOTIFICATION_ID, "notif_202")
+        }
+        val target = FcmPayloadParser.extractNavigationTarget(tapIntent)
+        assertNotNull(target)
+        assertEquals("team_abc", target!!.teamId)
+        assertEquals("task_xyz", target.taskId)
+        assertEquals("notif_202", target.notificationId)
+        assertNull(FcmPayloadParser.extractNavigationTarget(Intent()))
+    }
+
+    @Test
+    fun `fcm token manager hashes tokens safely and creates rules compliant payloads`() {
+        val hash = FcmTokenManager.hashToken("sample_fcm_registration_token_abc123")
+        assertEquals(64, hash.length)
+        assertTrue(hash.matches(Regex("^[a-f0-9]{64}$")))
+
+        val createMap = FcmTokenManager.buildCreateTokenMap(
+            uid = "user_1",
+            token = "sample_fcm_registration_token_abc123",
+            notificationsEnabled = true,
+            appVersion = "1.0"
+        )
+        assertEquals("user_1", createMap["userId"])
+        assertEquals("ANDROID", createMap["platform"])
+        assertEquals(true, createMap["notificationsEnabled"])
+        assertTrue(createMap.containsKey("createdAt"))
+        assertTrue(createMap.containsKey("updatedAt"))
+
+        val updateMap = FcmTokenManager.buildUpdateTokenMap(
+            token = "sample_fcm_registration_token_abc123",
+            notificationsEnabled = false,
+            appVersion = "1.0"
+        )
+        assertFalse(updateMap.containsKey("userId"))
+        assertFalse(updateMap.containsKey("createdAt"))
+        assertEquals(false, updateMap["notificationsEnabled"])
+    }
+
+    @Test
+    fun `local notification helper registers assignment approval and alert channels`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        LocalNotificationHelper.ensureChannels(context)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        assertNotNull(manager)
+        assertNotNull(manager!!.getNotificationChannel(FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS))
+        assertNotNull(manager.getNotificationChannel(FcmPayloadParser.CHANNEL_ID_APPROVALS))
+        assertNotNull(manager.getNotificationChannel(FcmPayloadParser.CHANNEL_ID_ALERTS))
+        assertEquals(
+            NotificationManager.IMPORTANCE_HIGH,
+            manager.getNotificationChannel(FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS).importance
+        )
+        assertEquals(
+            NotificationManager.IMPORTANCE_HIGH,
+            manager.getNotificationChannel(FcmPayloadParser.CHANNEL_ID_APPROVALS).importance
+        )
+    }
+
+    @Test
+    fun `30 day productivity analytics buckets completed vs pending tasks and excludes cancelled or archived`() {
+        val anchorToday = "2026-11-27"
+        val dayMinus1 = "2026-11-26"
+        val dayMinus5 = "2026-11-22"
+        val futureDue = "2026-12-03"
+        val approvedAtMinus5 = Timestamp(Date(IstTime.parseIstDateTimeToMillis(dayMinus5, "15:00")))
+        val approvedAtToday = Timestamp(Date(IstTime.parseIstDateTimeToMillis(anchorToday, "11:00")))
+
+        val tasks = listOf(
+            TaskItem(
+                id = "t_done_today",
+                status = TaskStatus.APPROVED.name,
+                dueDate = anchorToday,
+                approvedAt = approvedAtToday
+            ),
+            TaskItem(
+                id = "t_done_minus5",
+                status = TaskStatus.APPROVED.name,
+                dueDate = dayMinus5,
+                approvedAt = approvedAtMinus5
+            ),
+            TaskItem(
+                id = "t_pending_due_minus1",
+                status = TaskStatus.IN_PROGRESS.name,
+                startDate = dayMinus5,
+                dueDate = dayMinus1
+            ),
+            TaskItem(
+                id = "t_pending_future_due_started_today",
+                status = TaskStatus.ASSIGNED.name,
+                startDate = anchorToday,
+                dueDate = futureDue
+            ),
+            TaskItem(
+                id = "t_cancelled",
+                status = TaskStatus.CANCELLED.name,
+                startDate = anchorToday,
+                dueDate = anchorToday
+            ),
+            TaskItem(
+                id = "t_archived",
+                status = TaskStatus.APPROVED.name,
+                startDate = anchorToday,
+                dueDate = anchorToday,
+                approvedAt = approvedAtToday,
+                archived = true
+            )
+        )
+
+        val summary = AnalyticsCalculator.computeLast30DaysProductivity(tasks, todayIso = anchorToday)
+        assertEquals(30, summary.days.size)
+        assertEquals("2026-10-29", summary.days.first().isoDate)
+        assertEquals(anchorToday, summary.days.last().isoDate)
+        assertEquals(2, summary.totalCompleted)
+        assertEquals(2, summary.totalPending)
+
+        val day5Point = summary.days.first { it.isoDate == dayMinus5 }
+        assertEquals(1, day5Point.completedCount)
+        assertEquals(0, day5Point.pendingCount)
+
+        val day1Point = summary.days.first { it.isoDate == dayMinus1 }
+        assertEquals(0, day1Point.completedCount)
+        assertEquals(1, day1Point.pendingCount)
+
+        val todayPoint = summary.days.last()
+        assertEquals(1, todayPoint.completedCount)
+        assertEquals(1, todayPoint.pendingCount)
+    }
+
+    @Test
+    fun `task descriptionImageUrls serializes safely and firebase storage camera helper creates fileprovider uri`() {
+        val urls = (1..8).map { "https://firebasestorage.googleapis.com/v0/b/bucket/o/img_$it.jpg" }
+        val taskWithPhotos = TaskItem(
+            teamId = "team_1",
+            adminUid = "admin_1",
+            title = "Inspect Prototype",
+            description = "Verify hardware mount",
+            descriptionImageUrls = urls + urls.first()
+        )
+        val createMap = taskWithPhotos.toCreateMap()
+        val serialized = createMap["descriptionImageUrls"] as? List<*>
+        assertNotNull(serialized)
+        assertEquals(6, serialized!!.size)
+
+        val taskWithoutPhotos = TaskItem(
+            teamId = "team_1",
+            adminUid = "admin_1",
+            title = "Plain Task"
+        )
+        assertFalse(taskWithoutPhotos.toCreateMap().containsKey("descriptionImageUrls"))
+
+        assertEquals(
+            "teams/team_alpha/tasks/task_42/description_images/photo_1.jpg",
+            FirebaseStorageHelper.buildTaskDescriptionImageStoragePath("team_alpha", "task_42", "photo_1.jpg")
+        )
     }
 }

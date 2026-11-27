@@ -21,6 +21,21 @@
       },
       "required": ["userId", "displayName", "email", "timezone", "notificationsEnabled", "createdAt", "updatedAt"]
     },
+    "FcmDeviceToken": {
+      "title": "FcmDeviceToken",
+      "description": "Device-specific Firebase Cloud Messaging registration token for push notifications.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "appVersion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "token", "platform", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
     "Team": {
       "title": "Team",
       "description": "Private TeamFlow workspace with isolated members, role hierarchy, and settings.",
@@ -127,6 +142,7 @@
         "adminUid": { "type": "string" },
         "title": { "type": "string" },
         "description": { "type": "string" },
+        "descriptionImageUrls": { "type": "array" },
         "instructions": { "type": "string" },
         "category": { "type": "string" },
         "tags": { "type": "array" },
@@ -479,6 +495,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile and preferences."
+    },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmDeviceToken" },
+      "description": "User-owned FCM device registration tokens for push notifications."
     },
     "/invite_links/{tokenHash}": {
       "schema": { "$ref": "#/entities/InviteLinkLookup" },

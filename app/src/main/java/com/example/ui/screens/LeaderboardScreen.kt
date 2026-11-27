@@ -18,13 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,22 +42,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.MemberAvatarBadge
+import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DarkNavy
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoBlue
-import com.example.ui.theme.InfoContainer
-import com.example.ui.theme.PremiumGold
-import com.example.ui.theme.PremiumGoldContainer
-import com.example.ui.theme.PremiumGoldDark
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SuccessContainer
-import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGrey
+import com.example.ui.theme.SoftGreyText
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftLimeContainer
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftPink
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.IstTime
 import com.example.util.LeaderboardPeriod
@@ -79,14 +89,28 @@ fun LeaderboardScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("leaderboard_screen"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        TabRow(selectedTabIndex = selectedTab) {
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = PureWhite,
+            contentColor = PrimaryBlack,
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                    color = PrimaryBlack
+                )
+            },
+            divider = { HorizontalDivider(color = SoftBorder) }
+        ) {
             LeaderboardPeriod.entries.forEachIndexed { idx, p ->
                 Tab(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
+                    selectedContentColor = PrimaryBlack,
+                    unselectedContentColor = SecondaryText,
                     text = { Text(p.label) },
                     modifier = Modifier.testTag("leaderboard_tab_${p.name.lowercase()}")
                 )
@@ -101,31 +125,34 @@ fun LeaderboardScreen(
         ) {
             item {
                 Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = ForestGreen),
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = SoftPeach),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = 820.dp)
                         .fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .background(PastelHeroBrush)
+                            .padding(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(PremiumGold),
+                                .background(PureWhite),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.EmojiEvents,
+                                imageVector = Icons.Outlined.EmojiEvents,
                                 contentDescription = "Leaderboard Trophy",
-                                tint = DarkNavy,
-                                modifier = Modifier.size(26.dp)
+                                tint = PrimaryBlack,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -133,12 +160,12 @@ fun LeaderboardScreen(
                                 text = "${period.label} Leaderboard",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = PureWhite
+                                color = PrimaryBlack
                             )
                             Text(
                                 text = period.subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ForestGreenContainer
+                                color = PrimaryBlack.copy(alpha = 0.75f)
                             )
                         }
                     }
@@ -150,25 +177,34 @@ fun LeaderboardScreen(
                     TeamFlowEmptyState(
                         title = "No Active Member Rankings Yet",
                         subtitle = "Approved task submissions earn time-based points automatically.",
-                        modifier = Modifier.widthIn(max = 760.dp)
+                        modifier = Modifier.widthIn(max = 820.dp)
                     )
                 }
             } else {
                 items(entries, key = { it.memberUid }) { entry ->
                     val isCurrentUser = entry.memberUid == currentUserId
-                    val isTopThree = entry.rank <= 3
+                    val rankBg = when (entry.rank) {
+                        1 -> SoftPeach
+                        2 -> SoftPink
+                        3 -> SoftLavender
+                        else -> SoftGrey
+                    }
+                    val rankFg = when (entry.rank) {
+                        1, 2, 3 -> PrimaryBlack
+                        else -> SoftGreyText
+                    }
                     Card(
-                        shape = MaterialTheme.shapes.medium,
+                        shape = TeamFlowCardShape,
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isCurrentUser) ForestGreenContainer.copy(alpha = 0.35f)
-                            else MaterialTheme.colorScheme.surface
+                            containerColor = if (isCurrentUser) SoftLavender.copy(alpha = 0.45f) else PureWhite
                         ),
                         border = BorderStroke(
                             width = if (isCurrentUser) 1.5.dp else 1.dp,
-                            color = if (isCurrentUser) ForestGreen else BorderSlate
+                            color = if (isCurrentUser) PrimaryBlack else SoftBorder
                         ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier
-                            .widthIn(max = 760.dp)
+                            .widthIn(max = 820.dp)
                             .fillMaxWidth()
                             .testTag("leaderboard_row_${entry.memberUid}")
                     ) {
@@ -181,22 +217,24 @@ fun LeaderboardScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(if (isTopThree) PremiumGoldContainer else InfoContainer),
+                                    .background(rankBg),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "#${entry.rank}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isTopThree) PremiumGoldDark else InfoBlue
+                                    color = rankFg
                                 )
                             }
 
+                            MemberAvatarBadge(name = entry.displayName, size = 38.dp)
+
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -206,33 +244,34 @@ fun LeaderboardScreen(
                                         text = entry.displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (isCurrentUser) {
-                                        PillBadge("You", ForestGreenContainer, ForestGreen)
+                                        PillBadge("You", PrimaryBlack, PureWhite)
                                     }
                                 }
                                 Text(
                                     text = "${entry.approvedTasksCount} approved • Auto ${PointsCalculator.formatPoints(entry.autoPointsTotal)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                             }
 
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = PointsCalculator.formatPoints(entry.totalPoints),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = ForestGreen
+                                    color = AccentPurple
                                 )
                                 if (entry.adjustmentDeltaTotal != 0.0) {
                                     val sign = if (entry.adjustmentDeltaTotal > 0) "+" else ""
                                     PillBadge(
                                         text = "Adj $sign${PointsCalculator.round2(entry.adjustmentDeltaTotal)}",
-                                        containerColor = if (entry.adjustmentDeltaTotal > 0) SuccessContainer else MaterialTheme.colorScheme.errorContainer,
-                                        contentColor = if (entry.adjustmentDeltaTotal > 0) SuccessGreen else DangerRed
+                                        containerColor = if (entry.adjustmentDeltaTotal > 0) SoftLimeContainer else SoftRedContainer,
+                                        contentColor = if (entry.adjustmentDeltaTotal > 0) LimeGreenText else SoftRedText
                                     )
                                 }
                             }
@@ -247,50 +286,59 @@ fun LeaderboardScreen(
                     SectionHeader(
                         title = "Recent Points Activity (${bundle.pointTransactions.size})",
                         subtitle = "Only Admin-approved work awards finalized points",
-                        modifier = Modifier.widthIn(max = 760.dp)
+                        modifier = Modifier.widthIn(max = 820.dp)
                     )
                 }
                 items(bundle.pointTransactions.take(15), key = { it.id }) { tx ->
                     Card(
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, BorderSlate),
-                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                        shape = TeamFlowCardShape,
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "${tx.memberName} • ${tx.taskTitle}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val detail = buildString {
-                                    append("Auto ${PointsCalculator.formatPoints(tx.autoPoints)}")
-                                    tx.manualAdjustedPoints?.let {
-                                        append(" • Adjusted ${PointsCalculator.formatPoints(it)}")
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MemberAvatarBadge(name = tx.memberName, size = 34.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${tx.memberName} • ${tx.taskTitle}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrimaryBlack,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val detail = buildString {
+                                        append("Auto ${PointsCalculator.formatPoints(tx.autoPoints)}")
+                                        tx.manualAdjustedPoints?.let {
+                                            append(" • Adjusted ${PointsCalculator.formatPoints(it)}")
+                                        }
+                                        append(" • ${IstTime.formatMillisIst(tx.awardedAtMillis)}")
                                     }
-                                    append(" • ${IstTime.formatMillisIst(tx.awardedAtMillis)}")
-                                }
-                                Text(
-                                    detail,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                tx.adjustmentReason?.let { reason ->
-                                    Text("Reason: $reason", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
+                                    Text(
+                                        detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SecondaryText
+                                    )
+                                    tx.adjustmentReason?.let { reason ->
+                                        Text("Reason: $reason", style = MaterialTheme.typography.labelSmall, color = SoftLavenderText)
+                                    }
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
                             PillBadge(
                                 text = PointsCalculator.formatPoints(tx.finalPoints),
-                                containerColor = SuccessContainer,
-                                contentColor = SuccessGreen
+                                containerColor = LimeGreen,
+                                contentColor = LimeGreenText
                             )
                         }
                     }
@@ -299,3 +347,4 @@ fun LeaderboardScreen(
         }
     }
 }
+

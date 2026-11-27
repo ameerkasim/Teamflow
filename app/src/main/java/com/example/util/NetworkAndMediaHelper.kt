@@ -3,6 +3,7 @@ package com.example.util
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,8 +21,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.example.MainActivity
 import com.example.R
 import com.example.data.model.TaskAttachment
+import com.example.notifications.FcmPayloadParser
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -69,20 +72,44 @@ object NetworkMonitor {
 }
 
 object LocalNotificationHelper {
-    private const val CHANNEL_ID = "teamflow_alerts"
+    private const val CHANNEL_ID = FcmPayloadParser.CHANNEL_ID_ALERTS
+    private const val MAX_RECENT_DOC_IDS = 150
+    private val recentDocIds = object : LinkedHashSet<String>() {}
+
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val channels = listOf(
+                NotificationChannel(
+                    FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS,
+                    "Task Assignments",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Real-time alerts when you are assigned a new task"
+                    enableVibration(true)
+                },
+                NotificationChannel(
+                    FcmPayloadParser.CHANNEL_ID_APPROVALS,
+                    "Task Approvals",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Real-time alerts when a submitted task is approved"
+                    enableVibration(true)
+                },
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "TeamFlow Workspace Alerts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Task updates, deadlines, and team announcements"
+                }
+            )
+            manager.createNotificationChannels(channels)
+        }
+    }
 
     fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "TeamFlow Workspace Alerts",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Task assignments, approval updates, deadlines, and team announcements"
-            }
-            val manager = context.getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
-        }
+        ensureChannels(context)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -96,15 +123,67 @@ object LocalNotificationHelper {
         }
     }
 
-    fun showSystemAlert(context: Context, notificationId: Int, title: String, message: String) {
+    private fun markDocDisplayedIfFresh(notificationDocId: String?): Boolean {
+        val clean = notificationDocId?.trim()?.takeIf { it.isNotBlank() } ?: return true
+        synchronized(recentDocIds) {
+            if (clean in recentDocIds) return false
+            if (recentDocIds.size >= MAX_RECENT_DOC_IDS) {
+                val oldest = recentDocIds.firstOrNull()
+                if (oldest != null) recentDocIds.remove(oldest)
+            }
+            recentDocIds.add(clean)
+            return true
+        }
+    }
+
+    fun showSystemAlert(
+        context: Context,
+        notificationId: Int,
+        title: String,
+        message: String,
+        channelId: String = CHANNEL_ID,
+        notificationDocId: String? = null,
+        teamId: String? = null,
+        taskId: String? = null,
+        type: String? = null,
+        targetType: String? = null
+    ) {
         if (!hasNotificationPermission(context)) return
-        ensureChannel(context)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        if (!markDocDisplayedIfFresh(notificationDocId)) return
+        ensureChannels(context)
+
+        val resolvedChannel = channelId.ifBlank { FcmPayloadParser.channelIdForType(type) }
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            teamId?.takeIf { it.isNotBlank() }?.let { putExtra(FcmPayloadParser.EXTRA_TEAM_ID, it) }
+            taskId?.takeIf { it.isNotBlank() }?.let { putExtra(FcmPayloadParser.EXTRA_TASK_ID, it) }
+            type?.takeIf { it.isNotBlank() }?.let { putExtra(FcmPayloadParser.EXTRA_TYPE, it) }
+            targetType?.takeIf { it.isNotBlank() }?.let { putExtra(FcmPayloadParser.EXTRA_TARGET_TYPE, it) }
+            notificationDocId?.takeIf { it.isNotBlank() }?.let { putExtra(FcmPayloadParser.EXTRA_NOTIFICATION_ID, it) }
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val compatPriority = if (
+            resolvedChannel == FcmPayloadParser.CHANNEL_ID_ASSIGNMENTS ||
+            resolvedChannel == FcmPayloadParser.CHANNEL_ID_APPROVALS
+        ) {
+            NotificationCompat.PRIORITY_HIGH
+        } else {
+            NotificationCompat.PRIORITY_DEFAULT
+        }
+
+        val notification = NotificationCompat.Builder(context, resolvedChannel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(compatPriority)
+            .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
         try {

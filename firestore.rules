@@ -42,6 +42,10 @@ service cloud.firestore {
       return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
     }
 
+    function isValidImageUrlList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || (val[0] is string && val[0].size() <= 800));
+    }
+
     function isValidTimestamp(val) {
       return val is timestamp && val <= request.time;
     }
@@ -91,6 +95,14 @@ service cloud.firestore {
         isOptString(data, 'bio', 400) &&
         isOptString(data, 'activeTeamId', 128) &&
         (!('skills' in data) || isValidStringList(data.skills, 15));
+    }
+
+    function isValidFcmToken(data) {
+      return isValidId(data.userId) &&
+        isValidString(data.token, 10, 512) &&
+        data.platform in ['ANDROID'] &&
+        data.notificationsEnabled is bool &&
+        isOptString(data, 'appVersion', 40);
     }
 
     function isValidTeam(data) {
@@ -167,6 +179,7 @@ service cloud.firestore {
         isValidId(data.adminUid) &&
         isValidString(data.title, 2, 120) &&
         isOptString(data, 'description', 2000) &&
+        (!('descriptionImageUrls' in data) || isValidImageUrlList(data.descriptionImageUrls, 6)) &&
         isOptString(data, 'instructions', 2000) &&
         isValidString(data.category, 1, 50) &&
         (!('tags' in data) || isValidStringList(data.tags, 10)) &&
@@ -434,6 +447,34 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /fcm_tokens/{tokenId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(tokenId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(tokenId) &&
+          request.auth.uid == userId &&
+          isValidFcmToken(incoming()) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'token', 'platform', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'token', 'platform', 'notificationsEnabled', 'appVersion', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(tokenId) &&
+          request.auth.uid == userId &&
+          isValidFcmToken(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['token', 'platform', 'notificationsEnabled', 'appVersion', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(tokenId) && request.auth.uid == userId;
+      }
     }
 
     // Opaque SHA-256 token lookup index: enumeration (list) is strictly denied.
@@ -664,7 +705,7 @@ service cloud.firestore {
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'ASSIGNED' &&
           incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'category', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'archived', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
           isTeamAdmin(teamId);
@@ -672,19 +713,26 @@ service cloud.firestore {
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
           isValidId(taskId) &&
-          isValidTask(incoming()) &&
           incoming().teamId == existing().teamId &&
           incoming().adminUid == existing().adminUid &&
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (isTeamAdmin(teamId) &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt'])) ||
             (request.auth.uid in existing().assigneeUids &&
              existing().status != 'APPROVED' &&
              existing().status != 'CANCELLED' &&
-             incoming().status in ['IN_PROGRESS', 'SUBMITTED', 'BLOCKED'] &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'loggedHours', 'blockerReason', 'latestSubmissionSummary', 'updatedAt']))
+             incoming().status == existing().status &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['descriptionImageUrls', 'updatedAt']) &&
+             (!('descriptionImageUrls' in incoming()) || isValidImageUrlList(incoming().descriptionImageUrls, 6))) ||
+            ((request.auth.uid in existing().assigneeUids &&
+              existing().status != 'APPROVED' &&
+              existing().status != 'CANCELLED' &&
+              incoming().status in ['IN_PROGRESS', 'SUBMITTED', 'BLOCKED'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'loggedHours', 'blockerReason', 'latestSubmissionSummary', 'updatedAt']) &&
+              isValidTask(incoming())) ||
+             (isTeamAdmin(teamId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt']) &&
+              isValidTask(incoming())))
           );
 
         allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isTeamAdmin(teamId);

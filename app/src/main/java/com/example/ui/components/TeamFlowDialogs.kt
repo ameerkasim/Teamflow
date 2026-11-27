@@ -1,32 +1,59 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,11 +66,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.model.AccountStatus
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.DailyUpdate
@@ -55,27 +86,17 @@ import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TeamMember
+import com.example.data.repository.GeneratedInvitationResult
 import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.SuccessGreen
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Surface
-import com.example.data.repository.GeneratedInvitationResult
 import com.example.ui.theme.ForestGreenContainer
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SuccessGreen
 import com.example.util.AttachmentHelper
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
@@ -99,9 +120,12 @@ fun TaskEditorDialog(
         startDate: String,
         dueDate: String,
         dueTime: String,
-        estimatedHours: Double
+        estimatedHours: Double,
+        existingDescriptionImageUrls: List<String>,
+        pendingDescriptionImageUris: List<Uri>
     ) -> Unit
 ) {
+    val context = LocalContext.current
     var title by rememberSaveable { mutableStateOf(initialTask?.title ?: "") }
     var description by rememberSaveable { mutableStateOf(initialTask?.description ?: "") }
     var instructions by rememberSaveable { mutableStateOf(initialTask?.instructions ?: "") }
@@ -112,6 +136,48 @@ fun TaskEditorDialog(
     var dueDate by rememberSaveable { mutableStateOf(initialTask?.dueDate ?: IstTime.daysFromNowDate(3)) }
     var dueTime by rememberSaveable { mutableStateOf(initialTask?.dueTime ?: "18:00") }
     var estimatedHoursText by rememberSaveable { mutableStateOf((initialTask?.estimatedHours ?: 4.0).toString()) }
+    var existingImageUrls by rememberSaveable {
+        mutableStateOf(initialTask?.descriptionImageUrls ?: emptyList())
+    }
+    var capturedPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCaptureUri
+        pendingCaptureUri = null
+        if (success && uri != null) {
+            if (existingImageUrls.size + capturedPhotoUris.size < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES) {
+                capturedPhotoUris = capturedPhotoUris + uri
+                cameraError = null
+            }
+        }
+    }
+
+    val launchCameraCapture = {
+        FirebaseStorageHelper.createCameraTempImageUri(context)
+            .onSuccess { uri ->
+                pendingCaptureUri = uri
+                cameraError = null
+                takePictureLauncher.launch(uri)
+            }
+            .onFailure { err ->
+                cameraError = err.localizedMessage ?: "Unable to launch camera."
+            }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraError = "Camera permission is required to capture task photos."
+        }
+    }
+
     val activeMembers = remember(members) {
         members
             .filter { it.parsedRole == MemberRole.MEMBER && it.parsedStatus == AccountStatus.ACTIVE }
@@ -140,6 +206,8 @@ fun TaskEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = if (initialTask == null) "Assign New Task" else "Edit Task",
@@ -171,6 +239,135 @@ fun TaskEditorDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                val totalDescImages = existingImageUrls.size + capturedPhotoUris.size
+                Surface(
+                    color = SoftBackground,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Description Photos ($totalDescImages/${FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PrimaryBlack
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (FirebaseStorageHelper.hasCameraPermission(context)) {
+                                        launchCameraCapture()
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                enabled = totalDescImages < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES,
+                                shape = TeamFlowButtonShape,
+                                border = BorderStroke(1.dp, SoftBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = PureWhite,
+                                    contentColor = PrimaryBlack
+                                ),
+                                modifier = Modifier.testTag("task_editor_camera_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PhotoCamera,
+                                    contentDescription = "Attach camera photo",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Camera")
+                            }
+                        }
+                        cameraError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                        }
+                        if (existingImageUrls.isNotEmpty() || capturedPhotoUris.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                itemsIndexed(existingImageUrls) { idx, url ->
+                                    Box(modifier = Modifier.size(72.dp)) {
+                                        AsyncImage(
+                                            model = url,
+                                            contentDescription = "Existing task photo ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(3.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(PrimaryBlack.copy(alpha = 0.78f))
+                                                .clickable {
+                                                    existingImageUrls = existingImageUrls.filterNot { it == url }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = "Remove photo",
+                                                tint = PureWhite,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                itemsIndexed(capturedPhotoUris) { idx, uri ->
+                                    Box(modifier = Modifier.size(72.dp)) {
+                                        AsyncImage(
+                                            model = uri,
+                                            contentDescription = "Captured camera photo ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(3.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(PrimaryBlack.copy(alpha = 0.78f))
+                                                .clickable {
+                                                    capturedPhotoUris = capturedPhotoUris.filterIndexed { i, _ -> i != idx }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = "Remove captured photo",
+                                                tint = PureWhite,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Capture photos with your camera to visually document task requirements.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SecondaryText
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = instructions,
                     onValueChange = { instructions = it },
@@ -357,17 +554,20 @@ fun TaskEditorDialog(
                             startDate.trim(),
                             dueDate.trim(),
                             dueTime.trim().ifBlank { "18:00" },
-                            est
+                            est,
+                            existingImageUrls,
+                            capturedPhotoUris
                         )
                     }
                 },
+                shape = TeamFlowButtonShape,
                 modifier = Modifier.testTag("save_task_button")
             ) {
                 Text(if (initialTask == null) "Assign Task" else "Save Changes")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }
@@ -421,6 +621,8 @@ fun SubmitWorkDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text("Submit Work • Rev #$nextRevisionNumber", fontWeight = FontWeight.Bold)
         },
@@ -504,7 +706,7 @@ fun SubmitWorkDialog(
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Image, contentDescription = null)
+                        Icon(Icons.Outlined.Image, contentDescription = null)
                         Text(" Photo/Video", maxLines = 1)
                     }
                     OutlinedButton(
@@ -522,7 +724,7 @@ fun SubmitWorkDialog(
                         },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.AttachFile, contentDescription = null)
+                        Icon(Icons.Outlined.AttachFile, contentDescription = null)
                         Text(" Document", maxLines = 1)
                     }
                 }
@@ -559,13 +761,14 @@ fun SubmitWorkDialog(
                         )
                     }
                 },
+                shape = TeamFlowButtonShape,
                 modifier = Modifier.testTag("confirm_submit_work_button")
             ) {
                 Text("Submit for Review")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }
@@ -595,6 +798,8 @@ fun ReviewSubmissionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text("Review Rev #${submission.revisionNumber}", fontWeight = FontWeight.Bold)
         },
@@ -695,7 +900,9 @@ fun ReviewSubmissionDialog(
                         } else {
                             onReview(SubmissionReviewStatus.REJECTED, feedback.trim(), null, null)
                         }
-                    }
+                    },
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, DangerRed)
                 ) {
                     Text("Reject", color = DangerRed)
                 }
@@ -728,15 +935,19 @@ fun ReviewSubmissionDialog(
                             )
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
+                    shape = TeamFlowButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = com.example.ui.theme.LimeGreen,
+                        contentColor = com.example.ui.theme.LimeGreenText
+                    ),
                     modifier = Modifier.testTag("approve_submission_button")
                 ) {
-                    Text("Approve")
+                    Text("Approve", fontWeight = FontWeight.Bold)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Close") }
         }
     )
 }
@@ -764,6 +975,8 @@ fun ManualPointsAdjustmentDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text("Adjust Points • ${assignment.memberName}", fontWeight = FontWeight.Bold)
         },
@@ -850,13 +1063,14 @@ fun ManualPointsAdjustmentDialog(
                         else -> onSave(PointsCalculator.round2(parsed), reason.trim())
                     }
                 },
+                shape = TeamFlowButtonShape,
                 modifier = Modifier.testTag("save_manual_points_button")
             ) {
                 Text("Save Adjustment")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }
@@ -890,6 +1104,8 @@ fun DailyUpdateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 if (existingUpdate == null) "Submit Daily Update" else "Revise Daily Update",
@@ -991,13 +1207,14 @@ fun DailyUpdateDialog(
                         )
                     }
                 },
+                shape = TeamFlowButtonShape,
                 modifier = Modifier.testTag("save_daily_update_button")
             ) {
                 Text(if (existingUpdate == null) "Submit Update" else "Save Revision")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }
@@ -1026,6 +1243,8 @@ fun InviteMemberDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Text(
                 text = if (generatedResult == null) "Invite to $workspaceName" else "Invitation Link Ready",
@@ -1169,7 +1388,7 @@ fun InviteMemberDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.Link, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Link, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
                                 Text("Clickable Redirect Link (Gmail)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
                             Text(
@@ -1202,11 +1421,12 @@ fun InviteMemberDialog(
                                 errorText = "No email app found on this device. Copy or Share the link below."
                             }
                         },
+                        shape = TeamFlowButtonShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("send_invite_gmail_button")
                     ) {
-                        Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Send Directly to Gmail")
                     }
@@ -1223,11 +1443,12 @@ fun InviteMemberDialog(
                                 )
                                 copiedFeedback = true
                             },
+                            shape = TeamFlowButtonShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("copy_invite_link_button")
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (copiedFeedback) "Copied" else "Copy Link")
                         }
@@ -1243,11 +1464,12 @@ fun InviteMemberDialog(
                                     Intent.createChooser(sendIntent, "Share TeamFlow Invitation")
                                 )
                             },
+                            shape = TeamFlowButtonShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("share_invite_link_button")
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Share")
                         }
@@ -1274,6 +1496,7 @@ fun InviteMemberDialog(
                         }
                     },
                     enabled = !isBusy,
+                    shape = TeamFlowButtonShape,
                     modifier = Modifier.testTag("send_invite_button")
                 ) {
                     if (isBusy) {
@@ -1283,14 +1506,14 @@ fun InviteMemberDialog(
                     }
                 }
             } else {
-                Button(onClick = onDismiss) {
+                Button(onClick = onDismiss, shape = TeamFlowButtonShape) {
                     Text("Done")
                 }
             }
         },
         dismissButton = {
             if (generatedResult == null) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
             } else {
                 TextButton(
                     onClick = {
@@ -1298,7 +1521,8 @@ fun InviteMemberDialog(
                         email = ""
                         copiedFeedback = false
                         onResetGenerated()
-                    }
+                    },
+                    shape = TeamFlowButtonShape
                 ) {
                     Text("Invite Another")
                 }
@@ -1328,6 +1552,8 @@ fun AnnouncementDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = { Text("Publish Announcement", fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -1393,13 +1619,14 @@ fun AnnouncementDialog(
                             expiresAtDate.trim().ifBlank { null }
                         )
                     }
-                }
+                },
+                shape = TeamFlowButtonShape
             ) {
                 Text("Publish")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }
@@ -1418,6 +1645,8 @@ fun ReasonInputDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1443,8 +1672,9 @@ fun ReasonInputDialog(
                         onConfirm(reason.trim())
                     }
                 },
+                shape = TeamFlowButtonShape,
                 colors = if (isDestructive) {
-                    ButtonDefaults.buttonColors(containerColor = DangerRed)
+                    ButtonDefaults.buttonColors(containerColor = DangerRed, contentColor = PureWhite)
                 } else {
                     ButtonDefaults.buttonColors()
                 }
@@ -1453,7 +1683,7 @@ fun ReasonInputDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
         }
     )
 }

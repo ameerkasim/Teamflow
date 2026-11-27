@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,21 +21,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Assignment
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.AddTask
-import androidx.compose.material.icons.rounded.Assessment
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.EditCalendar
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PendingActions
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.AddTask
+import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.EditCalendar
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PendingActions
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -48,7 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,29 +63,57 @@ import com.example.ui.components.AnnouncementPriorityBadge
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MemberPerformanceChart
 import com.example.ui.components.OverdueBadge
+import com.example.ui.components.OverlappingAvatarGroup
+import com.example.ui.components.PastelHeroBrush
+import com.example.ui.components.PillBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskPriorityBadge
 import com.example.ui.components.TaskStatusBadge
 import com.example.ui.components.TaskStatusDistributionChart
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
+import com.example.ui.components.ThirtyDayProductivityBarChart
 import com.example.ui.components.WeeklyProductivityChart
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DarkNavy
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoBlue
-import com.example.ui.theme.PremiumGold
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGrey
+import com.example.ui.theme.SoftGreyText
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftLimeContainer
+import com.example.ui.theme.SoftOrangeContainer
+import com.example.ui.theme.SoftOrangeText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftPink
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AnalyticsCalculator
 import com.example.util.IstTime
+import java.util.Calendar
+
+private fun istTimeGreeting(): String {
+    val hour = Calendar.getInstance(IstTime.timeZone).get(Calendar.HOUR_OF_DAY)
+    return when (hour) {
+        in 5..11 -> "Good morning"
+        in 12..16 -> "Good afternoon"
+        else -> "Good evening"
+    }
+}
 
 @Composable
 fun AdminDashboardScreen(
     bundle: WorkspaceDataBundle,
+    userName: String = "Workspace Leader",
     onCreateTaskClick: () -> Unit,
     onOpenTask: (String) -> Unit,
     onGoToApprovals: () -> Unit,
@@ -96,6 +126,10 @@ fun AdminDashboardScreen(
     val weeklyBreakdowns = remember(weekDates, bundle.tasks, bundle.dailyUpdates) {
         AnalyticsCalculator.computeWeeklyBreakdowns(weekDates, bundle.tasks, bundle.dailyUpdates)
     }
+    val thirtyDayProductivity = remember(bundle.tasks) {
+        AnalyticsCalculator.computeLast30DaysProductivity(bundle.tasks)
+    }
+    val greeting = remember { istTimeGreeting() }
 
     val pendingReviewTasks = remember(bundle.tasks) {
         bundle.tasks.filter { it.parsedStatus == TaskStatus.SUBMITTED && !it.archived }
@@ -113,54 +147,71 @@ fun AdminDashboardScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("admin_dashboard_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header Hero Card
+        // Welcome Hero Card with Soft Pastel Gradient
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.8f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 820.dp)
                     .fillMaxWidth()
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(ForestGreen, DarkNavy)))
-                        .padding(18.dp)
+                        .background(PastelHeroBrush)
+                        .padding(20.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
-                                    text = bundle.team.name,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = PureWhite,
-                                    fontWeight = FontWeight.Bold
+                                    text = "$greeting,",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = PrimaryBlack.copy(alpha = 0.72f),
+                                    fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "${IstTime.todayReadable()} • ${bundle.team.timezone}",
+                                    text = userName,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = PrimaryBlack,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${IstTime.todayReadable()} • ${bundle.team.name}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = ForestGreenContainer
+                                    color = PrimaryBlack.copy(alpha = 0.68f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Surface(
-                                color = PremiumGold,
-                                shape = RoundedCornerShape(50)
+                                color = PureWhite.copy(alpha = 0.88f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, PureWhite)
                             ) {
                                 Text(
-                                    text = "ADMIN",
+                                    text = bundle.currentUserRole.label.uppercase(),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = DarkNavy,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    color = PrimaryBlack,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                         }
@@ -171,22 +222,45 @@ fun AdminDashboardScreen(
                         ) {
                             Button(
                                 onClick = onCreateTaskClick,
+                                shape = TeamFlowButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryBlack,
+                                    contentColor = PureWhite
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(46.dp)
                                     .testTag("admin_quick_assign_task")
                             ) {
-                                Icon(Icons.Rounded.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.AddTask, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Assign Task")
+                                Text("Assign Task", fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
-                            OutlinedButton(
+                            Button(
                                 onClick = onGoToApprovals,
-                                border = BorderStroke(1.dp, PremiumGold),
-                                modifier = Modifier.weight(1f)
+                                shape = TeamFlowButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PureWhite,
+                                    contentColor = PrimaryBlack
+                                ),
+                                border = BorderStroke(1.dp, SoftBorder),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, tint = PremiumGold, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.FactCheck,
+                                    contentDescription = null,
+                                    tint = PrimaryBlack,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Review (${analytics.pendingApprovalCount})", color = PureWhite)
+                                Text(
+                                    "Review (${analytics.pendingApprovalCount})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -194,86 +268,81 @@ fun AdminDashboardScreen(
             }
         }
 
-        // 9 Summary KPI Cards (3x3 responsive rows)
+        // Workspace Overview (All 8 KPI Statistic Cards)
         item {
-            Column(
-                modifier = Modifier.widthIn(max = 760.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
             ) {
-                SectionHeader(title = "Workspace Overview", subtitle = "Live Firestore metrics")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KpiMetricCard(
-                        title = "Team Members",
-                        value = analytics.totalMembers.toString(),
-                        subtitle = "${analytics.activeMembers} active",
-                        icon = Icons.Rounded.Group,
-                        accentColor = ForestGreen,
-                        modifier = Modifier.weight(1f)
+                val isWide = maxWidth >= 660.dp
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(
+                        title = "Workspace Overview",
+                        subtitle = "Real-time team and task metrics"
                     )
-                    KpiMetricCard(
-                        title = "Total Tasks",
-                        value = analytics.totalTasks.toString(),
-                        subtitle = "${analytics.completionRatePercent}% approved",
-                        icon = Icons.AutoMirrored.Rounded.Assignment,
-                        accentColor = InfoBlue,
-                        modifier = Modifier.weight(1f),
-                        onClick = onGoToTasks
+                    val kpiCards = listOf(
+                        Triple("Team Members", analytics.totalMembers.toString(), "${analytics.activeMembers} active") to Triple(Icons.Outlined.Group, PrimaryBlack, SoftPeach),
+                        Triple("Total Tasks", analytics.totalTasks.toString(), "${analytics.completionRatePercent}% approved") to Triple(Icons.AutoMirrored.Outlined.Assignment, AccentBlue, SoftBlueContainer),
+                        Triple("Assigned Tasks", analytics.assignedCount.toString(), "Queued to start") to Triple(Icons.Outlined.PendingActions, SoftGreyText, SoftGrey),
+                        Triple("In Progress", analytics.inProgressCount.toString(), "Active work") to Triple(Icons.AutoMirrored.Outlined.TrendingUp, SoftLavenderText, SoftLavender),
+                        Triple("Submitted", analytics.submittedCount.toString(), "Ready for review") to Triple(Icons.Outlined.UploadFile, AccentBlue, SoftBlueContainer),
+                        Triple("Approved", analytics.approvedCount.toString(), "Completed") to Triple(Icons.Outlined.CheckCircle, LimeGreenText, SoftLimeContainer),
+                        Triple("Pending", analytics.pendingApprovalCount.toString(), "Awaiting action") to Triple(Icons.AutoMirrored.Outlined.FactCheck, SoftOrangeText, SoftOrangeContainer),
+                        Triple("Overdue", analytics.overdueCount.toString(), "Needs attention") to Triple(Icons.Outlined.WarningAmber, SoftRedText, SoftRedContainer)
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KpiMetricCard(
-                        title = "Assigned",
-                        value = analytics.assignedCount.toString(),
-                        icon = Icons.Rounded.PendingActions,
-                        accentColor = InfoBlue,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiMetricCard(
-                        title = "In Progress",
-                        value = analytics.inProgressCount.toString(),
-                        icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                        accentColor = WarningAmber,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiMetricCard(
-                        title = "Submitted",
-                        value = analytics.submittedCount.toString(),
-                        icon = Icons.Rounded.UploadFile,
-                        accentColor = ForestGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KpiMetricCard(
-                        title = "Approved",
-                        value = analytics.approvedCount.toString(),
-                        icon = Icons.Rounded.CheckCircle,
-                        accentColor = SuccessGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiMetricCard(
-                        title = "Pending Review",
-                        value = analytics.pendingApprovalCount.toString(),
-                        icon = Icons.AutoMirrored.Rounded.FactCheck,
-                        accentColor = PremiumGold,
-                        modifier = Modifier.weight(1f),
-                        onClick = onGoToApprovals
-                    )
-                    KpiMetricCard(
-                        title = "Overdue",
-                        value = analytics.overdueCount.toString(),
-                        icon = Icons.Rounded.WarningAmber,
-                        accentColor = DangerRed,
-                        modifier = Modifier.weight(1f)
-                    )
+                    val columns = if (isWide) 4 else 2
+                    kpiCards.chunked(columns).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { (textTriple, styleTriple) ->
+                                val (title, value, sub) = textTriple
+                                val (icon, fg, bg) = styleTriple
+                                val clickHandler: (() -> Unit)? = when (title) {
+                                    "Total Tasks" -> onGoToTasks
+                                    "Pending", "Submitted" -> onGoToApprovals
+                                    else -> null
+                                }
+                                KpiMetricCard(
+                                    title = title,
+                                    value = value,
+                                    subtitle = sub,
+                                    icon = icon,
+                                    accentColor = fg,
+                                    iconContainerColor = bg,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = clickHandler
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Analytics Charts (Real Database Data)
+        // Team Productivity (Last 30 Days - Completed vs Pending)
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
+                    .testTag("dashboard_30_day_productivity_section"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionHeader(
+                    title = "Team Productivity (Last 30 Days)",
+                    subtitle = "Completed vs Pending tasks daily breakdown"
+                )
+                ThirtyDayProductivityBarChart(summary = thirtyDayProductivity)
+            }
+        }
+
+        // Weekly Productivity & Distribution Charts
+        item {
+            Column(
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 WeeklyProductivityChart(breakdowns = weeklyBreakdowns)
@@ -285,12 +354,12 @@ fun AdminDashboardScreen(
         // Pending Approvals Queue
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SectionHeader(
                     title = "Pending Approvals (${pendingReviewTasks.size})",
-                    subtitle = "Submitted work awaiting admin decision",
+                    subtitle = "Submitted work awaiting decision",
                     actionLabel = "Open Queue",
                     onAction = onGoToApprovals
                 )
@@ -310,7 +379,7 @@ fun AdminDashboardScreen(
         // Overdue & Upcoming Deadlines
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SectionHeader(
@@ -319,11 +388,19 @@ fun AdminDashboardScreen(
                     onAction = onGoToTasks
                 )
                 if (upcomingDeadlines.isEmpty()) {
-                    Text(
-                        "No active deadlines right now.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Card(
+                        shape = TeamFlowCardShape,
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "No active deadlines right now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
                 } else {
                     upcomingDeadlines.forEach { task ->
                         DashboardTaskCompactCard(task = task, onClick = { onOpenTask(task.id) })
@@ -332,10 +409,10 @@ fun AdminDashboardScreen(
             }
         }
 
-        // Latest Announcements & Recent Activity
+        // Latest Announcements
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SectionHeader(
@@ -344,21 +421,30 @@ fun AdminDashboardScreen(
                     onAction = onGoToAnnouncements
                 )
                 if (bundle.announcements.isEmpty()) {
-                    Text(
-                        "No announcements published yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Card(
+                        shape = TeamFlowCardShape,
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "No announcements published yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
                 } else {
                     bundle.announcements.take(2).forEach { ann ->
                         Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
@@ -366,7 +452,14 @@ fun AdminDashboardScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(ann.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        ann.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
                                     AnnouncementPriorityBadge(ann.parsedPriority)
                                 }
                                 Text(
@@ -374,7 +467,7 @@ fun AdminDashboardScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                             }
                         }
@@ -388,35 +481,36 @@ fun AdminDashboardScreen(
                 SectionHeader(
                     title = "Recent Team Activity",
                     subtitle = "Immutable audit trail",
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
             items(bundle.activityLogs.take(6), key = { it.id }) { log ->
                 Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, BorderSlate),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, SoftBorder),
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = 820.dp)
                         .fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 "${log.actorName} • ${log.targetTitle}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                color = PrimaryBlack,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 log.details,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = SecondaryText,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -425,7 +519,7 @@ fun AdminDashboardScreen(
                         Text(
                             IstTime.formatTimestamp(log.createdAt),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     }
                 }
@@ -454,6 +548,7 @@ fun MemberDashboardScreen(
     val overdueCount = remember(myTasks) { myTasks.count { IstTime.isTaskOverdue(it) } }
     val activeScope = myTasks.count { it.parsedStatus != TaskStatus.CANCELLED }
     val completionPct = if (activeScope > 0) (approvedCount * 100) / activeScope else 0
+    val greeting = remember { istTimeGreeting() }
 
     val focusTasks = remember(myTasks) {
         myTasks.filter { task ->
@@ -472,42 +567,68 @@ fun MemberDashboardScreen(
     val weeklyBreakdowns = remember(weekDates, myTasks, bundle.dailyUpdates) {
         AnalyticsCalculator.computeWeeklyBreakdowns(weekDates, myTasks, bundle.dailyUpdates)
     }
+    val myThirtyDayProductivity = remember(myTasks) {
+        AnalyticsCalculator.computeLast30DaysProductivity(myTasks)
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("member_dashboard_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Personalized Welcome Banner
+        // Personalized Pastel Welcome Banner
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.8f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 820.dp)
                     .fillMaxWidth()
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(ForestGreen, DarkNavy)))
-                        .padding(18.dp)
+                        .background(PastelHeroBrush)
+                        .padding(20.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Good day, $memberName",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = PureWhite,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${IstTime.todayReadable()} • ${bundle.team.name}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ForestGreenContainer
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "$greeting,",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = PrimaryBlack.copy(alpha = 0.72f),
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = memberName,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = PrimaryBlack,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${IstTime.todayReadable()} • ${bundle.team.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PrimaryBlack.copy(alpha = 0.68f)
+                                )
+                            }
+                            PillBadge(
+                                text = bundle.currentUserRole.label.uppercase(),
+                                containerColor = PureWhite.copy(alpha = 0.88f),
+                                contentColor = PrimaryBlack
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -515,23 +636,23 @@ fun MemberDashboardScreen(
                                 Text(
                                     "Official Approval Completion",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ForestGreenContainer
+                                    color = PrimaryBlack.copy(alpha = 0.75f)
                                 )
                                 Text(
                                     "$completionPct% ($approvedCount/$activeScope)",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = PremiumGold
+                                    color = PrimaryBlack
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { completionPct / 100f },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(50)),
-                                color = PremiumGold,
-                                trackColor = PureWhite.copy(alpha = 0.2f)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                                color = PrimaryBlack,
+                                trackColor = PureWhite.copy(alpha = 0.65f)
                             )
                         }
                     }
@@ -542,7 +663,7 @@ fun MemberDashboardScreen(
         // Quick Actions Row
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SectionHeader(title = "Quick Actions")
@@ -551,26 +672,30 @@ fun MemberDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     QuickActionTile(
-                        icon = Icons.Rounded.EditCalendar,
+                        icon = Icons.Outlined.EditCalendar,
                         label = "Daily Update",
+                        iconBg = SoftPeach,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenDailyUpdate
                     )
                     QuickActionTile(
-                        icon = Icons.AutoMirrored.Rounded.Assignment,
+                        icon = Icons.AutoMirrored.Outlined.Assignment,
                         label = "My Tasks",
+                        iconBg = SoftLavender,
                         modifier = Modifier.weight(1f),
                         onClick = onGoToTasks
                     )
                     QuickActionTile(
-                        icon = Icons.Rounded.Notifications,
+                        icon = Icons.Outlined.Notifications,
                         label = "Alerts (${bundle.unreadNotificationCount})",
+                        iconBg = SoftPink,
                         modifier = Modifier.weight(1f),
                         onClick = onGoToNotifications
                     )
                     QuickActionTile(
-                        icon = Icons.Rounded.Assessment,
+                        icon = Icons.Outlined.Assessment,
                         label = "My Reports",
+                        iconBg = SoftLimeContainer,
                         modifier = Modifier.weight(1f),
                         onClick = onGoToReports
                     )
@@ -581,45 +706,50 @@ fun MemberDashboardScreen(
         // Personal KPIs
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
                         title = "Assigned",
                         value = myTasks.size.toString(),
-                        icon = Icons.AutoMirrored.Rounded.Assignment,
-                        accentColor = InfoBlue,
+                        icon = Icons.AutoMirrored.Outlined.Assignment,
+                        accentColor = AccentBlue,
+                        iconContainerColor = SoftBlueContainer,
                         modifier = Modifier.weight(1f)
                     )
                     KpiMetricCard(
                         title = "Approved",
                         value = approvedCount.toString(),
-                        icon = Icons.Rounded.CheckCircle,
-                        accentColor = SuccessGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    KpiMetricCard(
-                        title = "In Progress",
-                        value = inProgressCount.toString(),
-                        icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                        accentColor = WarningAmber,
+                        icon = Icons.Outlined.CheckCircle,
+                        accentColor = LimeGreenText,
+                        iconContainerColor = SoftLimeContainer,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
+                        title = "In Progress",
+                        value = inProgressCount.toString(),
+                        icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                        accentColor = SoftLavenderText,
+                        iconContainerColor = SoftLavender,
+                        modifier = Modifier.weight(1f)
+                    )
+                    KpiMetricCard(
                         title = "Pending Action",
                         value = pendingCount.toString(),
-                        icon = Icons.Rounded.PendingActions,
-                        accentColor = ForestGreen,
+                        icon = Icons.Outlined.PendingActions,
+                        accentColor = SoftOrangeText,
+                        iconContainerColor = SoftOrangeContainer,
                         modifier = Modifier.weight(1f)
                     )
                     KpiMetricCard(
                         title = "Overdue",
                         value = overdueCount.toString(),
-                        icon = Icons.Rounded.Schedule,
-                        accentColor = DangerRed,
+                        icon = Icons.Outlined.Schedule,
+                        accentColor = SoftRedText,
+                        iconContainerColor = SoftRedContainer,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -629,7 +759,7 @@ fun MemberDashboardScreen(
         // Today's Focus
         item {
             Column(
-                modifier = Modifier.widthIn(max = 760.dp),
+                modifier = Modifier.widthIn(max = 820.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SectionHeader(
@@ -648,15 +778,16 @@ fun MemberDashboardScreen(
                 } else {
                     focusTasks.take(5).forEach { task ->
                         Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onOpenTask(task.id) }
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(
@@ -668,8 +799,10 @@ fun MemberDashboardScreen(
                                         text = task.title,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     TaskPriorityBadge(task.parsedPriority)
                                 }
                                 Row(
@@ -681,18 +814,20 @@ fun MemberDashboardScreen(
                                     Text(
                                         text = "Due ${task.dueDate} ${task.dueTime}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = SecondaryText
                                     )
                                 }
                                 if (task.parsedStatus == TaskStatus.ASSIGNED) {
                                     OutlinedButton(
                                         onClick = { onStartTask(task) },
-                                        modifier = Modifier.height(36.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        modifier = Modifier.height(38.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
                                     ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = PrimaryBlack)
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Start Task", style = MaterialTheme.typography.labelMedium)
+                                        Text("Start Task", style = MaterialTheme.typography.labelMedium, color = PrimaryBlack)
                                     }
                                 }
                             }
@@ -702,12 +837,22 @@ fun MemberDashboardScreen(
             }
         }
 
-        // Weekly Activity Chart
+        // 30-Day Productivity & Weekly Activity Chart
         item {
-            WeeklyProductivityChart(
-                breakdowns = weeklyBreakdowns,
-                modifier = Modifier.widthIn(max = 760.dp)
-            )
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
+                    .testTag("member_dashboard_30_day_productivity_section"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SectionHeader(
+                    title = "30-Day Task Productivity",
+                    subtitle = "Completed vs Pending over the last 30 days"
+                )
+                ThirtyDayProductivityBarChart(summary = myThirtyDayProductivity)
+                WeeklyProductivityChart(breakdowns = weeklyBreakdowns)
+            }
         }
 
         // Recent Admin Feedback
@@ -715,15 +860,15 @@ fun MemberDashboardScreen(
         if (feedbackTasks.isNotEmpty()) {
             item {
                 Column(
-                    modifier = Modifier.widthIn(max = 760.dp),
+                    modifier = Modifier.widthIn(max = 820.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SectionHeader(title = "Recent Admin Feedback")
                     feedbackTasks.forEach { task ->
                         Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onOpenTask(task.id) }
@@ -731,16 +876,23 @@ fun MemberDashboardScreen(
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(task.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        task.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrimaryBlack,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     TaskStatusBadge(task.parsedStatus)
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     task.latestFeedback.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                             }
                         }
@@ -755,14 +907,16 @@ fun MemberDashboardScreen(
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
+    iconBg: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Card(
         onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BorderSlate),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
     ) {
         Column(
@@ -770,13 +924,22 @@ private fun QuickActionTile(
                 .fillMaxWidth()
                 .padding(vertical = 12.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = ForestGreen, modifier = Modifier.size(22.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = label, tint = PrimaryBlack, modifier = Modifier.size(18.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
+                color = PrimaryBlack,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -791,14 +954,15 @@ private fun DashboardTaskCompactCard(
 ) {
     Card(
         onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BorderSlate),
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -809,25 +973,35 @@ private fun DashboardTaskCompactCard(
                     text = task.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                Spacer(Modifier.width(8.dp))
                 TaskPriorityBadge(task.parsedPriority)
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TaskStatusBadge(task.parsedStatus)
-                if (IstTime.isTaskOverdue(task)) OverdueBadge()
-                Text(
-                    text = "${task.assigneeNames.joinToString()} • Due ${task.dueDate}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TaskStatusBadge(task.parsedStatus)
+                    if (IstTime.isTaskOverdue(task)) OverdueBadge()
+                    Text(
+                        text = "Due ${task.dueDate}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OverlappingAvatarGroup(names = task.assigneeNames, maxVisible = 3, avatarSize = 26.dp)
             }
         }
     }

@@ -88,6 +88,36 @@ object IstTime {
         }
     }
 
+    fun shortMonthDayLabel(isoDate: String): String {
+        return try {
+            val parsed = dateFormat("yyyy-MM-dd").parse(isoDate) ?: return isoDate
+            dateFormat("dd MMM").format(parsed)
+        } catch (_: Exception) {
+            isoDate.takeLast(5)
+        }
+    }
+
+    fun lastNDaysDates(days: Int = 30, todayIso: String? = null): List<String> {
+        val count = days.coerceAtLeast(1)
+        val anchorDate = try {
+            val clean = todayIso?.trim()?.takeIf { it.isNotBlank() }
+            if (clean != null) {
+                dateFormat("yyyy-MM-dd").apply { isLenient = false }.parse(clean) ?: Date()
+            } else {
+                Date()
+            }
+        } catch (_: Exception) {
+            Date()
+        }
+        val cal = Calendar.getInstance(timeZone).apply { time = anchorDate }
+        val fmt = dateFormat("yyyy-MM-dd")
+        return (count - 1 downTo 0).map { offset ->
+            val day = cal.clone() as Calendar
+            day.add(Calendar.DAY_OF_YEAR, -offset)
+            fmt.format(day.time)
+        }
+    }
+
     fun isTaskOverdue(task: TaskItem): Boolean {
         val st = task.parsedStatus
         if (st == TaskStatus.APPROVED || st == TaskStatus.CANCELLED || task.archived) return false
@@ -228,6 +258,21 @@ data class WeeklyDayBreakdown(
     val dailyUpdatesCount: Int
 )
 
+data class DailyProductivityPoint(
+    val isoDate: String,
+    val shortDateLabel: String,
+    val completedCount: Int,
+    val pendingCount: Int
+)
+
+data class Productivity30DaySummary(
+    val days: List<DailyProductivityPoint>,
+    val totalCompleted: Int,
+    val totalPending: Int,
+    val windowStartLabel: String,
+    val windowEndLabel: String
+)
+
 object AnalyticsCalculator {
 
     fun computeTeamAnalytics(
@@ -346,6 +391,59 @@ object AnalyticsCalculator {
                 dailyUpdatesCount = updatesOnDay
             )
         }
+    }
+
+    fun computeLast30DaysProductivity(
+        tasks: List<TaskItem>,
+        todayIso: String = IstTime.todayDate()
+    ): Productivity30DaySummary {
+        val windowDates = IstTime.lastNDaysDates(days = 30, todayIso = todayIso)
+        val windowStart = windowDates.first()
+        val windowEnd = windowDates.last()
+        val completedCounts = mutableMapOf<String, Int>()
+        val pendingCounts = mutableMapOf<String, Int>()
+
+        tasks
+            .filter { !it.archived && it.parsedStatus != TaskStatus.CANCELLED }
+            .forEach { task ->
+                if (task.parsedStatus == TaskStatus.APPROVED) {
+                    val completedDate = (task.approvedAt ?: task.updatedAt)
+                        ?.let { IstTime.timestampToDateString(it) }
+                        ?: task.dueDate.takeIf { it.length >= 10 }
+                        ?: windowEnd
+                    if (completedDate in windowStart..windowEnd) {
+                        completedCounts[completedDate] = (completedCounts[completedDate] ?: 0) + 1
+                    }
+                } else {
+                    val pendingDate = when {
+                        task.dueDate.length >= 10 && task.dueDate in windowStart..windowEnd -> task.dueDate
+                        task.startDate.length >= 10 && task.startDate in windowStart..windowEnd -> task.startDate
+                        task.createdAt != null -> IstTime.timestampToDateString(task.createdAt)
+                        task.updatedAt != null -> IstTime.timestampToDateString(task.updatedAt)
+                        else -> windowEnd
+                    }
+                    if (pendingDate in windowStart..windowEnd) {
+                        pendingCounts[pendingDate] = (pendingCounts[pendingDate] ?: 0) + 1
+                    }
+                }
+            }
+
+        val points = windowDates.map { iso ->
+            DailyProductivityPoint(
+                isoDate = iso,
+                shortDateLabel = IstTime.shortMonthDayLabel(iso),
+                completedCount = completedCounts[iso] ?: 0,
+                pendingCount = pendingCounts[iso] ?: 0
+            )
+        }
+
+        return Productivity30DaySummary(
+            days = points,
+            totalCompleted = points.sumOf { it.completedCount },
+            totalPending = points.sumOf { it.pendingCount },
+            windowStartLabel = IstTime.shortMonthDayLabel(windowStart),
+            windowEndLabel = IstTime.shortMonthDayLabel(windowEnd)
+        )
     }
 }
 

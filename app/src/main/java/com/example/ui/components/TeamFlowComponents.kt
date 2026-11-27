@@ -9,18 +9,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -51,28 +52,53 @@ import com.example.data.model.AnnouncementPriority
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
-import com.example.ui.theme.BlockedContainer
-import com.example.ui.theme.BlockedPurple
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerContainer
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoBlue
-import com.example.ui.theme.InfoContainer
-import com.example.ui.theme.MutedSlate
-import com.example.ui.theme.PremiumGoldContainer
-import com.example.ui.theme.PremiumGoldDark
-import com.example.ui.theme.SuccessContainer
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.WarningAmber
-import com.example.ui.theme.WarningContainer
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SoftBlueText
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGreenContainer
+import com.example.ui.theme.SoftGreenText
+import com.example.ui.theme.SoftGrey
+import com.example.ui.theme.SoftGreyText
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftOrange
+import com.example.ui.theme.SoftOrangeContainer
+import com.example.ui.theme.SoftOrangeText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftPink
+import com.example.ui.theme.SoftPinkContainer
+import com.example.ui.theme.SoftPinkText
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
+
+val PastelHeroBrush: Brush = Brush.linearGradient(
+    colors = listOf(SoftPeach, SoftPink, SoftLavender)
+)
+
+val PeachPinkBrush: Brush = Brush.linearGradient(
+    colors = listOf(SoftPeach, SoftPink)
+)
+
+val PinkLavenderBrush: Brush = Brush.linearGradient(
+    colors = listOf(SoftPink, SoftLavender)
+)
+
+val TeamFlowButtonShape = RoundedCornerShape(14.dp)
+val TeamFlowCardShape = RoundedCornerShape(18.dp)
 
 @Composable
 fun OfflineBanner(isOnline: Boolean) {
     AnimatedVisibility(visible = !isOnline) {
         Surface(
-            color = WarningContainer,
+            color = SoftOrangeContainer,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("offline_banner")
@@ -85,15 +111,15 @@ fun OfflineBanner(isOnline: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CloudOff,
+                    imageVector = Icons.Outlined.CloudOff,
                     contentDescription = "Offline status",
-                    tint = WarningAmber,
+                    tint = SoftOrangeText,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = "Offline mode — unsaved inputs are preserved and edits sync when connected.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = WarningAmber,
+                    color = SoftOrangeText,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -104,13 +130,13 @@ fun OfflineBanner(isOnline: Boolean) {
 @Composable
 fun TaskStatusBadge(status: TaskStatus, modifier: Modifier = Modifier) {
     val (bg, fg) = when (status) {
-        TaskStatus.ASSIGNED -> InfoContainer to InfoBlue
-        TaskStatus.IN_PROGRESS -> PremiumGoldContainer to PremiumGoldDark
-        TaskStatus.SUBMITTED -> ForestGreenContainer to ForestGreen
-        TaskStatus.APPROVED -> SuccessContainer to SuccessGreen
-        TaskStatus.REJECTED -> DangerContainer to DangerRed
-        TaskStatus.BLOCKED -> BlockedContainer to BlockedPurple
-        TaskStatus.CANCELLED -> Color(0xFFE2E8F0) to MutedSlate
+        TaskStatus.ASSIGNED -> SoftGrey to SoftGreyText
+        TaskStatus.IN_PROGRESS -> SoftLavender to SoftLavenderText
+        TaskStatus.SUBMITTED -> SoftBlueContainer to AccentBlue
+        TaskStatus.APPROVED -> LimeGreen to LimeGreenText
+        TaskStatus.REJECTED -> SoftRedContainer to SoftRedText
+        TaskStatus.BLOCKED -> SoftOrangeContainer to SoftOrangeText
+        TaskStatus.CANCELLED -> SoftGrey to SecondaryText
     }
     PillBadge(text = status.label, containerColor = bg, contentColor = fg, modifier = modifier)
 }
@@ -118,10 +144,10 @@ fun TaskStatusBadge(status: TaskStatus, modifier: Modifier = Modifier) {
 @Composable
 fun TaskPriorityBadge(priority: TaskPriority, modifier: Modifier = Modifier) {
     val (bg, fg) = when (priority) {
-        TaskPriority.LOW -> Color(0xFFF1F5F9) to MutedSlate
-        TaskPriority.MEDIUM -> InfoContainer to InfoBlue
-        TaskPriority.HIGH -> WarningContainer to WarningAmber
-        TaskPriority.URGENT -> DangerContainer to DangerRed
+        TaskPriority.LOW -> SoftGreenContainer to SoftGreenText
+        TaskPriority.MEDIUM -> SoftOrangeContainer to SoftOrangeText
+        TaskPriority.HIGH -> SoftPinkContainer to SoftPinkText
+        TaskPriority.URGENT -> SoftRedContainer to SoftRedText
     }
     PillBadge(text = priority.label, containerColor = bg, contentColor = fg, modifier = modifier)
 }
@@ -129,10 +155,10 @@ fun TaskPriorityBadge(priority: TaskPriority, modifier: Modifier = Modifier) {
 @Composable
 fun ReviewStatusBadge(status: SubmissionReviewStatus, modifier: Modifier = Modifier) {
     val (bg, fg) = when (status) {
-        SubmissionReviewStatus.PENDING -> PremiumGoldContainer to PremiumGoldDark
-        SubmissionReviewStatus.APPROVED -> SuccessContainer to SuccessGreen
-        SubmissionReviewStatus.REJECTED -> DangerContainer to DangerRed
-        SubmissionReviewStatus.CHANGES_REQUESTED -> WarningContainer to WarningAmber
+        SubmissionReviewStatus.PENDING -> SoftOrangeContainer to SoftOrangeText
+        SubmissionReviewStatus.APPROVED -> LimeGreen to LimeGreenText
+        SubmissionReviewStatus.REJECTED -> SoftRedContainer to SoftRedText
+        SubmissionReviewStatus.CHANGES_REQUESTED -> SoftPinkContainer to SoftPinkText
     }
     PillBadge(text = status.label, containerColor = bg, contentColor = fg, modifier = modifier)
 }
@@ -140,9 +166,9 @@ fun ReviewStatusBadge(status: SubmissionReviewStatus, modifier: Modifier = Modif
 @Composable
 fun AnnouncementPriorityBadge(priority: AnnouncementPriority, modifier: Modifier = Modifier) {
     val (bg, fg) = when (priority) {
-        AnnouncementPriority.NORMAL -> ForestGreenContainer to ForestGreen
-        AnnouncementPriority.IMPORTANT -> PremiumGoldContainer to PremiumGoldDark
-        AnnouncementPriority.URGENT -> DangerContainer to DangerRed
+        AnnouncementPriority.NORMAL -> SoftLavender to SoftLavenderText
+        AnnouncementPriority.IMPORTANT -> SoftOrangeContainer to SoftOrangeText
+        AnnouncementPriority.URGENT -> SoftRedContainer to SoftRedText
     }
     PillBadge(text = priority.label, containerColor = bg, contentColor = fg, modifier = modifier)
 }
@@ -156,7 +182,7 @@ fun PillBadge(
 ) {
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
     ) {
         Text(
@@ -166,7 +192,7 @@ fun PillBadge(
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }
@@ -174,26 +200,26 @@ fun PillBadge(
 @Composable
 fun OverdueBadge(modifier: Modifier = Modifier) {
     Surface(
-        color = DangerContainer,
-        shape = RoundedCornerShape(50),
+        color = SoftRedContainer,
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Icon(
-                imageVector = Icons.Rounded.Schedule,
+                imageVector = Icons.Outlined.Schedule,
                 contentDescription = "Overdue",
-                tint = DangerRed,
+                tint = SoftRedText,
                 modifier = Modifier.size(12.dp)
             )
             Text(
                 text = "Overdue",
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = DangerRed
+                fontWeight = FontWeight.SemiBold,
+                color = SoftRedText
             )
         }
     }
@@ -205,25 +231,26 @@ fun KpiMetricCard(
     value: String,
     subtitle: String? = null,
     icon: ImageVector,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
+    accentColor: Color = PrimaryBlack,
+    iconContainerColor: Color = accentColor.copy(alpha = 0.14f),
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
     Card(
         onClick = onClick ?: {},
         enabled = onClick != null,
-        shape = MaterialTheme.shapes.medium,
+        shape = TeamFlowCardShape,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            disabledContainerColor = MaterialTheme.colorScheme.surface
+            containerColor = PureWhite,
+            disabledContainerColor = PureWhite
         ),
-        border = BorderStroke(1.dp, BorderSlate),
+        border = BorderStroke(1.dp, SoftBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = modifier
+        modifier = modifier.heightIn(min = 104.dp)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -233,16 +260,16 @@ fun KpiMetricCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SecondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(accentColor.copy(alpha = 0.12f)),
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iconContainerColor),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -257,13 +284,13 @@ fun KpiMetricCard(
                 text = value,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = PrimaryBlack
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SecondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -285,27 +312,30 @@ fun SectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
+                color = PrimaryBlack
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = SecondaryText
                 )
             }
         }
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            TextButton(onClick = onAction) {
+            TextButton(
+                onClick = onAction,
+                shape = TeamFlowButtonShape
+            ) {
                 Text(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    color = PrimaryBlack
                 )
             }
         }
@@ -321,9 +351,10 @@ fun TeamFlowEmptyState(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BorderSlate),
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -331,31 +362,36 @@ fun TeamFlowEmptyState(
                 .fillMaxWidth()
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_empty_state),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(112.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .border(1.dp, BorderSlate, RoundedCornerShape(20.dp))
+                    .size(104.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(1.dp, SoftBorder, RoundedCornerShape(18.dp))
             )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = PrimaryBlack
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = SecondaryText
             )
             if (!actionLabel.isNullOrBlank() && onAction != null) {
                 Button(
                     onClick = onAction,
+                    shape = TeamFlowButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryBlack,
+                        contentColor = PureWhite
+                    ),
                     modifier = Modifier.padding(top = 4.dp)
                 ) {
                     Text(actionLabel)
@@ -370,9 +406,9 @@ fun LoadingSkeletonList(count: Int = 3) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         repeat(count) {
             Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -384,21 +420,21 @@ fun LoadingSkeletonList(count: Int = 3) {
                             .fillMaxWidth(0.55f)
                             .height(16.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(BorderSlate)
+                            .background(SoftPeach.copy(alpha = 0.7f))
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.9f)
                             .height(12.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(BorderSlate.copy(alpha = 0.6f))
+                            .background(SoftBorder)
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.4f)
                             .height(12.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(BorderSlate.copy(alpha = 0.5f))
+                            .background(SoftLavender.copy(alpha = 0.7f))
                     )
                 }
             }
@@ -413,9 +449,9 @@ fun ErrorStateCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = DangerContainer),
-        border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.3f)),
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = SoftRedContainer),
+        border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.25f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -427,28 +463,29 @@ fun ErrorStateCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
+                    imageVector = Icons.Outlined.ErrorOutline,
                     contentDescription = "Error",
-                    tint = DangerRed
+                    tint = SoftRedText
                 )
                 Text(
                     text = "Unable to load data",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = DangerRed
+                    color = SoftRedText
                 )
             }
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = DangerRed
+                color = SoftRedText
             )
             if (onRetry != null) {
                 OutlinedButton(
                     onClick = onRetry,
-                    border = BorderStroke(1.dp, DangerRed)
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftRedText)
                 ) {
-                    Text("Retry", color = DangerRed)
+                    Text("Retry", color = SoftRedText)
                 }
             }
         }
@@ -468,6 +505,9 @@ fun MemberAvatarBadge(
         .joinToString("") { it.first().uppercaseChar().toString() }
         .ifBlank { "TF" }
 
+    val pastelPool = listOf(SoftPeach, SoftPink, SoftLavender, SoftLimeContainer, SoftBlueContainer)
+    val bgTint = pastelPool[kotlin.math.abs(name.hashCode()) % pastelPool.size]
+
     if (!photoUrl.isNullOrBlank()) {
         AsyncImage(
             model = photoUrl,
@@ -476,23 +516,59 @@ fun MemberAvatarBadge(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .border(1.dp, BorderSlate, CircleShape)
+                .border(1.dp, SoftBorder, CircleShape)
         )
     } else {
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(ForestGreenContainer)
-                .border(1.dp, ForestGreen.copy(alpha = 0.25f), CircleShape),
+                .background(bgTint)
+                .border(1.dp, PureWhite, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = initials,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = ForestGreen
+                color = PrimaryBlack
             )
+        }
+    }
+}
+
+@Composable
+fun OverlappingAvatarGroup(
+    names: List<String>,
+    maxVisible: Int = 3,
+    avatarSize: Dp = 28.dp
+) {
+    if (names.isEmpty()) return
+    val visible = names.take(maxVisible)
+    val remaining = (names.size - visible.size).coerceAtLeast(0)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        visible.forEachIndexed { idx, name ->
+            Box(modifier = Modifier.offset(x = (-6 * idx).dp)) {
+                MemberAvatarBadge(name = name, photoUrl = null, size = avatarSize)
+            }
+        }
+        if (remaining > 0) {
+            Box(
+                modifier = Modifier
+                    .offset(x = (-6 * visible.size).dp)
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .background(SoftBackground)
+                    .border(1.dp, SoftBorder, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+$remaining",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack
+                )
+            }
         }
     }
 }
@@ -508,24 +584,29 @@ fun ConfirmationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text(title, fontWeight = FontWeight.Bold, color = PrimaryBlack) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = SecondaryText) },
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = TeamFlowButtonShape,
                 colors = if (isDestructive) {
-                    ButtonDefaults.buttonColors(containerColor = DangerRed)
+                    ButtonDefaults.buttonColors(containerColor = SoftRedText, contentColor = PureWhite)
                 } else {
-                    ButtonDefaults.buttonColors()
+                    ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite)
                 }
             ) {
                 Text(confirmLabel)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) {
+                Text("Cancel", color = SecondaryText)
             }
         }
     )
 }
+
+private val SoftLimeContainer = Color(0xFFE8F2BE)

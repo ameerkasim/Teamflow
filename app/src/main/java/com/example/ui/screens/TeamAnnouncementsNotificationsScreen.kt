@@ -25,25 +25,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -79,23 +81,32 @@ import com.example.ui.components.AnnouncementPriorityBadge
 import com.example.ui.components.ConfirmationDialog
 import com.example.ui.components.InviteMemberDialog
 import com.example.ui.components.MemberAvatarBadge
+import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskStatusBadge
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerContainer
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoBlue
-import com.example.ui.theme.InfoContainer
-import com.example.ui.theme.PremiumGoldContainer
-import com.example.ui.theme.PremiumGoldDark
-import com.example.ui.theme.SuccessContainer
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.WarningAmber
-import com.example.ui.theme.WarningContainer
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.PrimaryBlack
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SoftBlueText
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGreenContainer
+import com.example.ui.theme.SoftGreenText
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftOrangeContainer
+import com.example.ui.theme.SoftOrangeText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftPink
+import com.example.ui.theme.SoftPinkText
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
@@ -123,11 +134,17 @@ fun TeamManagementScreen(
     onNotifyMessage: (String) -> Unit = {}
 ) {
     if (!bundle.isAdmin) {
-        TeamFlowEmptyState(
-            title = "Admin Access Required",
-            subtitle = "Only the workspace Owner or Admin can manage team members and invitations.",
-            modifier = Modifier.padding(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SoftBackground)
+                .padding(16.dp)
+        ) {
+            TeamFlowEmptyState(
+                title = "Admin Access Required",
+                subtitle = "Only the workspace Owner or Admin can manage team members and invitations."
+            )
+        }
         return
     }
 
@@ -152,6 +169,7 @@ fun TeamManagementScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("team_management_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -159,40 +177,58 @@ fun TeamManagementScreen(
     ) {
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
             ) {
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(PastelHeroBrush)
+                        .padding(18.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Team Directory (${bundle.members.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${bundle.members.count { it.parsedStatus == AccountStatus.ACTIVE }} active • $activePendingCount pending invites",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            onClearGeneratedInvite()
-                            showInviteDialog = true
-                        },
-                        modifier = Modifier.testTag("open_invite_member_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Invite")
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                "Team Directory (${bundle.members.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlack
+                            )
+                            Text(
+                                "${bundle.members.count { it.parsedStatus == AccountStatus.ACTIVE }} active • $activePendingCount pending invites",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrimaryBlack.copy(alpha = 0.78f)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                onClearGeneratedInvite()
+                                showInviteDialog = true
+                            },
+                            shape = TeamFlowButtonShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryBlack,
+                                contentColor = PureWhite
+                            ),
+                            modifier = Modifier.testTag("open_invite_member_button")
+                        ) {
+                            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Invite")
+                        }
                     }
                 }
             }
@@ -210,16 +246,19 @@ fun TeamManagementScreen(
             val canOwnerChangeRole = bundle.isOwner && !isOwnerMember && member.uid != currentUserId && isActive
 
             val (roleBg, roleFg) = when (effectiveRole) {
-                MemberRole.OWNER -> PremiumGoldContainer to PremiumGoldDark
-                MemberRole.ADMIN -> ForestGreenContainer to ForestGreen
-                MemberRole.MEMBER -> InfoContainer to InfoBlue
+                MemberRole.OWNER -> SoftPeach to SoftOrangeText
+                MemberRole.ADMIN -> SoftLavender to SoftLavenderText
+                MemberRole.MEMBER -> SoftBlueContainer to SoftBlueText
             }
 
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -240,12 +279,13 @@ fun TeamManagementScreen(
                                 Text(
                                     text = if (member.uid == currentUserId) "${member.displayName} (You)" else member.displayName,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
                                 )
                                 Text(
                                     member.email,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = SecondaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -259,8 +299,8 @@ fun TeamManagementScreen(
                             )
                             PillBadge(
                                 text = member.parsedStatus.label,
-                                containerColor = if (isActive) SuccessContainer else DangerContainer,
-                                contentColor = if (isActive) SuccessGreen else DangerRed
+                                containerColor = if (isActive) SoftGreenContainer else SoftRedContainer,
+                                contentColor = if (isActive) SoftGreenText else SoftRedText
                             )
                         }
                     }
@@ -269,7 +309,7 @@ fun TeamManagementScreen(
                         Text(
                             "Tasks: ${perf.approvedCount}/${perf.assignedCount} approved • ${perf.overdueCount} overdue • ${perf.dailyUpdatesCount} daily updates • ${"%.1f".format(perf.totalHoursLogged)}h • ${PointsCalculator.formatPoints(member.totalFinalizedPoints)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     }
 
@@ -279,7 +319,10 @@ fun TeamManagementScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         OutlinedButton(
-                            onClick = { inspectingMember = member }
+                            onClick = { inspectingMember = member },
+                            shape = TeamFlowButtonShape,
+                            border = BorderStroke(1.dp, SoftBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack)
                         ) {
                             Text("Inspect")
                         }
@@ -288,15 +331,21 @@ fun TeamManagementScreen(
                             val nextRole = if (isAdminMember) MemberRole.MEMBER else MemberRole.ADMIN
                             OutlinedButton(
                                 onClick = { confirmingRoleChange = member to nextRole },
+                                shape = TeamFlowButtonShape,
+                                border = BorderStroke(1.dp, SoftBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                 modifier = Modifier.testTag("change_role_${member.uid}")
                             ) {
                                 Text(if (isAdminMember) "Make Member" else "Make Admin")
                             }
                             OutlinedButton(
                                 onClick = { confirmingOwnershipTransfer = member },
+                                shape = TeamFlowButtonShape,
+                                border = BorderStroke(1.dp, SoftBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                 modifier = Modifier.testTag("transfer_owner_${member.uid}")
                             ) {
-                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Transfer Owner")
                             }
@@ -306,19 +355,23 @@ fun TeamManagementScreen(
                             val nextStatus = if (isActive) AccountStatus.DEACTIVATED else AccountStatus.ACTIVE
                             OutlinedButton(
                                 onClick = { confirmingStatusChange = member to nextStatus },
+                                shape = TeamFlowButtonShape,
+                                border = BorderStroke(1.dp, if (isActive) SoftRedText.copy(alpha = 0.45f) else SoftGreenText.copy(alpha = 0.45f)),
                                 modifier = Modifier.testTag("toggle_member_status_${member.uid}")
                             ) {
                                 Text(
                                     if (isActive) "Remove" else "Restore",
-                                    color = if (isActive) DangerRed else SuccessGreen
+                                    color = if (isActive) SoftRedText else SoftGreenText
                                 )
                             }
                             if (!isActive) {
                                 OutlinedButton(
                                     onClick = { confirmingPermanentDelete = member },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftRedText),
                                     modifier = Modifier.testTag("permanent_delete_member_${member.uid}")
                                 ) {
-                                    Text("Permanent Delete", color = DangerRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Permanent Delete", color = SoftRedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -330,9 +383,9 @@ fun TeamManagementScreen(
         item {
             Row(
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 820.dp)
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -345,11 +398,13 @@ fun TeamManagementScreen(
                     OutlinedButton(
                         onClick = { confirmingClearHistory = true },
                         enabled = !isBusy,
+                        shape = TeamFlowButtonShape,
+                        border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.45f)),
                         modifier = Modifier.testTag("clear_invite_history_button")
                     ) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp), tint = DangerRed)
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp), tint = SoftRedText)
                         Spacer(Modifier.width(6.dp))
-                        Text("Clear History", color = DangerRed)
+                        Text("Clear History", color = SoftRedText)
                     }
                 }
             }
@@ -360,7 +415,7 @@ fun TeamManagementScreen(
                 TeamFlowEmptyState(
                     title = "No Workspace Invitations Yet",
                     subtitle = "Tap Invite to generate a secure link for a new team member or admin.",
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         } else {
@@ -370,24 +425,25 @@ fun TeamManagementScreen(
                 val inviteRole = invite.parsedRole
 
                 val (statusBg, statusFg) = when (effectiveStatus) {
-                    InvitationStatus.PENDING -> WarningContainer to WarningAmber
-                    InvitationStatus.ACCEPTED -> SuccessContainer to SuccessGreen
-                    InvitationStatus.DECLINED -> DangerContainer to DangerRed
-                    InvitationStatus.REVOKED -> DangerContainer to DangerRed
-                    InvitationStatus.EXPIRED -> DangerContainer to DangerRed
+                    InvitationStatus.PENDING -> SoftOrangeContainer to SoftOrangeText
+                    InvitationStatus.ACCEPTED -> SoftGreenContainer to SoftGreenText
+                    InvitationStatus.DECLINED -> SoftRedContainer to SoftRedText
+                    InvitationStatus.REVOKED -> SoftRedContainer to SoftRedText
+                    InvitationStatus.EXPIRED -> SoftRedContainer to SoftRedText
                 }
 
                 Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, BorderSlate),
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = 820.dp)
                         .fillMaxWidth()
                         .testTag("invite_history_card_${invite.id}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
@@ -399,19 +455,20 @@ fun TeamManagementScreen(
                                 Text(
                                     text = invite.invitedName,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
                                 )
                                 Text(
                                     text = invite.email,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 PillBadge(
                                     text = inviteRole.label,
-                                    containerColor = if (inviteRole == MemberRole.ADMIN) PremiumGoldContainer else InfoContainer,
-                                    contentColor = if (inviteRole == MemberRole.ADMIN) PremiumGoldDark else InfoBlue
+                                    containerColor = if (inviteRole == MemberRole.ADMIN) SoftLavender else SoftBlueContainer,
+                                    contentColor = if (inviteRole == MemberRole.ADMIN) SoftLavenderText else SoftBlueText
                                 )
                                 PillBadge(
                                     text = effectiveStatus.label,
@@ -423,9 +480,9 @@ fun TeamManagementScreen(
                                     modifier = Modifier.testTag("delete_invite_${invite.id}")
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Delete,
+                                        Icons.Outlined.Delete,
                                         contentDescription = "Delete invitation entry",
-                                        tint = DangerRed
+                                        tint = SoftRedText
                                     )
                                 }
                             }
@@ -434,7 +491,7 @@ fun TeamManagementScreen(
                         Text(
                             text = "Workspace: ${invite.teamName.ifBlank { bundle.team.name }} • Invited by ${invite.invitedByName.ifBlank { "Workspace Leader" }}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                         Text(
                             text = buildString {
@@ -444,7 +501,8 @@ fun TeamManagementScreen(
                                 }
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = ForestGreen
+                            color = SoftLavenderText,
+                            fontWeight = FontWeight.Medium
                         )
 
                         FlowRow(
@@ -486,9 +544,12 @@ fun TeamManagementScreen(
                                             onNotifyMessage("No email app found on device; copy or share link instead.")
                                         }
                                     },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                     modifier = Modifier.testTag("gmail_history_invite_${invite.id}")
                                 ) {
-                                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
+                                    Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = PrimaryBlack)
                                     Spacer(Modifier.width(4.dp))
                                     Text("Gmail")
                                 }
@@ -500,9 +561,12 @@ fun TeamManagementScreen(
                                         )
                                         onNotifyMessage("Invitation link copied")
                                     },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                     modifier = Modifier.testTag("copy_history_invite_${invite.id}")
                                 ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Copy Link")
                                 }
@@ -516,9 +580,12 @@ fun TeamManagementScreen(
                                         }
                                         context.startActivity(Intent.createChooser(intent, "Share Invitation"))
                                     },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                     modifier = Modifier.testTag("share_history_invite_${invite.id}")
                                 ) {
-                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Share")
                                 }
@@ -529,9 +596,12 @@ fun TeamManagementScreen(
                                         onResendInvitation(invite)
                                         showInviteDialog = true
                                     },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                     modifier = Modifier.testTag("refresh_invite_${invite.id}")
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = PrimaryBlack)
                                     Spacer(Modifier.width(4.dp))
                                     Text("Refresh Link")
                                 }
@@ -539,11 +609,13 @@ fun TeamManagementScreen(
                             if (isActivePending) {
                                 OutlinedButton(
                                     onClick = { confirmingRevokeInvite = invite },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.45f)),
                                     modifier = Modifier.testTag("revoke_invite_${invite.id}")
                                 ) {
-                                    Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp), tint = DangerRed)
+                                    Icon(Icons.Outlined.Block, contentDescription = null, modifier = Modifier.size(16.dp), tint = SoftRedText)
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Revoke", color = DangerRed)
+                                    Text("Revoke", color = SoftRedText)
                                 }
                             }
                         }
@@ -685,7 +757,9 @@ fun TeamManagementScreen(
         val memberUpdates = bundle.dailyUpdates.filter { it.memberUid == member.uid }
         AlertDialog(
             onDismissRequest = { inspectingMember = null },
-            title = { Text(member.displayName, fontWeight = FontWeight.Bold) },
+            containerColor = PureWhite,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text(member.displayName, fontWeight = FontWeight.Bold, color = PrimaryBlack) },
             text = {
                 Column(
                     modifier = Modifier
@@ -694,31 +768,66 @@ fun TeamManagementScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("${member.effectiveRole(bundle.team).label} • ${member.email}", style = MaterialTheme.typography.bodySmall)
-                    member.jobTitle?.let { Text("Title: $it", style = MaterialTheme.typography.bodySmall) }
-                    member.bio?.let { Text("Bio: $it", style = MaterialTheme.typography.bodySmall) }
+                    Text(
+                        "${member.effectiveRole(bundle.team).label} • ${member.email}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText
+                    )
+                    member.jobTitle?.let { Text("Title: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack) }
+                    member.bio?.let { Text("Bio: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack) }
                     if (member.skills.isNotEmpty()) {
-                        Text("Skills: ${member.skills.joinToString()}", style = MaterialTheme.typography.bodySmall, color = ForestGreen)
+                        Text(
+                            "Skills: ${member.skills.joinToString()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SoftLavenderText,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                    Text("Assigned Tasks (${memberTasks.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Assigned Tasks (${memberTasks.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlack
+                    )
                     memberTasks.take(6).forEach { task ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(task.title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                task.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrimaryBlack,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(8.dp))
                             TaskStatusBadge(task.parsedStatus)
                         }
                     }
-                    Text("Recent Daily Updates (${memberUpdates.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Recent Daily Updates (${memberUpdates.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlack
+                    )
                     memberUpdates.take(4).forEach { upd ->
-                        Text("${upd.date} (${upd.hoursWorked}h): ${upd.completedToday}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${upd.date} (${upd.hoursWorked}h): ${upd.completedToday}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryText,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { inspectingMember = null }) { Text("Close") }
+                TextButton(onClick = { inspectingMember = null }, shape = TeamFlowButtonShape) {
+                    Text("Close", color = PrimaryBlack, fontWeight = FontWeight.SemiBold)
+                }
             }
         )
     }
@@ -740,6 +849,7 @@ fun AnnouncementsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("announcements_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -748,7 +858,9 @@ fun AnnouncementsScreen(
         if (bundle.isAdmin) {
             item {
                 Row(
-                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -757,11 +869,17 @@ fun AnnouncementsScreen(
                         subtitle = "Pinned notices appear first",
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = { showCreateDialog = true },
+                        shape = TeamFlowButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryBlack,
+                            contentColor = PureWhite
+                        ),
                         modifier = Modifier.testTag("publish_announcement_button")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Publish")
                     }
@@ -776,7 +894,7 @@ fun AnnouncementsScreen(
                     subtitle = "Important team updates, reminders, and policy changes will appear here.",
                     actionLabel = if (bundle.isAdmin) "Publish Announcement" else null,
                     onAction = if (bundle.isAdmin) { { showCreateDialog = true } } else null,
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         } else {
@@ -784,12 +902,18 @@ fun AnnouncementsScreen(
                 val isRead = currentUserId in ann.readByUids
                 val isExpired = !ann.expiresAtDate.isNullOrBlank() && ann.expiresAtDate < today
                 Card(
-                    shape = MaterialTheme.shapes.large,
+                    shape = TeamFlowCardShape,
                     colors = CardDefaults.cardColors(
-                        containerColor = if (ann.pinned) ForestGreenContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
+                        containerColor = if (ann.pinned) SoftPeach.copy(alpha = 0.4f) else PureWhite
                     ),
-                    border = BorderStroke(1.dp, if (ann.pinned) ForestGreen.copy(alpha = 0.35f) else BorderSlate),
-                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                    border = BorderStroke(
+                        1.dp,
+                        if (ann.pinned) SoftPinkText.copy(alpha = 0.25f) else SoftBorder
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -806,14 +930,25 @@ fun AnnouncementsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 if (ann.pinned) {
-                                    Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = ForestGreen, modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        Icons.Outlined.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = SoftPinkText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                                Text(ann.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    ann.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
+                                )
                             }
+                            Spacer(Modifier.width(8.dp))
                             AnnouncementPriorityBadge(ann.parsedPriority)
                         }
 
-                        Text(ann.content, style = MaterialTheme.typography.bodyMedium)
+                        Text(ann.content, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -823,27 +958,43 @@ fun AnnouncementsScreen(
                             Text(
                                 "By ${ann.authorName} • ${IstTime.formatTimestamp(ann.createdAt)} • ${ann.readByUids.size} read",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SecondaryText
                             )
                             if (isExpired) {
-                                PillBadge("Expired", WarningContainer, WarningAmber)
+                                PillBadge("Expired", SoftOrangeContainer, SoftOrangeText)
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (!isRead) {
-                                OutlinedButton(onClick = { onMarkRead(ann) }) {
-                                    Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, modifier = Modifier.size(16.dp))
+                                OutlinedButton(
+                                    onClick = { onMarkRead(ann) },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = PrimaryBlack
+                                    )
+                                ) {
+                                    Icon(Icons.Outlined.MarkEmailRead, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Mark Read")
                                 }
                             }
                             if (bundle.isAdmin) {
-                                OutlinedButton(onClick = { onTogglePin(ann) }) {
+                                OutlinedButton(
+                                    onClick = { onTogglePin(ann) },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = PrimaryBlack
+                                    )
+                                ) {
                                     Text(if (ann.pinned) "Unpin" else "Pin")
                                 }
                                 IconButton(onClick = { deletingId = ann.id }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete announcement", tint = DangerRed)
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete announcement", tint = SoftRedText)
                                 }
                             }
                         }
@@ -889,6 +1040,7 @@ fun NotificationsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("notifications_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -896,7 +1048,9 @@ fun NotificationsScreen(
     ) {
         item {
             Row(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -906,11 +1060,18 @@ fun NotificationsScreen(
                     modifier = Modifier.weight(1f)
                 )
                 if (bundle.unreadNotificationCount > 0) {
+                    Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onMarkAllRead,
+                        shape = TeamFlowButtonShape,
+                        border = BorderStroke(1.dp, SoftBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = PureWhite,
+                            contentColor = PrimaryBlack
+                        ),
                         modifier = Modifier.testTag("mark_all_notifications_read")
                     ) {
-                        Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Mark All Read")
                     }
@@ -923,7 +1084,7 @@ fun NotificationsScreen(
                 TeamFlowEmptyState(
                     title = "No Notifications",
                     subtitle = "You're all caught up on workspace tasks and approvals.",
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         } else {
@@ -937,7 +1098,7 @@ fun NotificationsScreen(
                         }
                     },
                     onDelete = { onDeleteNotification(notif.id) },
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         }
@@ -953,11 +1114,12 @@ private fun NotificationCard(
 ) {
     Card(
         onClick = onOpen,
-        shape = MaterialTheme.shapes.medium,
+        shape = TeamFlowCardShape,
         colors = CardDefaults.cardColors(
-            containerColor = if (notification.read) MaterialTheme.colorScheme.surface else ForestGreenContainer.copy(alpha = 0.45f)
+            containerColor = if (notification.read) PureWhite else SoftLavender.copy(alpha = 0.42f)
         ),
-        border = BorderStroke(1.dp, if (notification.read) BorderSlate else ForestGreen.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, if (notification.read) SoftBorder else AccentPurple.copy(alpha = 0.35f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("notification_card_${notification.id}")
@@ -971,15 +1133,15 @@ private fun NotificationCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (notification.read) BorderSlate.copy(alpha = 0.4f) else ForestGreenContainer),
+                    .background(if (notification.read) SoftBackground else SoftPink),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (notification.targetType == "ANNOUNCEMENT") Icons.Rounded.Campaign else Icons.Rounded.Notifications,
+                    imageVector = if (notification.targetType == "ANNOUNCEMENT") Icons.Outlined.Campaign else Icons.Outlined.Notifications,
                     contentDescription = notification.type,
-                    tint = ForestGreen,
+                    tint = if (notification.read) SecondaryText else PrimaryBlack,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -990,13 +1152,14 @@ private fun NotificationCard(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(ForestGreen)
+                                .background(AccentPurple)
                         )
                     }
                     Text(
                         notification.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (notification.read) FontWeight.Medium else FontWeight.Bold,
+                        color = PrimaryBlack,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1004,18 +1167,18 @@ private fun NotificationCard(
                 Text(
                     notification.message,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SecondaryText,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     "${notification.actorName} • ${IstTime.formatTimestamp(notification.createdAt)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = SecondaryText
                 )
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Delete notification", tint = DangerRed)
+                Icon(Icons.Outlined.Delete, contentDescription = "Delete notification", tint = SoftRedText)
             }
         }
     }

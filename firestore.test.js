@@ -1123,3 +1123,227 @@ test("RBAC: Co-Admin vs Owner powers, ownership transfer, member directory read,
     })
   );
 });
+
+test("FCM Device Tokens & Push Notifications: owner-only token registration, toggle, cleanup, and member-scoped alerts", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+
+  const tokenHashA = "e".repeat(64);
+  const ts = pastDate(3000);
+
+  // Unauthenticated and cross-user access to FCM tokens is denied
+  await assertFails(
+    unauth.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).set({
+      userId: MEMBER_A_UID,
+      token: "fcm_token_valid_sample_1234567890",
+      platform: "ANDROID",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid platform or extra ghost field is rejected
+  await assertFails(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).set({
+      userId: MEMBER_A_UID,
+      token: "fcm_token_valid_sample_1234567890",
+      platform: "WEB",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner registers device token successfully
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).set({
+      userId: MEMBER_A_UID,
+      token: "fcm_token_valid_sample_1234567890",
+      platform: "ANDROID",
+      notificationsEnabled: true,
+      appVersion: "1.0",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner can list/get and toggle notificationsEnabled cleanly
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").get()
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).update({
+      notificationsEnabled: false,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Immutable userId / createdAt cannot be overwritten
+  await assertFails(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).update({
+      userId: MEMBER_B_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Cross-user read/write/delete is strictly denied
+  await assertFails(
+    bob.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).get()
+  );
+  await assertFails(
+    bob.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).delete()
+  );
+
+  // Owner deletes own token on sign-out
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).delete()
+  );
+
+  // Team notifications for TASK_ASSIGNED & SUBMISSION_APPROVED remain recipient-isolated
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_assign_1").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_ASSIGNED",
+      title: "New Task Assigned: Build FCM",
+      message: "Priority: HIGH • Due 2026-12-01 at 18:00",
+      targetType: "TASK",
+      targetId: "task_1",
+      read: false,
+      actorName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_assign_1").get()
+  );
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_assign_1").get()
+  );
+});
+
+test("Task descriptionImageUrls: admin create/edit, assignee attach on open tasks, cap of 6, and post-approval lock", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  const taskRef = admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_cam_1");
+  const ts = pastDate(5000);
+  const initialImg = "https://firebasestorage.googleapis.com/v0/b/test/o/desc_1.jpg?alt=media";
+  const secondImg = "https://firebasestorage.googleapis.com/v0/b/test/o/desc_2.jpg?alt=media";
+
+  // Exceeding 6 descriptionImageUrls is rejected
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_cam_bad").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Too Many Photos",
+      category: "Design",
+      priority: "MEDIUM",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-11-27",
+      dueDate: "2026-11-30",
+      dueTime: "18:00",
+      estimatedHours: 2,
+      loggedHours: 0,
+      progressPercent: 0,
+      descriptionImageUrls: [1, 2, 3, 4, 5, 6, 7].map((i) => `https://example.com/${i}.jpg`),
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin creates task with an initial camera description image
+  await assertSucceeds(
+    taskRef.set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Hardware Inspection",
+      description: "Inspect board layout",
+      descriptionImageUrls: [initialImg],
+      category: "Engineering",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-11-27",
+      dueDate: "2026-11-30",
+      dueTime: "18:00",
+      estimatedHours: 3,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Assigned Alice can attach a second description photo while task is ASSIGNED (status unchanged)
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_cam_1").update({
+      descriptionImageUrls: [initialImg, secondImg],
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Unassigned Bob cannot tamper with Alice's task descriptionImageUrls
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_cam_1").update({
+      descriptionImageUrls: [],
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // Admin approves task; afterwards Alice cannot alter descriptionImageUrls
+  await assertSucceeds(
+    taskRef.update({
+      status: "APPROVED",
+      progressPercent: 100,
+      approvedAt: pastDate(1500),
+      approvedByUid: ADMIN_UID,
+      approvedByName: "Admin Lead",
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_cam_1").update({
+      descriptionImageUrls: [initialImg],
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+

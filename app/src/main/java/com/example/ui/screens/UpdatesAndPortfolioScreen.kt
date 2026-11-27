@@ -1,9 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,27 +24,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EditCalendar
-import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.WorkHistory
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditCalendar
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.WorkHistory
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +58,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,21 +70,31 @@ import com.example.data.model.TeamMember
 import com.example.ui.components.DailyUpdateDialog
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MemberAvatarBadge
+import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskPriorityBadge
 import com.example.ui.components.TaskStatusBadge
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerContainer
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoBlue
-import com.example.ui.theme.PremiumGoldContainer
-import com.example.ui.theme.PremiumGoldDark
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.PrimaryBlack
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGreenContainer
+import com.example.ui.theme.SoftGreenText
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftOrangeContainer
+import com.example.ui.theme.SoftOrangeText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.IstTime
 
@@ -132,6 +146,7 @@ fun DailyUpdatesScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("daily_updates_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -139,55 +154,76 @@ fun DailyUpdatesScreen(
     ) {
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 820.dp)
                     .fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(PastelHeroBrush)
+                            .padding(18.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Daily Work Updates (IST)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                if (myTodayUpdate == null) {
-                                    "You haven't logged today's update ($today) yet."
-                                } else {
-                                    "Today's update logged (${myTodayUpdate.hoursWorked}h • Rev #${myTodayUpdate.revisionCount})"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (myTodayUpdate == null) {
-                            Button(
-                                onClick = { showCreateDialog = true },
-                                modifier = Modifier.testTag("open_daily_update_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Log Today")
+                                Text(
+                                    "Daily Work Updates (IST)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
+                                )
+                                Text(
+                                    if (myTodayUpdate == null) {
+                                        "You haven't logged today's update ($today) yet."
+                                    } else {
+                                        "Today's update logged (${myTodayUpdate.hoursWorked}h • Rev #${myTodayUpdate.revisionCount})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PrimaryBlack.copy(alpha = 0.78f)
+                                )
                             }
-                        } else if (bundle.team.allowSelfRevision) {
-                            OutlinedButton(
-                                onClick = { showEditorFor = myTodayUpdate },
-                                modifier = Modifier.testTag("revise_today_update_button")
-                            ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Revise Today")
+                            Spacer(Modifier.width(10.dp))
+                            if (myTodayUpdate == null) {
+                                Button(
+                                    onClick = { showCreateDialog = true },
+                                    shape = TeamFlowButtonShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = PrimaryBlack,
+                                        contentColor = PureWhite
+                                    ),
+                                    modifier = Modifier.testTag("open_daily_update_button")
+                                ) {
+                                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Log Today")
+                                }
+                            } else if (bundle.team.allowSelfRevision) {
+                                OutlinedButton(
+                                    onClick = { showEditorFor = myTodayUpdate },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, PrimaryBlack.copy(alpha = 0.25f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = PrimaryBlack
+                                    ),
+                                    modifier = Modifier.testTag("revise_today_update_button")
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Revise Today")
+                                }
                             }
                         }
                     }
@@ -195,6 +231,7 @@ fun DailyUpdatesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -203,26 +240,48 @@ fun DailyUpdatesScreen(
                             FilterChip(
                                 selected = dateFilter == key,
                                 onClick = { dateFilter = key },
-                                label = { Text(label) }
+                                label = { Text(label, fontWeight = FontWeight.Medium) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SoftBackground,
+                                    labelColor = SecondaryText,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = dateFilter == key,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                )
                             )
                         }
                         if (bundle.isAdmin) {
-                            androidx.compose.foundation.layout.Box {
+                            Box {
                                 val memberLabel = bundle.members.firstOrNull { it.uid == selectedMemberUid }?.displayName ?: "All Members"
-                                OutlinedButton(onClick = { memberMenuOpen = true }) {
-                                    Text(memberLabel, maxLines = 1)
+                                OutlinedButton(
+                                    onClick = { memberMenuOpen = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = SoftBackground,
+                                        contentColor = PrimaryBlack
+                                    )
+                                ) {
+                                    Text(memberLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 DropdownMenu(
                                     expanded = memberMenuOpen,
-                                    onDismissRequest = { memberMenuOpen = false }
+                                    onDismissRequest = { memberMenuOpen = false },
+                                    containerColor = PureWhite
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("All Members") },
+                                        text = { Text("All Members", color = PrimaryBlack) },
                                         onClick = { selectedMemberUid = null; memberMenuOpen = false }
                                     )
                                     bundle.members.forEach { m ->
                                         DropdownMenuItem(
-                                            text = { Text(m.displayName) },
+                                            text = { Text(m.displayName, color = PrimaryBlack) },
                                             onClick = { selectedMemberUid = m.uid; memberMenuOpen = false }
                                         )
                                     }
@@ -241,7 +300,7 @@ fun DailyUpdatesScreen(
                     subtitle = "Submit a daily standup update to track completed tasks, blockers, and hours worked.",
                     actionLabel = if (myTodayUpdate == null) "Submit Daily Update" else null,
                     onAction = if (myTodayUpdate == null) { { showCreateDialog = true } } else null,
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         } else {
@@ -254,7 +313,7 @@ fun DailyUpdatesScreen(
                         inspectingRevisionsFor = update
                         onLoadRevisions(update.id)
                     },
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         }
@@ -290,8 +349,14 @@ fun DailyUpdatesScreen(
                 inspectingRevisionsFor = null
                 onLoadRevisions(null)
             },
+            containerColor = PureWhite,
+            shape = RoundedCornerShape(20.dp),
             title = {
-                Text("Revision History • ${target.date}", fontWeight = FontWeight.Bold)
+                Text(
+                    "Revision History • ${target.date}",
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack
+                )
             },
             text = {
                 Column(
@@ -305,13 +370,14 @@ fun DailyUpdatesScreen(
                         Text(
                             "No historical revision snapshots available yet.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     } else {
                         revisions.forEach { rev ->
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
-                                border = BorderStroke(1.dp, BorderSlate),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = SoftBackground),
+                                border = BorderStroke(1.dp, SoftBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -326,17 +392,17 @@ fun DailyUpdatesScreen(
                                             "Revision #${rev.revisionNumber}",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = ForestGreen
+                                            color = SoftLavenderText
                                         )
                                         Text(
                                             "${rev.hoursWorked}h • ${IstTime.formatTimestamp(rev.createdAt)}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = SecondaryText
                                         )
                                     }
-                                    Text(rev.completedToday, style = MaterialTheme.typography.bodySmall)
+                                    Text(rev.completedToday, style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                                     rev.blockers?.takeIf { it.isNotBlank() }?.let {
-                                        Text("Blockers: $it", style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                                        Text("Blockers: $it", style = MaterialTheme.typography.bodySmall, color = SoftRedText)
                                     }
                                 }
                             }
@@ -349,9 +415,10 @@ fun DailyUpdatesScreen(
                     onClick = {
                         inspectingRevisionsFor = null
                         onLoadRevisions(null)
-                    }
+                    },
+                    shape = TeamFlowButtonShape
                 ) {
-                    Text("Close")
+                    Text("Close", color = PrimaryBlack, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
@@ -367,16 +434,17 @@ private fun DailyUpdateCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BorderSlate),
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("daily_update_card_${update.id}")
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -388,54 +456,77 @@ private fun DailyUpdateCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    MemberAvatarBadge(name = update.memberName, size = 36.dp)
+                    MemberAvatarBadge(name = update.memberName, size = 38.dp)
                     Column {
-                        Text(update.memberName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            update.memberName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
+                        )
                         Text(
                             "${update.date} • ${IstTime.formatTimestamp(update.updatedAt ?: update.createdAt)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PillBadge(
                         text = "${update.hoursWorked}h",
-                        containerColor = ForestGreenContainer,
-                        contentColor = ForestGreen
+                        containerColor = SoftLavender,
+                        contentColor = SoftLavenderText
                     )
                     PillBadge(
                         text = "Rev #${update.revisionCount}",
-                        containerColor = PremiumGoldContainer,
-                        contentColor = PremiumGoldDark
+                        containerColor = SoftPeach,
+                        contentColor = PrimaryBlack
                     )
                 }
             }
 
-            Text("Completed Today", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            Text(update.completedToday, style = MaterialTheme.typography.bodyMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Completed Today",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SecondaryText
+                )
+                Text(update.completedToday, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
+            }
 
             update.workInProgress?.takeIf { it.isNotBlank() }?.let {
-                Text("In Progress: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("In Progress: $it", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
             }
             update.pendingTasks?.takeIf { it.isNotBlank() }?.let {
-                Text("Pending: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Pending: $it", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
             }
             update.challenges?.takeIf { it.isNotBlank() }?.let {
-                Text("Challenges: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Challenges: $it", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
             }
             update.blockers?.takeIf { it.isNotBlank() }?.let {
-                Surface(color = DangerContainer, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    color = SoftRedContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.2f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = "Blockers: $it",
                         style = MaterialTheme.typography.bodySmall,
-                        color = DangerRed,
+                        color = SoftRedText,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(10.dp)
                     )
                 }
             }
             update.tomorrowPlan?.takeIf { it.isNotBlank() }?.let {
-                Text("Tomorrow's Plan: $it", style = MaterialTheme.typography.bodySmall, color = ForestGreen)
+                Text(
+                    "Tomorrow's Plan: $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SoftLavenderText,
+                    fontWeight = FontWeight.Medium
+                )
             }
 
             Row(
@@ -444,20 +535,26 @@ private fun DailyUpdateCard(
             ) {
                 OutlinedButton(
                     onClick = onViewHistory,
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Revision History")
+                    Text("Revision History", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (canRevise) {
                     OutlinedButton(
                         onClick = onRevise,
+                        shape = TeamFlowButtonShape,
+                        border = BorderStroke(1.dp, PrimaryBlack),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Edit / Revise")
+                        Text("Edit / Revise", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -483,11 +580,17 @@ fun MemberPortfolioScreen(
     ) -> Unit
 ) {
     if (member == null) {
-        TeamFlowEmptyState(
-            title = "Portfolio Unavailable",
-            subtitle = "Member profile record is still syncing.",
-            modifier = Modifier.padding(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SoftBackground)
+                .padding(16.dp)
+        ) {
+            TeamFlowEmptyState(
+                title = "Portfolio Unavailable",
+                subtitle = "Member profile record is still syncing."
+            )
+        }
         return
     }
 
@@ -506,6 +609,7 @@ fun MemberPortfolioScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("member_portfolio_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -514,60 +618,95 @@ fun MemberPortfolioScreen(
         // Profile Header
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(PastelHeroBrush)
+                            .padding(18.dp)
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            MemberAvatarBadge(name = member.displayName, photoUrl = member.photoUrl, size = 56.dp)
-                            Column {
-                                Text(member.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                Text(
-                                    member.jobTitle?.takeIf { it.isNotBlank() } ?: member.parsedRole.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = ForestGreen
-                                )
-                                Text(
-                                    member.email,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (canEdit) {
-                            OutlinedButton(
-                                onClick = { showEditDialog = true },
-                                modifier = Modifier.testTag("edit_portfolio_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Edit")
+                                MemberAvatarBadge(name = member.displayName, photoUrl = member.photoUrl, size = 56.dp)
+                                Column {
+                                    Text(
+                                        member.displayName,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack
+                                    )
+                                    Text(
+                                        member.jobTitle?.takeIf { it.isNotBlank() } ?: member.parsedRole.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SoftLavenderText
+                                    )
+                                    Text(
+                                        member.email,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = PrimaryBlack.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (canEdit) {
+                                OutlinedButton(
+                                    onClick = { showEditDialog = true },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, PrimaryBlack.copy(alpha = 0.25f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = PrimaryBlack
+                                    ),
+                                    modifier = Modifier.testTag("edit_portfolio_button")
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Edit")
+                                }
                             }
                         }
                     }
 
-                    member.bio?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.bodyMedium)
-                    }
+                    if (!member.bio.isNullOrBlank() || member.skills.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            member.bio?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
+                            }
 
-                    if (member.skills.isNotEmpty()) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            member.skills.forEach { skill ->
-                                AssistChip(onClick = {}, label = { Text(skill) })
+                            if (member.skills.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    member.skills.forEach { skill ->
+                                        PillBadge(
+                                            text = skill,
+                                            containerColor = SoftLavender,
+                                            contentColor = SoftLavenderText
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -579,7 +718,7 @@ fun MemberPortfolioScreen(
         if (perf != null) {
             item {
                 Column(
-                    modifier = Modifier.widthIn(max = 760.dp),
+                    modifier = Modifier.widthIn(max = 820.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SectionHeader(title = "Performance Analytics", subtitle = "Derived from approved tasks & updates")
@@ -588,16 +727,18 @@ fun MemberPortfolioScreen(
                             title = "Approved Tasks",
                             value = "${perf.approvedCount}/${perf.assignedCount}",
                             subtitle = "${perf.submissionRatePercent}% submitted",
-                            icon = Icons.Rounded.CheckCircle,
-                            accentColor = SuccessGreen,
+                            icon = Icons.Outlined.CheckCircle,
+                            accentColor = SoftGreenText,
+                            iconContainerColor = SoftGreenContainer,
                             modifier = Modifier.weight(1f)
                         )
                         KpiMetricCard(
                             title = "On-Time Delivery",
                             value = "${perf.onTimeRatePercent}%",
                             subtitle = "${perf.rejectionCount} rejections",
-                            icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                            accentColor = InfoBlue,
+                            icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                            accentColor = AccentBlue,
+                            iconContainerColor = SoftBlueContainer,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -606,16 +747,18 @@ fun MemberPortfolioScreen(
                             title = "Daily Updates",
                             value = perf.dailyUpdatesCount.toString(),
                             subtitle = "Consistency logs",
-                            icon = Icons.Rounded.EditCalendar,
-                            accentColor = ForestGreen,
+                            icon = Icons.Outlined.EditCalendar,
+                            accentColor = AccentPurple,
+                            iconContainerColor = SoftLavender,
                             modifier = Modifier.weight(1f)
                         )
                         KpiMetricCard(
                             title = "Hours Logged",
                             value = "${"%.1f".format(perf.totalHoursLogged)}h",
                             subtitle = "${perf.overdueCount} overdue",
-                            icon = Icons.Rounded.Schedule,
-                            accentColor = WarningAmber,
+                            icon = Icons.Outlined.Schedule,
+                            accentColor = SoftOrangeText,
+                            iconContainerColor = SoftOrangeContainer,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -626,44 +769,82 @@ fun MemberPortfolioScreen(
         // Achievements & Work Samples
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.EmojiEvents, contentDescription = null, tint = ForestGreen)
-                        Text("Achievements & Milestones", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SoftPeach),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.EmojiEvents, contentDescription = null, tint = PrimaryBlack, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            "Achievements & Milestones",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
+                        )
                     }
                     if (member.achievements.isEmpty()) {
                         Text(
                             "No achievements added yet. Tap Edit to highlight key deliverables.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     } else {
                         member.achievements.forEach { ach ->
-                            Text("• $ach", style = MaterialTheme.typography.bodyMedium)
+                            Text("• $ach", style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.WorkHistory, contentDescription = null, tint = ForestGreen)
-                        Text("Work Samples", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SoftLavender),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.WorkHistory, contentDescription = null, tint = SoftLavenderText, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            "Work Samples",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
+                        )
                     }
                     if (member.workSamples.isEmpty()) {
                         Text(
                             "No work sample links or titles added yet.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     } else {
                         member.workSamples.forEach { sample ->
-                            Text("• $sample", style = MaterialTheme.typography.bodyMedium, color = ForestGreen)
+                            Text(
+                                "• $sample",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AccentBlue,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -675,7 +856,7 @@ fun MemberPortfolioScreen(
             SectionHeader(
                 title = "Approved Tasks (${approvedTasks.size})",
                 subtitle = "Completed and verified deliverables",
-                modifier = Modifier.widthIn(max = 760.dp)
+                modifier = Modifier.widthIn(max = 820.dp)
             )
         }
         if (approvedTasks.isEmpty()) {
@@ -683,21 +864,24 @@ fun MemberPortfolioScreen(
                 TeamFlowEmptyState(
                     title = "No Approved Tasks Yet",
                     subtitle = "Tasks approved by the workspace admin appear in your verified portfolio.",
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         } else {
             items(approvedTasks, key = { it.id }) { task ->
                 Card(
                     onClick = { onOpenTask(task.id) },
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, BorderSlate),
-                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -708,10 +892,12 @@ fun MemberPortfolioScreen(
                                 task.title,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
+                                color = PrimaryBlack,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            Spacer(Modifier.width(8.dp))
                             TaskPriorityBadge(task.parsedPriority)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -719,7 +905,7 @@ fun MemberPortfolioScreen(
                             Text(
                                 "${task.loggedHours}h logged • Approved ${IstTime.formatTimestamp(task.approvedAt)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SecondaryText
                             )
                         }
                     }
@@ -761,9 +947,19 @@ private fun PortfolioEditorDialog(
     var samplesText by rememberSaveable { mutableStateOf(member.workSamples.joinToString("\n")) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = PrimaryBlack,
+        unfocusedBorderColor = SoftBorder,
+        focusedContainerColor = SoftBackground,
+        unfocusedContainerColor = SoftBackground,
+        focusedLabelColor = PrimaryBlack
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Portfolio", fontWeight = FontWeight.Bold) },
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Edit Portfolio", fontWeight = FontWeight.Bold, color = PrimaryBlack) },
         text = {
             Column(
                 modifier = Modifier
@@ -777,6 +973,8 @@ private fun PortfolioEditorDialog(
                     onValueChange = { name = it; errorMsg = null },
                     label = { Text("Display Name *") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -784,6 +982,8 @@ private fun PortfolioEditorDialog(
                     onValueChange = { jobTitle = it },
                     label = { Text("Role / Job Title") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -792,12 +992,16 @@ private fun PortfolioEditorDialog(
                     label = { Text("Bio & Focus Area") },
                     minLines = 2,
                     maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = skillsText,
                     onValueChange = { skillsText = it },
                     label = { Text("Skills (comma separated)") },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -806,6 +1010,8 @@ private fun PortfolioEditorDialog(
                     label = { Text("Achievements (one per line)") },
                     minLines = 2,
                     maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -814,9 +1020,11 @@ private fun PortfolioEditorDialog(
                     label = { Text("Work Samples / Links (one per line)") },
                     minLines = 2,
                     maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
-                errorMsg?.let { Text(it, color = DangerRed, style = MaterialTheme.typography.bodySmall) }
+                errorMsg?.let { Text(it, color = SoftRedText, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
@@ -835,13 +1043,17 @@ private fun PortfolioEditorDialog(
                             samplesText.lines().map { it.trim() }.filter { it.isNotBlank() }
                         )
                     }
-                }
+                },
+                shape = TeamFlowButtonShape,
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite)
             ) {
                 Text("Save Portfolio")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) {
+                Text("Cancel", color = SecondaryText)
+            }
         }
     )
 }

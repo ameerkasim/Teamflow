@@ -1,6 +1,12 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,28 +16,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Assignment
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.rounded.Assessment
-import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.Category
-import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.EditCalendar
-import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.EditCalendar
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,15 +54,20 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -69,6 +83,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -89,11 +104,17 @@ import com.example.data.model.TaskStatus
 import com.example.data.repository.GeneratedInvitationResult
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TeamRepository
+import com.example.notifications.FcmPayloadParser
+import com.example.notifications.FcmTokenManager
+import com.example.notifications.NotificationNavigationTarget
 import com.example.ui.components.DailyUpdateDialog
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
+import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.OfflineBanner
+import com.example.ui.components.PeachPinkBrush
 import com.example.ui.components.TaskEditorDialog
+import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.AnnouncementsScreen
 import com.example.ui.screens.ApprovalsScreen
@@ -111,10 +132,16 @@ import com.example.ui.screens.TaskDetailScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TeamManagementScreen
 import com.example.ui.screens.WorkspaceOnboardingScreen
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.TeamFlowViewModel
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.IstTime
@@ -126,32 +153,34 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 enum class AdminNavSection(val label: String, val icon: ImageVector) {
-    DASHBOARD("Dashboard", Icons.Rounded.Dashboard),
-    TASKS("Tasks", Icons.AutoMirrored.Rounded.Assignment),
-    TASK_CATEGORY("Task Category", Icons.Rounded.Category),
-    APPROVALS("Approvals", Icons.AutoMirrored.Rounded.FactCheck),
-    LEADERBOARD("Leaderboard", Icons.Rounded.EmojiEvents),
-    UPDATES("Daily Updates", Icons.Rounded.EditCalendar),
-    TEAM("Team", Icons.Rounded.Group),
-    REPORTS("Reports", Icons.Rounded.Assessment),
-    ANNOUNCEMENTS("Announcements", Icons.Rounded.Campaign),
-    NOTIFICATIONS("Notifications", Icons.Rounded.Notifications),
-    SETTINGS("Settings", Icons.Rounded.Settings)
+    DASHBOARD("Dashboard", Icons.Outlined.Dashboard),
+    TASKS("Tasks", Icons.AutoMirrored.Outlined.Assignment),
+    TASK_CATEGORY("Task Category", Icons.Outlined.Category),
+    APPROVALS("Approvals", Icons.AutoMirrored.Outlined.FactCheck),
+    LEADERBOARD("Leaderboard", Icons.Outlined.EmojiEvents),
+    UPDATES("Daily Updates", Icons.Outlined.EditCalendar),
+    TEAM("Team", Icons.Outlined.Group),
+    REPORTS("Reports", Icons.Outlined.Assessment),
+    ANNOUNCEMENTS("Announcements", Icons.Outlined.Campaign),
+    NOTIFICATIONS("Notifications", Icons.Outlined.Notifications),
+    SETTINGS("Settings", Icons.Outlined.Settings)
 }
 
 enum class MemberNavTab(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Dashboard),
-    TASKS("Tasks", Icons.AutoMirrored.Rounded.Assignment),
-    UPDATES("Updates", Icons.Rounded.EditCalendar),
-    ALERTS("Alerts", Icons.Rounded.Notifications),
-    PROFILE("Profile", Icons.Rounded.Person)
+    HOME("Home", Icons.Outlined.Dashboard),
+    TASKS("Tasks", Icons.AutoMirrored.Outlined.Assignment),
+    UPDATES("Updates", Icons.Outlined.EditCalendar),
+    ALERTS("Alerts", Icons.Outlined.Notifications),
+    PROFILE("Profile", Icons.Outlined.Person)
 }
 
 @Composable
 fun TeamFlowApp(
     pendingInviteToken: String? = null,
     onSetPendingInviteToken: (String) -> Unit = {},
-    onConsumeInviteToken: () -> Unit = {}
+    onConsumeInviteToken: () -> Unit = {},
+    pendingNotificationTarget: NotificationNavigationTarget? = null,
+    onConsumeNotificationTarget: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -163,6 +192,7 @@ fun TeamFlowApp(
     var autoSignInChecked by remember { mutableStateOf(Firebase.auth.currentUser != null) }
 
     LaunchedEffect(Unit) {
+        LocalNotificationHelper.ensureChannels(context)
         if (!autoSignInChecked) {
             attemptAutoSignIn(
                 context = context,
@@ -185,8 +215,12 @@ fun TeamFlowApp(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = ForestGreen)
-                Text("Opening TeamFlow...", style = MaterialTheme.typography.bodyMedium)
+                CircularProgressIndicator(color = PrimaryBlack)
+                Text(
+                    "Opening TeamFlow...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SecondaryText
+                )
             }
         }
         return
@@ -206,8 +240,14 @@ fun TeamFlowApp(
                 pendingInviteToken = pendingInviteToken,
                 onSetPendingInviteToken = onSetPendingInviteToken,
                 onConsumeInviteToken = onConsumeInviteToken,
+                pendingNotificationTarget = pendingNotificationTarget,
+                onConsumeNotificationTarget = onConsumeNotificationTarget,
                 onSignOut = {
-                    signOut(credentialManager = credentialManager, scope = scope)
+                    signOut(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        context = context
+                    )
                 }
             )
         }
@@ -220,6 +260,8 @@ private fun AuthenticatedTeamFlowShell(
     pendingInviteToken: String?,
     onSetPendingInviteToken: (String) -> Unit,
     onConsumeInviteToken: () -> Unit,
+    pendingNotificationTarget: NotificationNavigationTarget?,
+    onConsumeNotificationTarget: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -246,6 +288,11 @@ private fun AuthenticatedTeamFlowShell(
             }
         }
     )
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+    var notificationPrompted by rememberSaveable(user.uid) { mutableStateOf(false) }
 
     LaunchedEffect(user.uid) {
         viewModel.syncProfileOnSignIn(user)
@@ -283,6 +330,22 @@ private fun AuthenticatedTeamFlowShell(
 
     val profile = (userProfileState as? UiState.Success)?.data
     val teams = (teamsState as? UiState.Success)?.data.orEmpty()
+
+    LaunchedEffect(user.uid, profile?.notificationsEnabled) {
+        val enabled = profile?.notificationsEnabled ?: true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notificationPrompted &&
+            enabled &&
+            !LocalNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notificationPrompted = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        FcmTokenManager.syncCurrentToken(context, enabled)
+        if (profile != null) {
+            FcmTokenManager.updateNotificationsPreference(context, user.uid, profile.notificationsEnabled)
+        }
+    }
     val effectiveName = profile?.displayName?.takeIf { it.isNotBlank() }
         ?: user.displayName?.takeIf { it.isNotBlank() }
         ?: user.email?.substringBefore("@")
@@ -322,8 +385,18 @@ private fun AuthenticatedTeamFlowShell(
     when (val ws = workspaceState) {
         is UiState.Loading -> {
             Scaffold(
+                containerColor = SoftBackground,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) }
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = PrimaryBlack,
+                            contentColor = PureWhite,
+                            shape = TeamFlowButtonShape
+                        )
+                    }
+                }
             ) { innerPadding ->
                 Column(modifier = Modifier.padding(innerPadding).padding(16.dp)) {
                     OfflineBanner(isOnline = isOnline)
@@ -334,8 +407,18 @@ private fun AuthenticatedTeamFlowShell(
 
         is UiState.Error -> {
             Scaffold(
+                containerColor = SoftBackground,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) }
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = PrimaryBlack,
+                            contentColor = PureWhite,
+                            shape = TeamFlowButtonShape
+                        )
+                    }
+                }
             ) { innerPadding ->
                 Column(
                     modifier = Modifier.padding(innerPadding).padding(16.dp),
@@ -385,6 +468,8 @@ private fun AuthenticatedTeamFlowShell(
                     taskEvidenceSubmissions = taskEvidenceSubmissions,
                     taskEvidenceAttachments = taskEvidenceAttachments,
                     snackbarHostState = snackbarHostState,
+                    pendingNotificationTarget = pendingNotificationTarget,
+                    onConsumeNotificationTarget = onConsumeNotificationTarget,
                     onJoinByToken = onSetPendingInviteToken,
                     onSignOut = onSignOut
                 )
@@ -414,6 +499,8 @@ private fun WorkspaceMainScaffold(
     taskEvidenceSubmissions: Map<String, List<com.example.data.model.TaskSubmission>>,
     taskEvidenceAttachments: Map<String, List<com.example.data.model.TaskAttachment>>,
     snackbarHostState: SnackbarHostState,
+    pendingNotificationTarget: NotificationNavigationTarget?,
+    onConsumeNotificationTarget: () -> Unit,
     onJoinByToken: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -445,7 +532,13 @@ private fun WorkspaceMainScaffold(
                     context = context,
                     notificationId = fresh.id.hashCode(),
                     title = fresh.title,
-                    message = fresh.message
+                    message = fresh.message,
+                    channelId = FcmPayloadParser.channelIdForType(fresh.type),
+                    notificationDocId = fresh.id,
+                    teamId = bundle.team.id,
+                    taskId = fresh.targetId,
+                    type = fresh.type,
+                    targetType = fresh.targetType
                 )
             }
         }
@@ -456,12 +549,39 @@ private fun WorkspaceMainScaffold(
         viewModel.selectTask(taskId)
     }
 
+    LaunchedEffect(pendingNotificationTarget, bundle.team.id, teams) {
+        val target = pendingNotificationTarget ?: return@LaunchedEffect
+        if (target.teamId.isNotBlank() &&
+            target.teamId != bundle.team.id &&
+            teams.any { it.id == target.teamId }
+        ) {
+            viewModel.selectTeam(target.teamId)
+            return@LaunchedEffect
+        }
+        if (target.notificationId.isNotBlank()) {
+            viewModel.markNotificationRead(bundle.team.id, target.notificationId)
+        }
+        if (target.targetType.equals("ANNOUNCEMENT", ignoreCase = true)) {
+            if (bundle.isAdmin) {
+                adminSection = AdminNavSection.ANNOUNCEMENTS
+            } else {
+                showMemberLeaderboard = false
+                memberTab = MemberNavTab.ALERTS
+                memberAlertsSubTab = 1
+            }
+        } else if (target.taskId.isNotBlank()) {
+            openTaskDetail(target.taskId)
+        }
+        onConsumeNotificationTarget()
+    }
+
     if (selectedTaskId != null) {
         Column(modifier = Modifier.fillMaxSize()) {
             OfflineBanner(isOnline = isOnline)
             TaskDetailScreen(
                 detailState = taskDetailState,
                 isAdmin = bundle.isAdmin,
+                isBusy = isBusy,
                 members = bundle.members,
                 currentUserId = viewModel.currentUserId,
                 taskAssignments = bundle.taskAssignments,
@@ -470,8 +590,29 @@ private fun WorkspaceMainScaffold(
                     selectedTaskId = null
                     viewModel.selectTask(null)
                 },
-                onEditTask = { task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est ->
-                    viewModel.updateTaskByAdmin(task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est)
+                onEditTask = { task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est, existingImgs, pendingUris ->
+                    viewModel.updateTaskByAdmin(
+                        task,
+                        title,
+                        desc,
+                        inst,
+                        cat,
+                        tags,
+                        prio,
+                        assignees,
+                        start,
+                        due,
+                        time,
+                        est,
+                        existingImgs,
+                        pendingUris
+                    )
+                },
+                onAttachDescriptionImage = { task, uri ->
+                    viewModel.attachDescriptionImage(task, uri)
+                },
+                onRemoveDescriptionImage = { task, url ->
+                    viewModel.removeDescriptionImage(task, url)
                 },
                 onMemberProgressUpdate = { task, status, pct, hrs, reason ->
                     viewModel.updateMemberTaskStatus(task, status, pct, hrs, reason)
@@ -520,45 +661,94 @@ private fun WorkspaceMainScaffold(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(PureWhite)
                         .verticalScroll(rememberScrollState())
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = 14.dp)
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                        Text(
-                            text = "TeamFlow",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = ForestGreen
-                        )
-                        Text(
-                            text = "${bundle.team.name} (${bundle.currentUserRole.label})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(PeachPinkBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Layers,
+                                contentDescription = "TeamFlow",
+                                tint = PrimaryBlack,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "TeamFlow",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlack
+                            )
+                            Text(
+                                text = "${bundle.team.name} • ${bundle.currentUserRole.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SecondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                    HorizontalDivider(
+                        color = SoftBorder,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
 
                     AdminNavSection.entries.forEach { section ->
+                        val isSelected = adminSection == section
                         val badgeCount = when (section) {
                             AdminNavSection.APPROVALS -> bundle.analytics.pendingApprovalCount
                             AdminNavSection.NOTIFICATIONS -> bundle.unreadNotificationCount
                             else -> 0
                         }
                         NavigationDrawerItem(
-                            selected = adminSection == section,
+                            selected = isSelected,
                             onClick = {
                                 adminSection = section
                                 if (!isExpandedScreen) {
                                     scope.launch { drawerState.close() }
                                 }
                             },
-                            icon = { Icon(section.icon, contentDescription = null) },
-                            label = { Text(section.label) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = PrimaryBlack,
+                                selectedIconColor = PureWhite,
+                                selectedTextColor = PureWhite,
+                                selectedBadgeColor = SoftPeach,
+                                unselectedContainerColor = PureWhite,
+                                unselectedIconColor = SecondaryText,
+                                unselectedTextColor = PrimaryBlack,
+                                unselectedBadgeColor = SoftRedText
+                            ),
+                            icon = { Icon(section.icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    text = section.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            },
                             badge = if (badgeCount > 0) {
                                 {
-                                    Badge { Text(badgeCount.toString()) }
+                                    Badge(
+                                        containerColor = if (isSelected) SoftPeach else SoftRedContainer,
+                                        contentColor = if (isSelected) PrimaryBlack else SoftRedText
+                                    ) {
+                                        Text(badgeCount.toString())
+                                    }
                                 }
                             } else null,
                             modifier = Modifier
@@ -571,71 +761,101 @@ private fun WorkspaceMainScaffold(
 
             val scaffoldBody: @Composable () -> Unit = {
                 Scaffold(
+                    containerColor = SoftBackground,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = {
                         SnackbarHost(snackbarHostState) { data ->
-                            Snackbar(snackbarData = data)
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = PrimaryBlack,
+                                contentColor = PureWhite,
+                                shape = TeamFlowButtonShape
+                            )
                         }
                     },
                     topBar = {
-                        TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.surface
-                            ),
-                            navigationIcon = {
-                                if (!isExpandedScreen) {
-                                    IconButton(
-                                        onClick = { scope.launch { drawerState.open() } },
-                                        modifier = Modifier.testTag("admin_drawer_menu_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Menu, contentDescription = "Open navigation menu")
-                                    }
-                                }
-                            },
-                            title = {
-                                Column {
-                                    Text(
-                                        text = adminSection.label,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = bundle.team.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            },
-                            actions = {
-                                IconButton(
-                                    onClick = { adminSection = AdminNavSection.NOTIFICATIONS },
-                                    modifier = Modifier.testTag("topbar_notifications_button")
-                                ) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (bundle.unreadNotificationCount > 0) {
-                                                Badge { Text(bundle.unreadNotificationCount.toString()) }
-                                            }
+                        Column(modifier = Modifier.background(PureWhite)) {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = PureWhite,
+                                    titleContentColor = PrimaryBlack,
+                                    navigationIconContentColor = PrimaryBlack,
+                                    actionIconContentColor = PrimaryBlack
+                                ),
+                                navigationIcon = {
+                                    if (!isExpandedScreen) {
+                                        IconButton(
+                                            onClick = { scope.launch { drawerState.open() } },
+                                            modifier = Modifier.testTag("admin_drawer_menu_button")
+                                        ) {
+                                            Icon(Icons.Outlined.Menu, contentDescription = "Open navigation menu")
                                         }
+                                    }
+                                },
+                                title = {
+                                    Column {
+                                        Text(
+                                            text = adminSection.label,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PrimaryBlack
+                                        )
+                                        Text(
+                                            text = bundle.team.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SecondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                actions = {
+                                    IconButton(
+                                        onClick = { adminSection = AdminNavSection.NOTIFICATIONS },
+                                        modifier = Modifier.testTag("topbar_notifications_button")
                                     ) {
-                                        Icon(Icons.Rounded.Notifications, contentDescription = "Notifications")
+                                        BadgedBox(
+                                            badge = {
+                                                if (bundle.unreadNotificationCount > 0) {
+                                                    Badge(
+                                                        containerColor = SoftRedText,
+                                                        contentColor = PureWhite
+                                                    ) {
+                                                        Text(bundle.unreadNotificationCount.toString())
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Outlined.Notifications, contentDescription = "Notifications")
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { adminSection = AdminNavSection.SETTINGS },
+                                        modifier = Modifier.testTag("topbar_profile_button")
+                                    ) {
+                                        MemberAvatarBadge(
+                                            name = effectiveName,
+                                            photoUrl = photoUrl,
+                                            size = 32.dp
+                                        )
                                     }
                                 }
-                            }
-                        )
+                            )
+                            HorizontalDivider(color = SoftBorder)
+                        }
                     }
                 ) { innerPadding ->
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(SoftBackground)
                             .padding(innerPadding)
                     ) {
                         OfflineBanner(isOnline = isOnline)
                         when (adminSection) {
                             AdminNavSection.DASHBOARD -> AdminDashboardScreen(
                                 bundle = bundle,
+                                userName = effectiveName,
                                 onCreateTaskClick = { showCreateTaskDialog = true },
                                 onOpenTask = openTaskDetail,
                                 onGoToApprovals = { adminSection = AdminNavSection.APPROVALS },
@@ -848,7 +1068,10 @@ private fun WorkspaceMainScaffold(
             if (isExpandedScreen) {
                 PermanentNavigationDrawer(
                     drawerContent = {
-                        PermanentDrawerSheet(modifier = Modifier.width(260.dp)) {
+                        PermanentDrawerSheet(
+                            drawerContainerColor = PureWhite,
+                            modifier = Modifier.width(264.dp)
+                        ) {
                             drawerContent()
                         }
                     },
@@ -858,7 +1081,10 @@ private fun WorkspaceMainScaffold(
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     drawerContent = {
-                        ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
+                        ModalDrawerSheet(
+                            drawerContainerColor = PureWhite,
+                            modifier = Modifier.width(284.dp)
+                        ) {
                             drawerContent()
                         }
                     },
@@ -872,86 +1098,137 @@ private fun WorkspaceMainScaffold(
             BackHandler { showMemberLeaderboard = false }
         }
         Scaffold(
+            containerColor = SoftBackground,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = {
                 SnackbarHost(snackbarHostState) { data ->
-                    Snackbar(snackbarData = data)
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = PrimaryBlack,
+                        contentColor = PureWhite,
+                        shape = TeamFlowButtonShape
+                    )
                 }
             },
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    navigationIcon = {
-                        if (showMemberLeaderboard) {
+                Column(modifier = Modifier.background(PureWhite)) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = PureWhite,
+                            titleContentColor = PrimaryBlack,
+                            navigationIconContentColor = PrimaryBlack,
+                            actionIconContentColor = PrimaryBlack
+                        ),
+                        navigationIcon = {
+                            if (showMemberLeaderboard) {
+                                IconButton(
+                                    onClick = { showMemberLeaderboard = false },
+                                    modifier = Modifier.testTag("member_leaderboard_back")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                                }
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = if (showMemberLeaderboard) "Leaderboard" else memberTab.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
+                                )
+                                Text(
+                                    text = bundle.team.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SecondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
                             IconButton(
-                                onClick = { showMemberLeaderboard = false },
-                                modifier = Modifier.testTag("member_leaderboard_back")
+                                onClick = { showMemberLeaderboard = !showMemberLeaderboard },
+                                modifier = Modifier.testTag("member_leaderboard_shortcut")
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                Icon(Icons.Outlined.EmojiEvents, contentDescription = "Leaderboard")
+                            }
+                            IconButton(
+                                onClick = {
+                                    showMemberLeaderboard = false
+                                    memberTab = MemberNavTab.ALERTS
+                                    memberAlertsSubTab = 1
+                                },
+                                modifier = Modifier.testTag("member_announcements_shortcut")
+                            ) {
+                                Icon(Icons.Outlined.Campaign, contentDescription = "Announcements")
+                            }
+                            IconButton(
+                                onClick = {
+                                    showMemberLeaderboard = false
+                                    memberTab = MemberNavTab.PROFILE
+                                },
+                                modifier = Modifier.testTag("member_profile_shortcut")
+                            ) {
+                                MemberAvatarBadge(
+                                    name = effectiveName,
+                                    photoUrl = photoUrl,
+                                    size = 30.dp
+                                )
                             }
                         }
-                    },
-                    title = {
-                        Column {
-                            Text(
-                                text = if (showMemberLeaderboard) "Leaderboard" else memberTab.label,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = bundle.team.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = { showMemberLeaderboard = !showMemberLeaderboard },
-                            modifier = Modifier.testTag("member_leaderboard_shortcut")
-                        ) {
-                            Icon(Icons.Rounded.EmojiEvents, contentDescription = "Leaderboard")
-                        }
-                        IconButton(
-                            onClick = {
-                                showMemberLeaderboard = false
-                                memberTab = MemberNavTab.ALERTS
-                                memberAlertsSubTab = 1
-                            },
-                            modifier = Modifier.testTag("member_announcements_shortcut")
-                        ) {
-                            Icon(Icons.Rounded.Campaign, contentDescription = "Announcements")
-                        }
-                    }
-                )
+                    )
+                    HorizontalDivider(color = SoftBorder)
+                }
             },
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    MemberNavTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = !showMemberLeaderboard && memberTab == tab,
-                            onClick = {
-                                showMemberLeaderboard = false
-                                memberTab = tab
-                            },
-                            icon = {
-                                if (tab == MemberNavTab.ALERTS && bundle.unreadNotificationCount > 0) {
-                                    BadgedBox(
-                                        badge = { Badge { Text(bundle.unreadNotificationCount.toString()) } }
-                                    ) {
+                Column(modifier = Modifier.background(PureWhite)) {
+                    HorizontalDivider(color = SoftBorder)
+                    NavigationBar(containerColor = PureWhite) {
+                        MemberNavTab.entries.forEach { tab ->
+                            val isSelected = !showMemberLeaderboard && memberTab == tab
+                            NavigationBarItem(
+                                selected = isSelected,
+                                onClick = {
+                                    showMemberLeaderboard = false
+                                    memberTab = tab
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = PrimaryBlack,
+                                    selectedTextColor = PrimaryBlack,
+                                    indicatorColor = SoftLavender,
+                                    unselectedIconColor = SecondaryText,
+                                    unselectedTextColor = SecondaryText
+                                ),
+                                icon = {
+                                    if (tab == MemberNavTab.ALERTS && bundle.unreadNotificationCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(
+                                                    containerColor = SoftRedText,
+                                                    contentColor = PureWhite
+                                                ) {
+                                                    Text(bundle.unreadNotificationCount.toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(tab.icon, contentDescription = tab.label)
+                                        }
+                                    } else {
                                         Icon(tab.icon, contentDescription = tab.label)
                                     }
-                                } else {
-                                    Icon(tab.icon, contentDescription = tab.label)
-                                }
-                            },
-                            label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.testTag("member_nav_${tab.name.lowercase()}")
-                        )
+                                },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                modifier = Modifier.testTag("member_nav_${tab.name.lowercase()}")
+                            )
+                        }
                     }
                 }
             }
@@ -959,6 +1236,7 @@ private fun WorkspaceMainScaffold(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(SoftBackground)
                     .padding(innerPadding)
             ) {
                 OfflineBanner(isOnline = isOnline)
@@ -1019,15 +1297,30 @@ private fun WorkspaceMainScaffold(
                     )
 
                     MemberNavTab.ALERTS -> Column(modifier = Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex = memberAlertsSubTab) {
+                        TabRow(
+                            selectedTabIndex = memberAlertsSubTab,
+                            containerColor = PureWhite,
+                            contentColor = PrimaryBlack,
+                            indicator = { tabPositions ->
+                                TabRowDefaults.SecondaryIndicator(
+                                    modifier = Modifier.tabIndicatorOffset(tabPositions[memberAlertsSubTab]),
+                                    color = PrimaryBlack
+                                )
+                            },
+                            divider = { HorizontalDivider(color = SoftBorder) }
+                        ) {
                             Tab(
                                 selected = memberAlertsSubTab == 0,
                                 onClick = { memberAlertsSubTab = 0 },
+                                selectedContentColor = PrimaryBlack,
+                                unselectedContentColor = SecondaryText,
                                 text = { Text("Notifications (${bundle.unreadNotificationCount})") }
                             )
                             Tab(
                                 selected = memberAlertsSubTab == 1,
                                 onClick = { memberAlertsSubTab = 1 },
+                                selectedContentColor = PrimaryBlack,
+                                unselectedContentColor = SecondaryText,
                                 text = { Text("Announcements (${bundle.announcements.size})") }
                             )
                         }
@@ -1058,20 +1351,37 @@ private fun WorkspaceMainScaffold(
                     }
 
                     MemberNavTab.PROFILE -> Column(modifier = Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex = memberProfileSubTab) {
+                        TabRow(
+                            selectedTabIndex = memberProfileSubTab,
+                            containerColor = PureWhite,
+                            contentColor = PrimaryBlack,
+                            indicator = { tabPositions ->
+                                TabRowDefaults.SecondaryIndicator(
+                                    modifier = Modifier.tabIndicatorOffset(tabPositions[memberProfileSubTab]),
+                                    color = PrimaryBlack
+                                )
+                            },
+                            divider = { HorizontalDivider(color = SoftBorder) }
+                        ) {
                             Tab(
                                 selected = memberProfileSubTab == 0,
                                 onClick = { memberProfileSubTab = 0 },
+                                selectedContentColor = PrimaryBlack,
+                                unselectedContentColor = SecondaryText,
                                 text = { Text("Settings") }
                             )
                             Tab(
                                 selected = memberProfileSubTab == 1,
                                 onClick = { memberProfileSubTab = 1 },
+                                selectedContentColor = PrimaryBlack,
+                                unselectedContentColor = SecondaryText,
                                 text = { Text("Portfolio") }
                             )
                             Tab(
                                 selected = memberProfileSubTab == 2,
                                 onClick = { memberProfileSubTab = 2 },
+                                selectedContentColor = PrimaryBlack,
+                                unselectedContentColor = SecondaryText,
                                 text = { Text("My Reports") }
                             )
                         }
@@ -1156,8 +1466,22 @@ private fun WorkspaceMainScaffold(
             initialTask = null,
             members = bundle.members,
             onDismiss = { showCreateTaskDialog = false },
-            onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est ->
-                viewModel.createTask(bundle.team, title, desc, inst, cat, tags, prio, assignees, start, due, time, est)
+            onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est, _, pendingImgUris ->
+                viewModel.createTask(
+                    bundle.team,
+                    title,
+                    desc,
+                    inst,
+                    cat,
+                    tags,
+                    prio,
+                    assignees,
+                    start,
+                    due,
+                    time,
+                    est,
+                    pendingImgUris
+                )
                 showCreateTaskDialog = false
             }
         )

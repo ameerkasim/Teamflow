@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -767,7 +768,8 @@ class TeamFlowViewModel(
         startDate: String,
         dueDate: String,
         dueTime: String,
-        estimatedHours: Double
+        estimatedHours: Double,
+        pendingDescriptionImageUris: List<Uri> = emptyList()
     ) {
         runMutation("Task \"$title\" assigned") {
             taskRepository.createTask(
@@ -783,7 +785,8 @@ class TeamFlowViewModel(
                 dueDate = dueDate,
                 dueTime = dueTime,
                 estimatedHours = estimatedHours,
-                createdByName = currentActorName()
+                createdByName = currentActorName(),
+                pendingDescriptionImageUris = pendingDescriptionImageUris
             )
         }
     }
@@ -800,7 +803,9 @@ class TeamFlowViewModel(
         startDate: String,
         dueDate: String,
         dueTime: String,
-        estimatedHours: Double
+        estimatedHours: Double,
+        existingDescriptionImageUrls: List<String> = task.descriptionImageUrls,
+        pendingDescriptionImageUris: List<Uri> = emptyList()
     ) {
         runMutation("Task updated") {
             taskRepository.updateTaskByAdmin(
@@ -816,6 +821,30 @@ class TeamFlowViewModel(
                 dueDate = dueDate,
                 dueTime = dueTime,
                 estimatedHours = estimatedHours,
+                actorName = currentActorName(),
+                team = resolveCachedTeam(task.teamId),
+                existingDescriptionImageUrls = existingDescriptionImageUrls,
+                pendingDescriptionImageUris = pendingDescriptionImageUris
+            )
+        }
+    }
+
+    fun attachDescriptionImage(task: TaskItem, imageUri: Uri) {
+        runMutation("Photo attached to task description") {
+            taskRepository.addDescriptionImage(
+                task = task,
+                imageUri = imageUri,
+                actorName = currentActorName(),
+                team = resolveCachedTeam(task.teamId)
+            )
+        }
+    }
+
+    fun removeDescriptionImage(task: TaskItem, imageUrl: String) {
+        runMutation("Photo removed from task description") {
+            taskRepository.removeDescriptionImage(
+                task = task,
+                imageUrl = imageUrl,
                 actorName = currentActorName(),
                 team = resolveCachedTeam(task.teamId)
             )

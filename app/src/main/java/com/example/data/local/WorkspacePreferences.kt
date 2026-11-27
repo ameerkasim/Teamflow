@@ -3,11 +3,13 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.util.InviteTokenHelper
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
@@ -18,6 +20,8 @@ class WorkspacePreferences(private val context: Context) {
 
     private fun activeTeamKey(uid: String) = stringPreferencesKey("active_team_id_$uid")
     private fun appDownloadUrlKey(teamId: String) = stringPreferencesKey("app_download_url_$teamId")
+    private fun notificationsEnabledKey(uid: String) = booleanPreferencesKey("notifications_enabled_$uid")
+    private fun lastFcmTokenHashKey(uid: String) = stringPreferencesKey("last_fcm_token_hash_$uid")
 
     fun observeActiveTeamId(uid: String): Flow<String?> {
         if (uid.isBlank()) return flowOf(null)
@@ -56,6 +60,46 @@ class WorkspacePreferences(private val context: Context) {
                 prefs.remove(key)
             } else {
                 prefs[key] = InviteTokenHelper.normalizeAppDownloadUrl(clean)
+            }
+        }
+    }
+
+    fun observeNotificationsEnabled(uid: String): Flow<Boolean> {
+        if (uid.isBlank()) return flowOf(true)
+        val key = notificationsEnabledKey(uid)
+        return appContext.teamFlowDataStore.data.map { prefs ->
+            prefs[key] ?: true
+        }
+    }
+
+    suspend fun isNotificationsEnabledSync(uid: String): Boolean {
+        if (uid.isBlank()) return true
+        val key = notificationsEnabledKey(uid)
+        return appContext.teamFlowDataStore.data.firstOrNull()?.get(key) ?: true
+    }
+
+    suspend fun saveNotificationsEnabled(uid: String, enabled: Boolean) {
+        if (uid.isBlank()) return
+        val key = notificationsEnabledKey(uid)
+        appContext.teamFlowDataStore.edit { prefs ->
+            prefs[key] = enabled
+        }
+    }
+
+    suspend fun getLastFcmTokenHash(uid: String): String? {
+        if (uid.isBlank()) return null
+        val key = lastFcmTokenHashKey(uid)
+        return appContext.teamFlowDataStore.data.firstOrNull()?.get(key)?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun saveLastFcmTokenHash(uid: String, tokenHash: String?) {
+        if (uid.isBlank()) return
+        val key = lastFcmTokenHashKey(uid)
+        appContext.teamFlowDataStore.edit { prefs ->
+            if (tokenHash.isNullOrBlank()) {
+                prefs.remove(key)
+            } else {
+                prefs[key] = tokenHash
             }
         }
     }

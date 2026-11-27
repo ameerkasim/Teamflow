@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,47 +25,57 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -79,6 +93,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.firebase.UiState
 import com.example.data.model.PointAdjustment
 import com.example.data.model.SubmissionReviewStatus
@@ -92,7 +110,9 @@ import com.example.ui.components.ConfirmationDialog
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
 import com.example.ui.components.ManualPointsAdjustmentDialog
+import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.OverdueBadge
+import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.ReasonInputDialog
 import com.example.ui.components.ReviewStatusBadge
 import com.example.ui.components.ReviewSubmissionDialog
@@ -101,19 +121,77 @@ import com.example.ui.components.SubmitWorkDialog
 import com.example.ui.components.TaskEditorDialog
 import com.example.ui.components.TaskPriorityBadge
 import com.example.ui.components.TaskStatusBadge
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerContainer
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.AccentPurple
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftLimeContainer
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.TaskDetailBundle
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AttachmentHelper
 import com.example.util.IstTime
 import com.example.util.PointsCalculator
 import com.example.util.PreparedAttachment
+
+internal fun TaskItem.matchesGlobalSearch(
+    rawQuery: String,
+    members: List<TeamMember> = emptyList()
+): Boolean {
+    val trimmed = rawQuery.trim()
+    if (trimmed.isEmpty()) return true
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val assignedMembers = members.filter { it.uid in assigneeUids }
+    return tokens.all { token ->
+        title.contains(token, ignoreCase = true) ||
+            parsedPriority.label.contains(token, ignoreCase = true) ||
+            priority.contains(token, ignoreCase = true) ||
+            assigneeNames.any { name -> name.contains(token, ignoreCase = true) } ||
+            assignedMembers.any { member ->
+                member.displayName.contains(token, ignoreCase = true) ||
+                    member.email.contains(token, ignoreCase = true)
+            } ||
+            category.contains(token, ignoreCase = true) ||
+            tags.any { tag -> tag.contains(token, ignoreCase = true) }
+    }
+}
+
+internal fun filterTasksForList(
+    tasks: List<TaskItem>,
+    members: List<TeamMember>,
+    selectedStatusTab: String,
+    searchQuery: String,
+    selectedPriorityFilter: String?,
+    selectedMemberFilter: String?,
+    showArchived: Boolean,
+    sortBy: String
+): List<TaskItem> {
+    return tasks
+        .filter { it.archived == showArchived }
+        .filter { selectedStatusTab == "ALL" || it.status == selectedStatusTab }
+        .filter { selectedPriorityFilter == null || it.priority == selectedPriorityFilter }
+        .filter { selectedMemberFilter == null || selectedMemberFilter in it.assigneeUids }
+        .filter { it.matchesGlobalSearch(searchQuery, members) }
+        .let { list ->
+            when (sortBy) {
+                "PRIORITY" -> list.sortedByDescending { it.parsedPriority.sortWeight }
+                "UPDATED" -> list.sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                else -> list.sortedBy { it.dueDate.ifBlank { "9999-99-99" } }
+            }
+        }
+}
 
 @Composable
 fun TasksScreen(
@@ -145,6 +223,7 @@ fun TasksScreen(
 
     val filteredTasks = remember(
         bundle.tasks,
+        bundle.members,
         selectedStatusTab,
         searchQuery,
         selectedPriorityFilter,
@@ -152,56 +231,122 @@ fun TasksScreen(
         showArchived,
         sortBy
     ) {
-        bundle.tasks
-            .filter { it.archived == showArchived }
-            .filter { selectedStatusTab == "ALL" || it.status == selectedStatusTab }
-            .filter { selectedPriorityFilter == null || it.priority == selectedPriorityFilter }
-            .filter { selectedMemberFilter == null || selectedMemberFilter in it.assigneeUids }
-            .filter {
-                val q = searchQuery.trim()
-                q.isEmpty() ||
-                    it.title.contains(q, ignoreCase = true) ||
-                    it.category.contains(q, ignoreCase = true) ||
-                    it.assigneeNames.any { name -> name.contains(q, ignoreCase = true) }
-            }
-            .let { list ->
-                when (sortBy) {
-                    "PRIORITY" -> list.sortedByDescending { it.parsedPriority.sortWeight }
-                    "UPDATED" -> list.sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                    else -> list.sortedBy { it.dueDate.ifBlank { "9999-99-99" } }
-                }
-            }
+        filterTasksForList(
+            tasks = bundle.tasks,
+            members = bundle.members,
+            selectedStatusTab = selectedStatusTab,
+            searchQuery = searchQuery,
+            selectedPriorityFilter = selectedPriorityFilter,
+            selectedMemberFilter = selectedMemberFilter,
+            showArchived = showArchived,
+            sortBy = sortBy
+        )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
+    val hasActiveFilters = searchQuery.isNotBlank() ||
+        selectedStatusTab != "ALL" ||
+        selectedPriorityFilter != null ||
+        selectedMemberFilter != null ||
+        showArchived
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftBackground)
+    ) {
+        // Pinned Global Search Bar Header
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .testTag("tasks_list"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxWidth()
+                .background(SoftBackground)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            item {
-                Column(
-                    modifier = Modifier.widthIn(max = 760.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    SectionHeader(
-                        title = if (bundle.isAdmin) "Team Tasks" else "My Tasks",
-                        subtitle = "${filteredTasks.size} shown • IST Deadlines"
-                    )
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionHeader(
+                    title = if (bundle.isAdmin) "Team Tasks" else "My Tasks",
+                    subtitle = "${filteredTasks.size} shown • IST Deadlines",
+                    actionLabel = if (hasActiveFilters) "Clear Filters" else null,
+                    onAction = if (hasActiveFilters) {
+                        {
+                            searchQuery = ""
+                            selectedStatusTab = "ALL"
+                            selectedPriorityFilter = null
+                            selectedMemberFilter = null
+                            showArchived = false
+                        }
+                    } else null
+                )
 
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search tasks, categories, assignees...") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tasks_search_input")
-                    )
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = {
+                        Text(
+                            "Search by title, assignee, or priority...",
+                            color = SecondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = "Search tasks",
+                            tint = SecondaryText
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag("tasks_search_clear_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    tint = PrimaryBlack
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = PureWhite,
+                        unfocusedContainerColor = PureWhite,
+                        focusedBorderColor = PrimaryBlack,
+                        unfocusedBorderColor = SoftBorder,
+                        focusedTextColor = PrimaryBlack,
+                        unfocusedTextColor = PrimaryBlack
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tasks_search_input")
+                )
+            }
+        }
+        HorizontalDivider(color = SoftBorder)
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("tasks_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                item {
+                    Column(
+                        modifier = Modifier.widthIn(max = 820.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
 
                     // Status Tabs
                     Row(
@@ -211,10 +356,24 @@ fun TasksScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         statusTabs.forEach { (key, label) ->
+                            val selected = selectedStatusTab == key
                             FilterChip(
-                                selected = selectedStatusTab == key,
+                                selected = selected,
                                 onClick = { selectedStatusTab = key },
-                                label = { Text(label) }
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = PureWhite,
+                                    labelColor = PrimaryBlack,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                ),
+                                label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) }
                             )
                         }
                     }
@@ -224,15 +383,22 @@ fun TasksScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box {
-                            OutlinedButton(onClick = { priorityMenuExpanded = true }) {
+                            OutlinedButton(
+                                onClick = { priorityMenuExpanded = true },
+                                shape = TeamFlowButtonShape,
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                border = BorderStroke(1.dp, SoftBorder)
+                            ) {
                                 Text(selectedPriorityFilter?.let { "Priority: $it" } ?: "Priority: All")
                             }
                             DropdownMenu(
                                 expanded = priorityMenuExpanded,
-                                onDismissRequest = { priorityMenuExpanded = false }
+                                onDismissRequest = { priorityMenuExpanded = false },
+                                modifier = Modifier.background(PureWhite)
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("All Priorities") },
@@ -250,12 +416,18 @@ fun TasksScreen(
                         if (bundle.isAdmin && bundle.members.isNotEmpty()) {
                             Box {
                                 val memberLabel = bundle.members.firstOrNull { it.uid == selectedMemberFilter }?.displayName
-                                OutlinedButton(onClick = { memberMenuExpanded = true }) {
+                                OutlinedButton(
+                                    onClick = { memberMenuExpanded = true },
+                                    shape = TeamFlowButtonShape,
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                    border = BorderStroke(1.dp, SoftBorder)
+                                ) {
                                     Text(memberLabel?.let { "Member: $it" } ?: "Member: All")
                                 }
                                 DropdownMenu(
                                     expanded = memberMenuExpanded,
-                                    onDismissRequest = { memberMenuExpanded = false }
+                                    onDismissRequest = { memberMenuExpanded = false },
+                                    modifier = Modifier.background(PureWhite)
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("All Members") },
@@ -272,7 +444,12 @@ fun TasksScreen(
                         }
 
                         Box {
-                            OutlinedButton(onClick = { sortMenuExpanded = true }) {
+                            OutlinedButton(
+                                onClick = { sortMenuExpanded = true },
+                                shape = TeamFlowButtonShape,
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                border = BorderStroke(1.dp, SoftBorder)
+                            ) {
                                 Text(
                                     when (sortBy) {
                                         "PRIORITY" -> "Sort: Priority"
@@ -283,7 +460,8 @@ fun TasksScreen(
                             }
                             DropdownMenu(
                                 expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
+                                onDismissRequest = { sortMenuExpanded = false },
+                                modifier = Modifier.background(PureWhite)
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("Due Date") },
@@ -304,6 +482,19 @@ fun TasksScreen(
                             FilterChip(
                                 selected = showArchived,
                                 onClick = { showArchived = !showArchived },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = PureWhite,
+                                    labelColor = PrimaryBlack,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = showArchived,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                ),
                                 label = { Text("Archived") }
                             )
                         }
@@ -311,44 +502,65 @@ fun TasksScreen(
                 }
             }
 
-            if (filteredTasks.isEmpty()) {
-                item {
-                    TeamFlowEmptyState(
-                        title = "No Matching Tasks",
-                        subtitle = if (bundle.isAdmin) {
-                            "Create and assign tasks to your team members to track progress."
-                        } else {
-                            "No tasks match the current tab or search filters."
-                        },
-                        actionLabel = if (bundle.isAdmin) "Assign Task" else null,
-                        onAction = if (bundle.isAdmin) onCreateTaskClick else null,
-                        modifier = Modifier.widthIn(max = 760.dp)
-                    )
-                }
-            } else {
-                items(filteredTasks, key = { it.id }) { task ->
-                    TaskListCard(
-                        task = task,
-                        isAdmin = bundle.isAdmin,
-                        onOpen = { onOpenTask(task.id) },
-                        onQuickStart = { onQuickStartTask(task) },
-                        modifier = Modifier.widthIn(max = 760.dp)
-                    )
+                if (filteredTasks.isEmpty()) {
+                    item {
+                        TeamFlowEmptyState(
+                            title = "No Matching Tasks",
+                            subtitle = when {
+                                searchQuery.isNotBlank() ->
+                                    "No tasks match \"${searchQuery.trim()}\" by title, assignee, or priority."
+                                bundle.isAdmin ->
+                                    "Create and assign tasks to your team members to track progress."
+                                else ->
+                                    "No tasks match the current tab or search filters."
+                            },
+                            actionLabel = when {
+                                hasActiveFilters -> "Clear Search & Filters"
+                                bundle.isAdmin -> "Assign Task"
+                                else -> null
+                            },
+                            onAction = when {
+                                hasActiveFilters -> {
+                                    {
+                                        searchQuery = ""
+                                        selectedStatusTab = "ALL"
+                                        selectedPriorityFilter = null
+                                        selectedMemberFilter = null
+                                        showArchived = false
+                                    }
+                                }
+                                bundle.isAdmin -> onCreateTaskClick
+                                else -> null
+                            },
+                            modifier = Modifier.widthIn(max = 820.dp)
+                        )
+                    }
+                } else {
+                    items(filteredTasks, key = { it.id }) { task ->
+                        TaskListCard(
+                            task = task,
+                            isAdmin = bundle.isAdmin,
+                            onOpen = { onOpenTask(task.id) },
+                            onQuickStart = { onQuickStartTask(task) },
+                            modifier = Modifier.widthIn(max = 820.dp)
+                        )
+                    }
                 }
             }
-        }
 
-        if (bundle.isAdmin) {
-            FloatingActionButton(
-                onClick = onCreateTaskClick,
-                containerColor = ForestGreen,
-                contentColor = PureWhite,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(20.dp)
-                    .testTag("create_task_fab")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Assign New Task")
+            if (bundle.isAdmin) {
+                FloatingActionButton(
+                    onClick = onCreateTaskClick,
+                    containerColor = PrimaryBlack,
+                    contentColor = PureWhite,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(20.dp)
+                        .testTag("create_task_fab")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Assign New Task")
+                }
             }
         }
     }
@@ -364,9 +576,10 @@ private fun TaskListCard(
 ) {
     Card(
         onClick = onOpen,
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BorderSlate),
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("task_item_card_${task.id}")
@@ -384,6 +597,7 @@ private fun TaskListCard(
                     text = task.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -399,13 +613,15 @@ private fun TaskListCard(
                 TaskStatusBadge(task.parsedStatus)
                 if (IstTime.isTaskOverdue(task)) OverdueBadge()
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(50)
+                    color = SoftBackground,
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         text = task.category,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = SecondaryText,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -414,7 +630,7 @@ private fun TaskListCard(
                 Text(
                     text = task.description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = SecondaryText,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -426,8 +642,8 @@ private fun TaskListCard(
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(50)),
-                color = ForestGreen,
-                trackColor = BorderSlate
+                color = if (task.parsedStatus == TaskStatus.APPROVED) LimeGreen else AccentPurple,
+                trackColor = SoftBackground
             )
 
             Row(
@@ -435,26 +651,39 @@ private fun TaskListCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Assignees: ${task.assigneeNames.joinToString()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Due ${task.dueDate} at ${task.dueTime} IST • ${task.progressPercent}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (task.assigneeNames.isNotEmpty()) {
+                        OverlappingAvatarGroup(names = task.assigneeNames, maxVisible = 3, avatarSize = 26.dp)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = task.assigneeNames.joinToString().ifBlank { "Unassigned" },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = PrimaryBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Due ${task.dueDate} at ${task.dueTime} IST • ${task.progressPercent}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryText
+                        )
+                    }
                 }
                 if (!isAdmin && task.parsedStatus == TaskStatus.ASSIGNED) {
                     OutlinedButton(
                         onClick = onQuickStart,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        shape = TeamFlowButtonShape,
+                        border = BorderStroke(1.dp, SoftBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Start")
                     }
@@ -469,6 +698,7 @@ private fun TaskListCard(
 fun TaskDetailScreen(
     detailState: UiState<TaskDetailBundle>,
     isAdmin: Boolean,
+    isBusy: Boolean = false,
     members: List<TeamMember>,
     currentUserId: String,
     taskAssignments: List<TaskAssignment> = emptyList(),
@@ -486,8 +716,12 @@ fun TaskDetailScreen(
         startDate: String,
         dueDate: String,
         dueTime: String,
-        estimatedHours: Double
+        estimatedHours: Double,
+        existingDescriptionImageUrls: List<String>,
+        pendingDescriptionImageUris: List<Uri>
     ) -> Unit,
+    onAttachDescriptionImage: (TaskItem, Uri) -> Unit = { _, _ -> },
+    onRemoveDescriptionImage: (TaskItem, String) -> Unit = { _, _ -> },
     onMemberProgressUpdate: (TaskItem, TaskStatus, Long, Double, String?) -> Unit,
     onSubmitWork: (
         task: TaskItem,
@@ -523,17 +757,28 @@ fun TaskDetailScreen(
     var adjustingAssignment by remember { mutableStateOf<TaskAssignment?>(null) }
     var commentDraft by rememberSaveable { mutableStateOf("") }
     var attachmentError by remember { mutableStateOf<String?>(null) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var previewImageUrl by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
+        containerColor = SoftBackground,
         topBar = {
-            TopAppBar(
-                title = { Text("Task Details", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("task_detail_back")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            Column(modifier = Modifier.background(PureWhite)) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = PureWhite,
+                        titleContentColor = PrimaryBlack,
+                        navigationIconContentColor = PrimaryBlack
+                    ),
+                    title = { Text("Task Details", fontWeight = FontWeight.Bold, color = PrimaryBlack) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("task_detail_back")) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                        }
                     }
-                }
-            )
+                )
+                HorizontalDivider(color = SoftBorder)
+            }
         }
     ) { innerPadding ->
         when (detailState) {
@@ -582,13 +827,55 @@ fun TaskDetailScreen(
                     }
                 }
 
+                var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+                val takeDescriptionPhotoLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.TakePicture()
+                ) { success ->
+                    val captured = pendingCameraUri
+                    pendingCameraUri = null
+                    if (success && captured != null) {
+                        cameraError = null
+                        onAttachDescriptionImage(task, captured)
+                    }
+                }
+                val launchDescriptionCamera = {
+                    FirebaseStorageHelper.createCameraTempImageUri(context)
+                        .onSuccess { uri ->
+                            pendingCameraUri = uri
+                            cameraError = null
+                            takeDescriptionPhotoLauncher.launch(uri)
+                        }
+                        .onFailure { err ->
+                            val msg = err.localizedMessage ?: "Unable to launch device camera."
+                            cameraError = msg
+                            onShowMessage(msg, true)
+                        }
+                }
+                val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        launchDescriptionCamera()
+                    } else {
+                        val msg = "Camera permission is required to attach photos to task descriptions."
+                        cameraError = msg
+                        onShowMessage(msg, true)
+                    }
+                }
+
                 var progressSlider by remember(task.id, task.progressPercent) {
                     mutableFloatStateOf(task.progressPercent.toFloat())
                 }
+                val canEditDescriptionImages = isAdmin || (
+                    currentUserId in task.assigneeUids &&
+                        task.parsedStatus != TaskStatus.APPROVED &&
+                        task.parsedStatus != TaskStatus.CANCELLED
+                    )
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(SoftBackground)
                         .padding(innerPadding),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -597,10 +884,11 @@ fun TaskDetailScreen(
                     // Header Specs Card
                     item {
                         Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
@@ -615,8 +903,10 @@ fun TaskDetailScreen(
                                         task.title,
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     TaskPriorityBadge(task.parsedPriority)
                                 }
 
@@ -626,68 +916,209 @@ fun TaskDetailScreen(
                                 }
 
                                 if (!task.description.isNullOrBlank()) {
-                                    Text(task.description, style = MaterialTheme.typography.bodyMedium)
+                                    Text(task.description, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
+                                }
+                                if (task.descriptionImageUrls.isNotEmpty() || canEditDescriptionImages) {
+                                    Surface(
+                                        color = SoftBackground,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("task_detail_description_photos_section")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Description Photos (${task.descriptionImageUrls.size}/${FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES})",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = PrimaryBlack
+                                                )
+                                                if (canEditDescriptionImages &&
+                                                    task.descriptionImageUrls.size < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (FirebaseStorageHelper.hasCameraPermission(context)) {
+                                                                launchDescriptionCamera()
+                                                            } else {
+                                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                            }
+                                                        },
+                                                        enabled = !isBusy,
+                                                        shape = TeamFlowButtonShape,
+                                                        border = BorderStroke(1.dp, SoftBorder),
+                                                        colors = ButtonDefaults.outlinedButtonColors(
+                                                            containerColor = PureWhite,
+                                                            contentColor = PrimaryBlack
+                                                        ),
+                                                        modifier = Modifier.testTag("task_detail_camera_button")
+                                                    ) {
+                                                        if (isBusy) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(14.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = PrimaryBlack
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                Icons.Outlined.PhotoCamera,
+                                                                contentDescription = "Attach camera photo",
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Take Photo")
+                                                    }
+                                                }
+                                            }
+                                            cameraError?.let {
+                                                Text(it, style = MaterialTheme.typography.bodySmall, color = SoftRedText)
+                                            }
+                                            if (task.descriptionImageUrls.isEmpty()) {
+                                                Text(
+                                                    text = "No description photos attached yet. Capture an image with the camera to attach visual context.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = SecondaryText
+                                                )
+                                            } else {
+                                                LazyRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("task_detail_description_photos")
+                                                ) {
+                                                    itemsIndexed(task.descriptionImageUrls) { idx, imageUrl ->
+                                                        Surface(
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            border = BorderStroke(1.dp, SoftBorder),
+                                                            color = PureWhite,
+                                                            modifier = Modifier
+                                                                .size(116.dp)
+                                                                .clickable { previewImageUrl = imageUrl }
+                                                                .testTag("task_description_image_$idx")
+                                                        ) {
+                                                            Box(modifier = Modifier.fillMaxSize()) {
+                                                                AsyncImage(
+                                                                    model = imageUrl,
+                                                                    contentDescription = "Task description photo ${idx + 1}",
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize()
+                                                                )
+                                                                if (canEditDescriptionImages) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .align(Alignment.TopEnd)
+                                                                            .padding(5.dp)
+                                                                            .size(24.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(PrimaryBlack.copy(alpha = 0.78f))
+                                                                            .clickable {
+                                                                                onRemoveDescriptionImage(task, imageUrl)
+                                                                            },
+                                                                        contentAlignment = Alignment.Center
+                                                                    ) {
+                                                                        Icon(
+                                                                            Icons.Outlined.Close,
+                                                                            contentDescription = "Remove description photo",
+                                                                            tint = PureWhite,
+                                                                            modifier = Modifier.size(14.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 if (!task.instructions.isNullOrBlank()) {
                                     Surface(
-                                        color = ForestGreenContainer.copy(alpha = 0.5f),
-                                        shape = MaterialTheme.shapes.small,
+                                        color = SoftLavender.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 "Instructions",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = ForestGreen
+                                                color = SoftLavenderText
                                             )
-                                            Text(task.instructions, style = MaterialTheme.typography.bodySmall)
+                                            Text(task.instructions, style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                                         }
                                     }
                                 }
 
-                                Text(
-                                    "Assignees: ${task.assigneeNames.joinToString()}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (task.assigneeNames.isNotEmpty()) {
+                                        OverlappingAvatarGroup(names = task.assigneeNames, maxVisible = 4, avatarSize = 26.dp)
+                                    }
+                                    Text(
+                                        "Assignees: ${task.assigneeNames.joinToString()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PrimaryBlack
+                                    )
+                                }
                                 Text(
                                     "Timeline: ${task.startDate} → ${task.dueDate} at ${task.dueTime} IST • Est ${task.estimatedHours}h • Logged ${task.loggedHours}h",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                                 val effectiveMax = PointsCalculator.effectiveMaxPoints(task)
                                 Text(
                                     "Max Available Points: ${PointsCalculator.formatPoints(effectiveMax)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = ForestGreen
+                                    color = AccentPurple
                                 )
 
                                 task.latestFeedback?.let { fb ->
                                     Surface(
-                                        color = if (task.parsedStatus == TaskStatus.REJECTED) DangerContainer else ForestGreenContainer,
-                                        shape = MaterialTheme.shapes.small,
+                                        color = if (task.parsedStatus == TaskStatus.REJECTED) SoftRedContainer else SoftLimeContainer,
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 "Admin Feedback",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (task.parsedStatus == TaskStatus.REJECTED) SoftRedText else LimeGreenText
                                             )
-                                            Text(fb, style = MaterialTheme.typography.bodySmall)
+                                            Text(fb, style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                                         }
                                     }
                                 }
 
                                 task.blockerReason?.let { blk ->
                                     if (task.parsedStatus == TaskStatus.BLOCKED) {
-                                        Text(
-                                            "Blocker Reason: $blk",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = DangerRed
-                                        )
+                                        Surface(
+                                            color = SoftRedContainer,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                "Blocker Reason: $blk",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SoftRedText,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -707,10 +1138,11 @@ fun TaskDetailScreen(
                     if (effectiveAssignments.isNotEmpty()) {
                         item {
                             Card(
-                                shape = MaterialTheme.shapes.large,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, BorderSlate),
-                                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                                shape = TeamFlowCardShape,
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, SoftBorder),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                             ) {
                                 Column(
                                     modifier = Modifier.padding(16.dp),
@@ -722,33 +1154,40 @@ fun TaskDetailScreen(
                                     )
                                     effectiveAssignments.forEach { assignment ->
                                         Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = MaterialTheme.shapes.small,
+                                            color = SoftBackground,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, SoftBorder),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(10.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                    .padding(12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
+                                                MemberAvatarBadge(name = assignment.memberName, size = 34.dp)
                                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(assignment.memberName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                                    Text(assignment.memberName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = PrimaryBlack)
                                                     Text(
                                                         "${assignment.parsedWorkStatus.label} (${assignment.progressPercent}%) • ${assignment.approvalStatus}",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        color = SecondaryText
                                                     )
                                                     Text(
                                                         "Auto ${PointsCalculator.formatPoints(assignment.autoPoints)} • Final ${PointsCalculator.formatPoints(assignment.finalPoints)}",
                                                         style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = ForestGreen
+                                                        color = AccentBlue
                                                     )
                                                 }
                                                 if (isAdmin && assignment.approvalStatus == SubmissionReviewStatus.APPROVED.name) {
-                                                    OutlinedButton(onClick = { adjustingAssignment = assignment }) {
+                                                    OutlinedButton(
+                                                        onClick = { adjustingAssignment = assignment },
+                                                        shape = TeamFlowButtonShape,
+                                                        border = BorderStroke(1.dp, SoftBorder),
+                                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack)
+                                                    ) {
                                                         Text("Adjust Pts")
                                                     }
                                                 }
@@ -763,34 +1202,41 @@ fun TaskDetailScreen(
                     // Action Controls Card
                     item {
                         Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 if (isAdmin) {
-                                    Text("Admin Actions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Admin Actions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PrimaryBlack)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         OutlinedButton(
                                             onClick = { showEditDialog = true },
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Edit")
                                         }
                                         OutlinedButton(
                                             onClick = { onArchiveTask(task, !task.archived) },
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text(if (task.archived) "Restore" else "Archive")
                                         }
@@ -802,32 +1248,44 @@ fun TaskDetailScreen(
                                         if (task.parsedStatus != TaskStatus.CANCELLED && task.parsedStatus != TaskStatus.APPROVED) {
                                             OutlinedButton(
                                                 onClick = { showCancelDialog = true },
+                                                shape = TeamFlowButtonShape,
+                                                border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.4f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SoftRedText),
                                                 modifier = Modifier.weight(1f)
                                             ) {
-                                                Icon(Icons.Rounded.Cancel, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Outlined.Cancel, contentDescription = null, tint = SoftRedText, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Cancel Task", color = DangerRed)
+                                                Text("Cancel Task", color = SoftRedText)
                                             }
                                         }
                                         OutlinedButton(
                                             onClick = { showDeleteConfirm = true },
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.4f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SoftRedText),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = SoftRedText, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Delete", color = DangerRed)
+                                            Text("Delete", color = SoftRedText)
                                         }
                                     }
                                 } else if (task.parsedStatus != TaskStatus.APPROVED && task.parsedStatus != TaskStatus.CANCELLED) {
-                                    Text("Member Progress Controls", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("Member Progress Controls", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PrimaryBlack)
                                     Text(
                                         "Completion Progress: ${progressSlider.toInt()}%",
-                                        style = MaterialTheme.typography.labelMedium
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SecondaryText
                                     )
                                     Slider(
                                         value = progressSlider,
                                         onValueChange = { progressSlider = it },
-                                        valueRange = 0f..100f
+                                        valueRange = 0f..100f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = PrimaryBlack,
+                                            activeTrackColor = PrimaryBlack,
+                                            inactiveTrackColor = SoftBorder
+                                        )
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -843,28 +1301,36 @@ fun TaskDetailScreen(
                                                     null
                                                 )
                                             },
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Save Progress")
                                         }
                                         OutlinedButton(
                                             onClick = { showBlockDialog = true },
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.4f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SoftRedText),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.Block, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Outlined.Block, contentDescription = null, tint = SoftRedText, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Flag Blocked", color = DangerRed)
+                                            Text("Flag Blocked", color = SoftRedText)
                                         }
                                     }
                                     Button(
                                         onClick = { showSubmitDialog = true },
+                                        shape = TeamFlowButtonShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("open_submit_work_button")
                                     ) {
-                                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             if (task.parsedStatus == TaskStatus.REJECTED) "Resubmit Work"
@@ -879,10 +1345,11 @@ fun TaskDetailScreen(
                     // Attachments Section
                     item {
                         Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -896,9 +1363,12 @@ fun TaskDetailScreen(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                             )
                                         },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Photo/Video")
                                     }
@@ -915,42 +1385,46 @@ fun TaskDetailScreen(
                                                 )
                                             )
                                         },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Add File")
                                     }
                                 }
                                 attachmentError?.let {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = SoftRedText)
                                 }
                                 bundle.attachments.forEach { att ->
                                     val bitmap = remember(att.previewBase64) {
                                         AttachmentHelper.decodeBase64Bitmap(att.previewBase64)
                                     }
                                     Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        shape = MaterialTheme.shapes.small,
+                                        color = SoftBackground,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, SoftBorder),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(att.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                    Text(att.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
                                                     Text(
                                                         "${att.uploaderName} • ${AttachmentHelper.formatSize(att.sizeBytes)}",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        color = SecondaryText
                                                     )
                                                 }
                                                 if (isAdmin || att.uploaderUid == currentUserId) {
                                                     IconButton(onClick = { onDeleteAttachment(task.teamId, task.id, att.id) }) {
-                                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete attachment", tint = DangerRed)
+                                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete attachment", tint = SoftRedText)
                                                     }
                                                 }
                                             }
@@ -962,7 +1436,7 @@ fun TaskDetailScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(160.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clip(RoundedCornerShape(12.dp))
                                                 )
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -971,9 +1445,12 @@ fun TaskDetailScreen(
                                                         AttachmentHelper.openOrShareAttachment(context, att, shareOnly = false)
                                                             .onFailure { err -> onShowMessage(err.localizedMessage ?: "Unable to open file", true) }
                                                     },
+                                                    shape = TeamFlowButtonShape,
+                                                    border = BorderStroke(1.dp, SoftBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
                                                     modifier = Modifier.weight(1f)
                                                 ) {
-                                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(4.dp))
                                                     Text("Open / Save")
                                                 }
@@ -982,9 +1459,12 @@ fun TaskDetailScreen(
                                                         AttachmentHelper.openOrShareAttachment(context, att, shareOnly = true)
                                                             .onFailure { err -> onShowMessage(err.localizedMessage ?: "Unable to share file", true) }
                                                     },
+                                                    shape = TeamFlowButtonShape,
+                                                    border = BorderStroke(1.dp, SoftBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
                                                     modifier = Modifier.weight(1f)
                                                 ) {
-                                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(4.dp))
                                                     Text("Share")
                                                 }
@@ -1001,7 +1481,7 @@ fun TaskDetailScreen(
                         SectionHeader(
                             title = "Submission Revisions (${bundle.submissions.size})",
                             subtitle = "Immutable revision history",
-                            modifier = Modifier.widthIn(max = 760.dp)
+                            modifier = Modifier.widthIn(max = 820.dp)
                         )
                     }
                     if (bundle.submissions.isEmpty()) {
@@ -1009,17 +1489,18 @@ fun TaskDetailScreen(
                             Text(
                                 "No submissions yet.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.widthIn(max = 760.dp)
+                                color = SecondaryText,
+                                modifier = Modifier.widthIn(max = 820.dp)
                             )
                         }
                     } else {
                         items(bundle.submissions, key = { it.id }) { sub ->
                             Card(
-                                shape = MaterialTheme.shapes.medium,
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, BorderSlate),
-                                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                                shape = TeamFlowCardShape,
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, SoftBorder),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -1033,27 +1514,30 @@ fun TaskDetailScreen(
                                         Text(
                                             "Revision #${sub.revisionNumber} • ${sub.memberName}",
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = PrimaryBlack
                                         )
                                         ReviewStatusBadge(sub.parsedReviewStatus)
                                     }
-                                    Text(sub.workCompleted, style = MaterialTheme.typography.bodyMedium)
+                                    Text(sub.workCompleted, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
                                     Text(
                                         "Progress ${sub.progressPercent}% • ${sub.hoursSpent}h • ${IstTime.formatTimestamp(sub.createdAt)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = SecondaryText
                                     )
                                     sub.reviewFeedback?.let { fb ->
-                                        Text("Feedback: $fb", style = MaterialTheme.typography.bodySmall, color = ForestGreen)
+                                        Text("Feedback: $fb", style = MaterialTheme.typography.bodySmall, color = AccentBlue)
                                     }
                                     if (isAdmin && sub.parsedReviewStatus == SubmissionReviewStatus.PENDING) {
                                         Button(
                                             onClick = { reviewingSubmission = sub },
+                                            shape = TeamFlowButtonShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = LimeGreen, contentColor = LimeGreenText),
                                             modifier = Modifier.testTag("review_sub_button_${sub.id}")
                                         ) {
-                                            Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Outlined.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Approve / Reject")
+                                            Text("Approve / Reject", fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1064,10 +1548,11 @@ fun TaskDetailScreen(
                     // Comments Thread
                     item {
                         Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -1076,28 +1561,37 @@ fun TaskDetailScreen(
                                 SectionHeader(title = "Task Comments (${bundle.comments.size})")
                                 bundle.comments.forEach { comment ->
                                     Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        shape = MaterialTheme.shapes.small,
+                                        color = SoftBackground,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, SoftBorder),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    "${comment.authorName} (${comment.authorRole})",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    IstTime.formatTimestamp(comment.createdAt),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            MemberAvatarBadge(name = comment.authorName, size = 30.dp)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        "${comment.authorName} (${comment.authorRole})",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = PrimaryBlack
+                                                    )
+                                                    Text(
+                                                        IstTime.formatTimestamp(comment.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = SecondaryText
+                                                    )
+                                                }
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(comment.body, style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                                             }
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(comment.body, style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
@@ -1110,7 +1604,14 @@ fun TaskDetailScreen(
                                     OutlinedTextField(
                                         value = commentDraft,
                                         onValueChange = { commentDraft = it },
-                                        placeholder = { Text("Write an update or reply...") },
+                                        placeholder = { Text("Write an update or reply...", color = SecondaryText) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = SoftBackground,
+                                            unfocusedContainerColor = SoftBackground,
+                                            focusedBorderColor = PrimaryBlack,
+                                            unfocusedBorderColor = SoftBorder
+                                        ),
                                         modifier = Modifier.weight(1f)
                                     )
                                     IconButton(
@@ -1122,7 +1623,11 @@ fun TaskDetailScreen(
                                         },
                                         enabled = commentDraft.isNotBlank()
                                     ) {
-                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send comment", tint = ForestGreen)
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.Send,
+                                            contentDescription = "Send comment",
+                                            tint = if (commentDraft.isNotBlank()) PrimaryBlack else SecondaryText
+                                        )
                                     }
                                 }
                             }
@@ -1136,11 +1641,92 @@ fun TaskDetailScreen(
                         initialTask = task,
                         members = members,
                         onDismiss = { showEditDialog = false },
-                        onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est ->
-                            onEditTask(task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est)
+                        onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est, existingImgs, pendingImgUris ->
+                            onEditTask(
+                                task,
+                                title,
+                                desc,
+                                inst,
+                                cat,
+                                tags,
+                                prio,
+                                assignees,
+                                start,
+                                due,
+                                time,
+                                est,
+                                existingImgs,
+                                pendingImgUris
+                            )
                             showEditDialog = false
                         }
                     )
+                }
+
+                previewImageUrl?.let { fullUrl ->
+                    val currentIndex = task.descriptionImageUrls.indexOf(fullUrl)
+                    Dialog(
+                        onDismissRequest = { previewImageUrl = null },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(PrimaryBlack.copy(alpha = 0.94f))
+                                .padding(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (currentIndex >= 0) {
+                                        "Description Photo ${currentIndex + 1} of ${task.descriptionImageUrls.size}"
+                                    } else {
+                                        "Description Photo"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PureWhite
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (canEditDescriptionImages) {
+                                        IconButton(
+                                            onClick = {
+                                                onRemoveDescriptionImage(task, fullUrl)
+                                                previewImageUrl = null
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Delete,
+                                                contentDescription = "Delete photo",
+                                                tint = PureWhite
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { previewImageUrl = null }) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = "Close photo preview",
+                                            tint = PureWhite
+                                        )
+                                    }
+                                }
+                            }
+                            AsyncImage(
+                                model = fullUrl,
+                                contentDescription = "Full size task description photo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 56.dp)
+                                    .align(Alignment.Center)
+                            )
+                        }
+                    }
                 }
 
                 if (showSubmitDialog) {

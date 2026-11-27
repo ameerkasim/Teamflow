@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -11,70 +10,70 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val TeamFlowLightColorScheme = lightColorScheme(
-    primary = ForestGreen,
+    primary = PrimaryBlack,
     onPrimary = PureWhite,
-    primaryContainer = ForestGreenContainer,
-    onPrimaryContainer = ForestGreen,
-    secondary = DarkNavy,
+    primaryContainer = SoftLavender,
+    onPrimaryContainer = PrimaryBlack,
+    secondary = AccentPurple,
     onSecondary = PureWhite,
-    secondaryContainer = Color(0xFFE2E8F0),
-    onSecondaryContainer = DarkNavy,
-    tertiary = PremiumGold,
-    onTertiary = DarkNavy,
-    tertiaryContainer = PremiumGoldContainer,
-    onTertiaryContainer = PremiumGoldDark,
-    background = SoftIvory,
-    onBackground = DarkNavy,
+    secondaryContainer = SoftPink,
+    onSecondaryContainer = PrimaryBlack,
+    tertiary = AccentBlue,
+    onTertiary = PureWhite,
+    tertiaryContainer = SoftPeach,
+    onTertiaryContainer = PrimaryBlack,
+    background = SoftBackground,
+    onBackground = PrimaryBlack,
     surface = PureWhite,
-    onSurface = DarkNavy,
-    surfaceVariant = Color(0xFFF1F4EE),
-    onSurfaceVariant = MutedSlate,
-    outline = BorderSlate,
-    outlineVariant = BorderSlate,
-    error = DangerRed,
+    onSurface = PrimaryBlack,
+    surfaceVariant = SoftSurfaceMuted,
+    onSurfaceVariant = SecondaryText,
+    outline = SoftBorder,
+    outlineVariant = SoftBorder,
+    error = SoftRedText,
     onError = PureWhite,
-    errorContainer = DangerContainer,
-    onErrorContainer = DangerRed
+    errorContainer = SoftRedContainer,
+    onErrorContainer = SoftRedText
 )
 
 private val TeamFlowDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF4ADE80),
-    onPrimary = ForestGreen,
-    primaryContainer = ForestGreen,
-    onPrimaryContainer = ForestGreenContainer,
-    secondary = Color(0xFF94A3B8),
-    onSecondary = DarkNavy,
-    secondaryContainer = DarkNavySurface,
-    onSecondaryContainer = PureWhite,
-    tertiary = PremiumGold,
-    onTertiary = DarkNavy,
-    tertiaryContainer = Color(0xFF4B370C),
-    onTertiaryContainer = PremiumGoldContainer,
-    background = DarkNavy,
-    onBackground = SoftIvory,
-    surface = DarkNavySurface,
-    onSurface = SoftIvory,
-    surfaceVariant = Color(0xFF283548),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155),
-    outlineVariant = Color(0xFF334155),
+    primary = PureWhite,
+    onPrimary = PrimaryBlack,
+    primaryContainer = Color(0xFF332945),
+    onPrimaryContainer = SoftLavender,
+    secondary = AccentPurple,
+    onSecondary = PureWhite,
+    secondaryContainer = Color(0xFF3C2837),
+    onSecondaryContainer = SoftPink,
+    tertiary = AccentBlue,
+    onTertiary = PureWhite,
+    tertiaryContainer = Color(0xFF3D2B27),
+    onTertiaryContainer = SoftPeach,
+    background = Color(0xFF141414),
+    onBackground = PureWhite,
+    surface = Color(0xFF1E1E1E),
+    onSurface = PureWhite,
+    surfaceVariant = Color(0xFF2A2A2A),
+    onSurfaceVariant = Color(0xFFA8A29E),
+    outline = Color(0xFF33302E),
+    outlineVariant = Color(0xFF33302E),
     error = Color(0xFFFCA5A5),
     onError = Color(0xFF7F1D1D),
     errorContainer = Color(0xFF7F1D1D),
-    onErrorContainer = DangerContainer
+    onErrorContainer = SoftRedContainer
 )
 
 val TeamFlowShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(10.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(14.dp),
     large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 @Composable
 fun TeamFlowTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) TeamFlowDarkColorScheme else TeamFlowLightColorScheme

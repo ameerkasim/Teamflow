@@ -21,15 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AddBusiness
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MarkEmailRead
-import androidx.compose.material.icons.rounded.TaskAlt
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AddBusiness
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.GroupAdd
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,14 +67,23 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.auth.onGoogleSignInClicked
 import com.example.data.model.Team
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerContainer
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DarkNavy
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.PremiumGold
+import com.example.ui.components.PastelHeroBrush
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.SoftLavenderText
+import com.example.ui.theme.SoftPeach
+import com.example.ui.theme.SoftPink
+import com.example.ui.theme.SoftPinkText
+import com.example.ui.theme.SoftRedContainer
+import com.example.ui.theme.SoftRedText
 
 @Composable
 fun AuthScreen(
@@ -88,25 +99,25 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(SoftBackground)
             .safeDrawingPadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 540.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Hero Banner Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
-                    .clip(MaterialTheme.shapes.extraLarge)
+                    .height(216.dp)
+                    .clip(RoundedCornerShape(22.dp))
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_teamflow_hero),
@@ -120,8 +131,8 @@ fun AuthScreen(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    DarkNavy.copy(alpha = 0.25f),
-                                    ForestGreen.copy(alpha = 0.90f)
+                                    SoftPeach.copy(alpha = 0.25f),
+                                    PrimaryBlack.copy(alpha = 0.86f)
                                 )
                             )
                         )
@@ -133,14 +144,14 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        color = PremiumGold,
+                        color = LimeGreen,
                         shape = RoundedCornerShape(50)
                     ) {
                         Text(
                             text = "PRIVATE WORKSPACE",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = DarkNavy,
+                            color = LimeGreenText,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -152,16 +163,16 @@ fun AuthScreen(
                     Text(
                         text = "Tasks, daily updates, approvals, and PDF reports for focused small teams.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ForestGreenContainer
+                        color = PureWhite.copy(alpha = 0.88f)
                     )
                 }
             }
 
             if (hasPendingInvite) {
                 Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = ForestGreenContainer),
-                    border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = SoftLavender.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, SoftLavenderText.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -169,17 +180,18 @@ fun AuthScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = ForestGreen)
+                        Icon(Icons.Outlined.MarkEmailRead, contentDescription = null, tint = SoftLavenderText)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Workspace Invitation Detected",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = ForestGreen
+                                color = PrimaryBlack
                             )
                             Text(
                                 text = "Sign in with Google using the invited email address to review and join the workspace.",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrimaryBlack.copy(alpha = 0.8f)
                             )
                         }
                     }
@@ -188,9 +200,10 @@ fun AuthScreen(
 
             // Feature Highlights Card
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -200,20 +213,27 @@ fun AuthScreen(
                     Text(
                         text = "Workspace Capabilities",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlack
                     )
                     AuthHighlightRow(
-                        icon = Icons.Rounded.TaskAlt,
+                        icon = Icons.Outlined.TaskAlt,
+                        iconBg = SoftPeach,
+                        iconTint = PrimaryBlack,
                         title = "Structured Task Lifecycles",
                         subtitle = "Assign, track, submit revisions, and approve with full audit history."
                     )
                     AuthHighlightRow(
-                        icon = Icons.Rounded.CheckCircle,
+                        icon = Icons.Outlined.CheckCircle,
+                        iconBg = SoftPink,
+                        iconTint = SoftPinkText,
                         title = "Daily Updates & Weekly Reports",
                         subtitle = "IST-aligned daily check-ins, analytics charts, and instant A4 PDF exports."
                     )
                     AuthHighlightRow(
-                        icon = Icons.Rounded.VerifiedUser,
+                        icon = Icons.Outlined.VerifiedUser,
+                        iconBg = SoftLavender,
+                        iconTint = SoftLavenderText,
                         title = "Role-Isolated Access Control",
                         subtitle = "Verified Google authentication with Admin and Member permission boundaries."
                     )
@@ -222,14 +242,15 @@ fun AuthScreen(
 
             errorMessage?.let { msg ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = DangerContainer),
-                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = SoftRedContainer),
+                    border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.25f)),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = DangerRed,
+                        color = SoftRedText,
                         modifier = Modifier.padding(14.dp)
                     )
                 }
@@ -258,8 +279,11 @@ fun AuthScreen(
                     )
                 },
                 enabled = !isLoading,
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                shape = TeamFlowButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryBlack,
+                    contentColor = PureWhite
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
@@ -274,7 +298,7 @@ fun AuthScreen(
                     Spacer(Modifier.width(10.dp))
                     Text("Signing in...", color = PureWhite)
                 } else {
-                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = PremiumGold)
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = LimeGreen)
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = "Sign in with Google",
@@ -287,7 +311,7 @@ fun AuthScreen(
             Text(
                 text = "Team leaders can create a workspace; invited members join automatically with their Google email.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = SecondaryText
             )
         }
     }
@@ -296,6 +320,8 @@ fun AuthScreen(
 @Composable
 private fun AuthHighlightRow(
     icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
     title: String,
     subtitle: String
 ) {
@@ -304,25 +330,25 @@ private fun AuthHighlightRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            color = ForestGreenContainer,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.size(36.dp)
+            color = iconBg,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.size(38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = ForestGreen,
+                    tint = iconTint,
                     modifier = Modifier.size(20.dp)
                 )
             }
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = SecondaryText
             )
         }
     }
@@ -345,48 +371,71 @@ fun WorkspaceOnboardingScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showJoinLinkDialog by remember { mutableStateOf(false) }
 
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = PrimaryBlack,
+        unfocusedBorderColor = SoftBorder,
+        focusedContainerColor = SoftBackground,
+        unfocusedContainerColor = SoftBackground,
+        focusedLabelColor = PrimaryBlack
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(SoftBackground)
             .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
-            modifier = Modifier.widthIn(max = 560.dp),
+            modifier = Modifier.widthIn(max = 580.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Card(
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Welcome, $userName",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = userEmail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                TextButton(onClick = onSignOut) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out")
-                    Spacer(Modifier.width(4.dp))
-                    Text("Sign Out")
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(PastelHeroBrush)
+                        .padding(18.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Welcome, $userName",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlack
+                            )
+                            Text(
+                                text = userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PrimaryBlack.copy(alpha = 0.76f)
+                            )
+                        }
+                        TextButton(onClick = onSignOut, shape = TeamFlowButtonShape) {
+                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "Sign out", tint = PrimaryBlack)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sign Out", color = PrimaryBlack)
+                        }
+                    }
                 }
             }
 
             if (pendingInvites.isNotEmpty()) {
                 Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = ForestGreenContainer),
-                    border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.25f)),
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = SoftPeach.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, SoftBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -397,18 +446,19 @@ fun WorkspaceOnboardingScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = ForestGreen)
+                            Icon(Icons.Outlined.MarkEmailRead, contentDescription = null, tint = PrimaryBlack)
                             Text(
                                 text = "Pending Team Invitations (${pendingInvites.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = ForestGreen
+                                color = PrimaryBlack
                             )
                         }
                         pendingInvites.forEach { team ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = PureWhite),
-                                shape = MaterialTheme.shapes.medium,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, SoftBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -422,20 +472,23 @@ fun WorkspaceOnboardingScreen(
                                         Text(
                                             text = team.name,
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            color = PrimaryBlack
                                         )
                                         Text(
                                             text = "Invited by ${team.adminEmail}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = SecondaryText
                                         )
                                     }
                                     Button(
                                         onClick = { onAcceptInvite(team) },
                                         enabled = !isBusy,
+                                        shape = TeamFlowButtonShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
                                         modifier = Modifier.testTag("accept_invite_button")
                                     ) {
-                                        Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Join")
                                     }
@@ -448,19 +501,26 @@ fun WorkspaceOnboardingScreen(
 
             OutlinedButton(
                 onClick = { showJoinLinkDialog = true },
+                shape = TeamFlowButtonShape,
+                border = BorderStroke(1.dp, SoftBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PureWhite,
+                    contentColor = PrimaryBlack
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("onboarding_join_via_link_button")
             ) {
-                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Have an Invitation Link? Join Workspace")
             }
 
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -471,17 +531,18 @@ fun WorkspaceOnboardingScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.AddBusiness, contentDescription = null, tint = ForestGreen)
+                        Icon(Icons.Outlined.AddBusiness, contentDescription = null, tint = PrimaryBlack)
                         Text(
                             text = "Create New Team Workspace",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
                         )
                     }
                     Text(
                         text = "As workspace creator, you become the Admin / Team Leader and can invite 5–6 members.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SecondaryText
                     )
                     OutlinedTextField(
                         value = workspaceName,
@@ -489,6 +550,8 @@ fun WorkspaceOnboardingScreen(
                         label = { Text("Workspace Name *") },
                         placeholder = { Text("e.g., Product Engineering Squad") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("workspace_name_input")
@@ -499,6 +562,8 @@ fun WorkspaceOnboardingScreen(
                         label = { Text("Team Description") },
                         minLines = 2,
                         maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -507,10 +572,12 @@ fun WorkspaceOnboardingScreen(
                         label = { Text("Weekly Target Hours per Member (IST)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
                     errorMsg?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = SoftRedText)
                     }
                     Button(
                         onClick = {
@@ -526,6 +593,8 @@ fun WorkspaceOnboardingScreen(
                             }
                         },
                         enabled = !isBusy,
+                        shape = TeamFlowButtonShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)

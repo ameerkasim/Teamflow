@@ -1,7 +1,9 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.Uri
 import com.example.R
+import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.firebase.unwrapFirestoreError
@@ -45,13 +47,15 @@ import kotlinx.coroutines.tasks.await
 class TaskRepository(
     private val db: FirebaseFirestore,
     private val teamRepository: TeamRepository,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         ),
-        teamRepository = TeamRepository(context.applicationContext)
+        teamRepository = TeamRepository(context.applicationContext),
+        appContext = context.applicationContext
     )
 
     private fun requireUserId(): String =
@@ -130,7 +134,8 @@ class TaskRepository(
         dueDate: String,
         dueTime: String,
         estimatedHours: Double,
-        createdByName: String
+        createdByName: String,
+        pendingDescriptionImageUris: List<Uri> = emptyList()
     ): Result<String> {
         val path = "teams/${team.id}/tasks"
         return try {
@@ -149,6 +154,22 @@ class TaskRepository(
                 "Select at least one active team member (Owner/Admins cannot be assigned)."
             }
 
+            val uploadedImageUrls = if (pendingDescriptionImageUris.isNotEmpty()) {
+                val ctx = appContext ?: error("Application context required for image upload.")
+                pendingDescriptionImageUris
+                    .take(FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES)
+                    .map { uri ->
+                        FirebaseStorageHelper.uploadTaskDescriptionImage(
+                            context = ctx,
+                            teamId = team.id,
+                            taskId = taskRef.id,
+                            localUri = uri
+                        ).getOrThrow()
+                    }
+            } else {
+                emptyList()
+            }
+
             val initialAssignedAt = System.currentTimeMillis()
             val deadlineMillis = IstTime.parseIstDateTimeToMillis(dueDate, dueTime.ifBlank { "18:00" })
             val initialMaxPoints = PointsCalculator.calculateMaxPoints(initialAssignedAt, deadlineMillis)
@@ -158,6 +179,7 @@ class TaskRepository(
                 adminUid = team.adminUid,
                 title = cleanTitle,
                 description = description?.trim()?.takeIf { it.isNotBlank() },
+                descriptionImageUrls = uploadedImageUrls,
                 instructions = instructions?.trim()?.takeIf { it.isNotBlank() },
                 category = category.trim().ifBlank { "General" }.take(50),
                 tags = tags.map { it.trim() }.filter { it.isNotBlank() }.take(10),
@@ -270,7 +292,9 @@ class TaskRepository(
         dueTime: String,
         estimatedHours: Double,
         actorName: String,
-        team: Team? = null
+        team: Team? = null,
+        existingDescriptionImageUrls: List<String> = task.descriptionImageUrls,
+        pendingDescriptionImageUris: List<Uri> = emptyList()
     ): Result<Unit> {
         val path = "teams/${task.teamId}/tasks/${task.id}"
         return try {
@@ -286,6 +310,30 @@ class TaskRepository(
                 .take(10)
             require(selected.isNotEmpty()) { "Select at least one active team member." }
 
+            val cleanExistingImages = existingDescriptionImageUrls
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES)
+            val remainingSlots = (FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES - cleanExistingImages.size)
+                .coerceAtLeast(0)
+            val newlyUploadedUrls = if (pendingDescriptionImageUris.isNotEmpty() && remainingSlots > 0) {
+                val ctx = appContext ?: error("Application context required for image upload.")
+                pendingDescriptionImageUris.take(remainingSlots).map { uri ->
+                    FirebaseStorageHelper.uploadTaskDescriptionImage(
+                        context = ctx,
+                        teamId = task.teamId,
+                        taskId = task.id,
+                        localUri = uri
+                    ).getOrThrow()
+                }
+            } else {
+                emptyList()
+            }
+            val finalDescriptionImages = (cleanExistingImages + newlyUploadedUrls)
+                .distinct()
+                .take(FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES)
+
             // Preserve original assignedAt timestamp when editing task
             val assignedAt = PointsCalculator.effectiveAssignedAtMillis(task)
             val newDeadline = IstTime.parseIstDateTimeToMillis(dueDate, dueTime.ifBlank { "18:00" })
@@ -294,6 +342,7 @@ class TaskRepository(
             val updates = buildMap<String, Any> {
                 put("title", cleanTitle)
                 description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(2000)) }
+                put("descriptionImageUrls", finalDescriptionImages)
                 instructions?.trim()?.takeIf { it.isNotBlank() }?.let { put("instructions", it.take(2000)) }
                 put("category", category.trim().ifBlank { "General" }.take(50))
                 put("tags", tags.map { it.trim() }.filter { it.isNotBlank() }.take(10))
@@ -318,6 +367,7 @@ class TaskRepository(
                 val aRef = assignCol.document("${task.id}_${member.uid}")
                 val snap = aRef.get().await()
                 if (snap.exists()) {
+                    val wasRemoved = snap.getString("assignmentStatus") == AssignmentStatus.REMOVED.name
                     val firstSubMs = snap.getLong("firstSubmittedAtMillis") ?: 0L
                     val recalculatedAuto = if (firstSubMs > 0L) {
                         PointsCalculator.calculateAutoEarnedPoints(assignedAt, newDeadline, firstSubMs)
@@ -334,6 +384,19 @@ class TaskRepository(
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
                     aRef.update(updateMap).await()
+                    if (wasRemoved && member.uid != uid) {
+                        teamRepository.createNotificationInternal(
+                            teamId = task.teamId,
+                            recipientUid = member.uid,
+                            adminUid = resolvedTeam.adminUid,
+                            type = "TASK_ASSIGNED",
+                            title = "New Task Assigned: $cleanTitle",
+                            message = "Priority: ${priority.label} • Due $dueDate at $dueTime • Max ${PointsCalculator.formatPoints(newMaxPoints)}",
+                            targetType = "TASK",
+                            targetId = task.id,
+                            actorName = actorName
+                        )
+                    }
                 } else {
                     val assignment = TaskAssignment(
                         teamId = task.teamId,
@@ -359,6 +422,19 @@ class TaskRepository(
                         proofCount = 0L
                     )
                     aRef.set(assignment.toCreateMap()).await()
+                    if (member.uid != uid) {
+                        teamRepository.createNotificationInternal(
+                            teamId = task.teamId,
+                            recipientUid = member.uid,
+                            adminUid = resolvedTeam.adminUid,
+                            type = "TASK_ASSIGNED",
+                            title = "New Task Assigned: $cleanTitle",
+                            message = "Priority: ${priority.label} • Due $dueDate at $dueTime • Max ${PointsCalculator.formatPoints(newMaxPoints)}",
+                            targetType = "TASK",
+                            targetId = task.id,
+                            actorName = actorName
+                        )
+                    }
                 }
             }
 
@@ -388,6 +464,103 @@ class TaskRepository(
                 targetId = task.id,
                 targetTitle = cleanTitle,
                 details = "Updated task details, deadline ($dueDate), or assignees"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addDescriptionImage(
+        task: TaskItem,
+        imageUri: Uri,
+        actorName: String,
+        team: Team? = null
+    ): Result<String> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            val isAllowed = resolvedTeam.isPrivileged(uid) ||
+                (uid in task.assigneeUids && task.parsedStatus !in setOf(TaskStatus.APPROVED, TaskStatus.CANCELLED))
+            check(isAllowed) { "Only workspace admins or active assignees on open tasks can attach photos." }
+            require(task.descriptionImageUrls.size < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES) {
+                "Maximum ${FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES} description photos allowed per task."
+            }
+            val ctx = appContext ?: error("Application context required for image upload.")
+            val downloadUrl = FirebaseStorageHelper.uploadTaskDescriptionImage(
+                context = ctx,
+                teamId = task.teamId,
+                taskId = task.id,
+                localUri = imageUri
+            ).getOrThrow()
+
+            val updatedUrls = (task.descriptionImageUrls + downloadUrl)
+                .distinct()
+                .take(FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES)
+            db.document(path).update(
+                mapOf(
+                    "descriptionImageUrls" to updatedUrls,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = resolvedTeam.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = resolvedTeam.roleFor(uid).name,
+                action = "TASK_IMAGE_ATTACHED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "Attached camera photo to task description (${updatedUrls.size} total)"
+            )
+            Result.success(downloadUrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeDescriptionImage(
+        task: TaskItem,
+        imageUrl: String,
+        actorName: String,
+        team: Team? = null
+    ): Result<Unit> {
+        val path = "teams/${task.teamId}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            val isAllowed = resolvedTeam.isPrivileged(uid) ||
+                (uid in task.assigneeUids && task.parsedStatus !in setOf(TaskStatus.APPROVED, TaskStatus.CANCELLED))
+            check(isAllowed) { "Only workspace admins or active assignees on open tasks can remove photos." }
+            val remainingUrls = task.descriptionImageUrls.filterNot { it == imageUrl }
+            db.document(path).update(
+                mapOf(
+                    "descriptionImageUrls" to remainingUrls,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            FirebaseStorageHelper.deleteImageByUrlBestEffort(imageUrl)
+            teamRepository.logActivityInternal(
+                teamId = task.teamId,
+                adminUid = resolvedTeam.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = resolvedTeam.roleFor(uid).name,
+                action = "TASK_IMAGE_REMOVED",
+                targetType = "TASK",
+                targetId = task.id,
+                targetTitle = task.title,
+                details = "Removed description image (${remainingUrls.size} remaining)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {

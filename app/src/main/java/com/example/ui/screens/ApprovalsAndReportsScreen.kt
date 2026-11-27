@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,28 +18,35 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.PictureAsPdf
-import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.core.content.FileProvider
@@ -64,16 +72,25 @@ import com.example.data.model.TaskStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TeamReport
 import com.example.ui.components.ConfirmationDialog
+import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.ReviewStatusBadge
 import com.example.ui.components.ReviewSubmissionDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskPriorityBadge
+import com.example.ui.components.TeamFlowButtonShape
+import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
 import com.example.ui.components.WeeklyProductivityChart
-import com.example.ui.theme.BorderSlate
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.ForestGreen
-import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.AccentBlue
+import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.PrimaryBlack
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftBackground
+import com.example.ui.theme.SoftBorder
+import com.example.ui.theme.SoftGreenText
+import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AnalyticsCalculator
 import com.example.util.IstTime
@@ -102,18 +119,34 @@ fun ApprovalsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("approvals_screen"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        TabRow(selectedTabIndex = selectedTab) {
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = PureWhite,
+            contentColor = PrimaryBlack,
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                    color = PrimaryBlack
+                )
+            },
+            divider = { HorizontalDivider(color = SoftBorder) }
+        ) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
+                selectedContentColor = PrimaryBlack,
+                unselectedContentColor = SecondaryText,
                 text = { Text("Pending (${submittedTasks.size})") }
             )
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
+                selectedContentColor = PrimaryBlack,
+                unselectedContentColor = SecondaryText,
                 text = { Text("Approval History (${bundle.approvalHistory.size})") }
             )
         }
@@ -130,7 +163,7 @@ fun ApprovalsScreen(
                         TeamFlowEmptyState(
                             title = "No Pending Submissions",
                             subtitle = "All submitted member work has been reviewed.",
-                            modifier = Modifier.widthIn(max = 760.dp)
+                            modifier = Modifier.widthIn(max = 820.dp)
                         )
                     }
                 } else {
@@ -141,10 +174,11 @@ fun ApprovalsScreen(
                         } ?: submissions.firstOrNull()
 
                         Card(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -159,27 +193,39 @@ fun ApprovalsScreen(
                                         task.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     TaskPriorityBadge(task.parsedPriority)
                                 }
-                                Text(
-                                    "Assignees: ${task.assigneeNames.joinToString()} • Due ${task.dueDate}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (task.assigneeNames.isNotEmpty()) {
+                                        OverlappingAvatarGroup(names = task.assigneeNames, maxVisible = 3, avatarSize = 24.dp)
+                                    }
+                                    Text(
+                                        "Assignees: ${task.assigneeNames.joinToString()} • Due ${task.dueDate}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SecondaryText
+                                    )
+                                }
                                 if (latestPending != null) {
                                     Text(
                                         "Rev #${latestPending.revisionNumber} by ${latestPending.memberName} (${latestPending.progressPercent}%, ${latestPending.hoursSpent}h)",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = ForestGreen
+                                        color = AccentBlue,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
                                         latestPending.workCompleted,
-                                        style = MaterialTheme.typography.bodyMedium
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = PrimaryBlack
                                     )
                                 } else if (!task.latestSubmissionSummary.isNullOrBlank()) {
-                                    Text(task.latestSubmissionSummary, style = MaterialTheme.typography.bodyMedium)
+                                    Text(task.latestSubmissionSummary, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
                                 }
 
                                 Row(
@@ -188,6 +234,9 @@ fun ApprovalsScreen(
                                 ) {
                                     OutlinedButton(
                                         onClick = { onOpenTask(task.id) },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Text("Inspect Details")
@@ -195,11 +244,13 @@ fun ApprovalsScreen(
                                     if (latestPending != null) {
                                         Button(
                                             onClick = { activeReviewPair = task to latestPending },
+                                            shape = TeamFlowButtonShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = LimeGreen, contentColor = LimeGreenText),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Outlined.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Review")
+                                            Text("Review", fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -213,19 +264,20 @@ fun ApprovalsScreen(
                         TeamFlowEmptyState(
                             title = "No Approval History",
                             subtitle = "Approved and rejected submissions appear here in an immutable audit log.",
-                            modifier = Modifier.widthIn(max = 760.dp)
+                            modifier = Modifier.widthIn(max = 820.dp)
                         )
                     }
                 } else {
                     items(bundle.approvalHistory, key = { it.id }) { item ->
                         Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, BorderSlate),
-                            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                            shape = TeamFlowCardShape,
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, SoftBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
@@ -237,16 +289,18 @@ fun ApprovalsScreen(
                                         item.taskTitle,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(8.dp))
                                     ReviewStatusBadge(SubmissionReviewStatus.fromRaw(item.decision))
                                 }
                                 Text(
                                     "Member: ${item.memberName} • Reviewed by ${item.reviewerName} • ${IstTime.formatTimestamp(item.createdAt)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
-                                Text(item.feedback, style = MaterialTheme.typography.bodySmall)
+                                Text(item.feedback, style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                             }
                         }
                     }
@@ -366,6 +420,7 @@ fun ReportsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(SoftBackground)
             .testTag("reports_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -374,10 +429,11 @@ fun ReportsScreen(
         // Weekly Report (Mon-Sun)
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -389,19 +445,19 @@ fun ReportsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Weekly Productivity (Mon–Sun)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Weekly Productivity (Mon–Sun)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PrimaryBlack)
                             Text(
                                 "${weekDates.first()} to ${weekDates.last()}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SecondaryText
                             )
                         }
                         Row {
                             IconButton(onClick = { weekOffset -= 1 }) {
-                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous week")
+                                Icon(Icons.Outlined.ChevronLeft, contentDescription = "Previous week", tint = PrimaryBlack)
                             }
                             IconButton(onClick = { weekOffset += 1 }) {
-                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next week")
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = "Next week", tint = PrimaryBlack)
                             }
                         }
                     }
@@ -413,11 +469,11 @@ fun ReportsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("${day.dayLabel} (${day.isoDate})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("${day.dayLabel} (${day.isoDate})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
                             Text(
                                 "Assigned ${day.assignedCount} • Sub ${day.submittedCount} • Appr ${day.approvedCount} • Updates ${day.dailyUpdatesCount}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = SecondaryText
                             )
                         }
                     }
@@ -428,10 +484,11 @@ fun ReportsScreen(
         // PDF Report Builder
         item {
             Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, BorderSlate),
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                shape = TeamFlowCardShape,
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, SoftBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -459,9 +516,23 @@ fun ReportsScreen(
                             )
                         }
                         availableTypes.forEach { type ->
+                            val selected = selectedReportType == type
                             FilterChip(
-                                selected = selectedReportType == type,
+                                selected = selected,
                                 onClick = { selectedReportType = type },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SoftBackground,
+                                    labelColor = PrimaryBlack,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                ),
                                 label = { Text(type.label) }
                             )
                         }
@@ -476,13 +547,17 @@ fun ReportsScreen(
                                 val label = bundle.members.firstOrNull { it.uid == selectedMemberUid }?.displayName ?: "All Members"
                                 OutlinedButton(
                                     onClick = { memberDropdownOpen = true },
+                                    shape = TeamFlowButtonShape,
+                                    border = BorderStroke(1.dp, SoftBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(label, maxLines = 1)
                                 }
                                 DropdownMenu(
                                     expanded = memberDropdownOpen,
-                                    onDismissRequest = { memberDropdownOpen = false }
+                                    onDismissRequest = { memberDropdownOpen = false },
+                                    modifier = Modifier.background(PureWhite)
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("All Members") },
@@ -501,13 +576,17 @@ fun ReportsScreen(
                         Box(modifier = Modifier.weight(1f)) {
                             OutlinedButton(
                                 onClick = { statusDropdownOpen = true },
+                                shape = TeamFlowButtonShape,
+                                border = BorderStroke(1.dp, SoftBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(selectedStatusFilter ?: "All Statuses", maxLines = 1)
                             }
                             DropdownMenu(
                                 expanded = statusDropdownOpen,
-                                onDismissRequest = { statusDropdownOpen = false }
+                                onDismissRequest = { statusDropdownOpen = false },
+                                modifier = Modifier.background(PureWhite)
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("All Statuses") },
@@ -530,6 +609,13 @@ fun ReportsScreen(
                                 onValueChange = { customStartDate = it },
                                 label = { Text("From (YYYY-MM-DD)") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = SoftBackground,
+                                    unfocusedContainerColor = SoftBackground,
+                                    focusedBorderColor = PrimaryBlack,
+                                    unfocusedBorderColor = SoftBorder
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
@@ -537,6 +623,13 @@ fun ReportsScreen(
                                 onValueChange = { customEndDate = it },
                                 label = { Text("To (YYYY-MM-DD)") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = SoftBackground,
+                                    unfocusedContainerColor = SoftBackground,
+                                    focusedBorderColor = PrimaryBlack,
+                                    unfocusedBorderColor = SoftBorder
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -545,7 +638,7 @@ fun ReportsScreen(
                     Text(
                         "Preview Scope: ${filteredTasks.size} tasks • ${filteredUpdates.size} daily updates",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SecondaryText
                     )
 
                     Button(
@@ -598,11 +691,13 @@ fun ReportsScreen(
                                 pdfResultMessage = err.localizedMessage ?: "PDF export failed"
                             }
                         },
+                        shape = TeamFlowButtonShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("generate_pdf_button")
                     ) {
-                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Generate & Open A4 PDF")
                     }
@@ -610,9 +705,12 @@ fun ReportsScreen(
                     lastGeneratedUri?.let { uri ->
                         OutlinedButton(
                             onClick = { PdfReportGenerator.sharePdf(context, uri, selectedReportType.label) },
+                            shape = TeamFlowButtonShape,
+                            border = BorderStroke(1.dp, SoftBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Share PDF")
                         }
@@ -622,7 +720,7 @@ fun ReportsScreen(
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (lastGeneratedUri != null) SuccessGreen else DangerRed
+                            color = if (lastGeneratedUri != null) SoftGreenText else SoftRedText
                         )
                     }
                 }
@@ -635,7 +733,7 @@ fun ReportsScreen(
                 SectionHeader(
                     title = "Saved Reports (${bundle.reports.size})",
                     subtitle = "Tap a saved snapshot to inspect metrics • Delete removes snapshot only",
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
 
@@ -644,18 +742,19 @@ fun ReportsScreen(
                     TeamFlowEmptyState(
                         title = "No Saved Reports Yet",
                         subtitle = "Generated A4 PDF reports and Task Category reports will appear here.",
-                        modifier = Modifier.widthIn(max = 760.dp)
+                        modifier = Modifier.widthIn(max = 820.dp)
                     )
                 }
             } else {
                 items(bundle.reports, key = { it.id }) { report ->
                     Card(
                         onClick = { inspectingReport = report },
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, BorderSlate),
+                        shape = TeamFlowCardShape,
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier
-                            .widthIn(max = 760.dp)
+                            .widthIn(max = 820.dp)
                             .fillMaxWidth()
                             .testTag("report_card_${report.id}")
                     ) {
@@ -673,22 +772,24 @@ fun ReportsScreen(
                                 Text(
                                     text = report.title.ifBlank { report.parsedReportType.label },
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
                                 )
                                 Text(
                                     text = "${report.parsedReportType.label} • ${report.dateRangeLabel}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                                 Text(
                                     text = "${report.taskCount} tasks • ${report.approvedCount} approved • ${report.dailyUpdatesCount} updates • ${"%.1f".format(report.totalHours)}h",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ForestGreen
+                                    color = AccentBlue,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = "By ${report.generatedByName} • ${IstTime.formatTimestamp(report.createdAt)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = SecondaryText
                                 )
                             }
                             IconButton(
@@ -696,9 +797,9 @@ fun ReportsScreen(
                                 modifier = Modifier.testTag("delete_report_button_${report.id}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Delete,
+                                    imageVector = Icons.Outlined.Delete,
                                     contentDescription = "Delete report",
-                                    tint = DangerRed
+                                    tint = SoftRedText
                                 )
                             }
                         }
@@ -710,8 +811,8 @@ fun ReportsScreen(
                 Text(
                     text = "Generated personal A4 PDFs open and share directly on your device.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.widthIn(max = 760.dp)
+                    color = SecondaryText,
+                    modifier = Modifier.widthIn(max = 820.dp)
                 )
             }
         }
@@ -732,10 +833,13 @@ fun ReportsScreen(
         }
         AlertDialog(
             onDismissRequest = { inspectingReport = null },
+            containerColor = PureWhite,
+            shape = RoundedCornerShape(20.dp),
             title = {
                 Text(
                     text = report.title.ifBlank { report.parsedReportType.label },
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack
                 )
             },
             text = {
@@ -743,40 +847,42 @@ fun ReportsScreen(
                     Text(
                         text = "${report.parsedReportType.label} • ${report.dateRangeLabel}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SecondaryText
                     )
                     report.targetMemberName?.let { memberName ->
                         Text(
                             text = "Target Member: $memberName",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = PrimaryBlack
                         )
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.small,
+                        color = SoftBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SoftBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("Tasks Included: ${report.taskCount}", style = MaterialTheme.typography.bodySmall)
-                            Text("Approved Tasks: ${report.approvedCount}", style = MaterialTheme.typography.bodySmall)
-                            Text("Daily Updates: ${report.dailyUpdatesCount}", style = MaterialTheme.typography.bodySmall)
-                            Text("Hours Logged: ${"%.1f".format(report.totalHours)}h", style = MaterialTheme.typography.bodySmall)
+                            Text("Tasks Included: ${report.taskCount}", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
+                            Text("Approved Tasks: ${report.approvedCount}", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
+                            Text("Daily Updates: ${report.dailyUpdatesCount}", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
+                            Text("Hours Logged: ${"%.1f".format(report.totalHours)}h", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
                         }
                     }
                     Text(
                         text = "Generated by ${report.generatedByName} • ${IstTime.formatTimestamp(report.createdAt)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = SecondaryText
                     )
                     if (cachedPdfUri == null) {
                         Text(
                             text = "Snapshot metrics preserved. Cached PDF file (${report.fileName.ifBlank { "report.pdf" }}) is not stored in local device cache.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = SecondaryText
                         )
                     }
                 }
@@ -784,10 +890,19 @@ fun ReportsScreen(
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (cachedPdfUri != null) {
-                        OutlinedButton(onClick = { PdfReportGenerator.sharePdf(context, cachedPdfUri, report.title) }) {
+                        OutlinedButton(
+                            onClick = { PdfReportGenerator.sharePdf(context, cachedPdfUri, report.title) },
+                            shape = TeamFlowButtonShape,
+                            border = BorderStroke(1.dp, SoftBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack)
+                        ) {
                             Text("Share PDF")
                         }
-                        Button(onClick = { PdfReportGenerator.openPdf(context, cachedPdfUri) }) {
+                        Button(
+                            onClick = { PdfReportGenerator.openPdf(context, cachedPdfUri) },
+                            shape = TeamFlowButtonShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite)
+                        ) {
                             Text("Open PDF")
                         }
                     }
@@ -795,14 +910,15 @@ fun ReportsScreen(
                         onClick = {
                             inspectingReport = null
                             reportPendingDelete = report
-                        }
+                        },
+                        shape = TeamFlowButtonShape
                     ) {
-                        Text("Delete", color = DangerRed)
+                        Text("Delete", color = SoftRedText)
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { inspectingReport = null }) { Text("Close") }
+                TextButton(onClick = { inspectingReport = null }, shape = TeamFlowButtonShape) { Text("Close", color = SecondaryText) }
             }
         )
     }

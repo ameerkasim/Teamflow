@@ -4,4 +4,5 @@
     <string name="sign_in_google">Sign in with Google</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
     <string name="offline_banner">You are offline. Changes will sync when connectivity returns.</string>
+    <string name="default_notification_channel_id" translatable="false">teamflow_task_assignments</string>
 </resources>
