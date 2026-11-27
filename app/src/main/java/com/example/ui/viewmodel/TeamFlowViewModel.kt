@@ -127,9 +127,36 @@ class TeamFlowViewModel(
     private val _submittedTasksQueue = MutableStateFlow<Map<String, List<TaskSubmission>>>(emptyMap())
     val submittedTasksQueue: StateFlow<Map<String, List<TaskSubmission>>> = _submittedTasksQueue.asStateFlow()
 
+    private val _isInitializingWorkspace = MutableStateFlow(true)
+
     fun syncProfileOnSignIn(user: FirebaseUser) {
+        syncProfileAndWorkspaceOnSignIn(user = user, autoCreatePersonalWorkspace = true)
+    }
+
+    fun syncProfileAndWorkspaceOnSignIn(
+        user: FirebaseUser,
+        autoCreatePersonalWorkspace: Boolean = true
+    ) {
         viewModelScope.launch {
-            teamRepository.ensureUserProfile(user)
+            _isInitializingWorkspace.value = true
+            try {
+                val res = teamRepository.ensureUserProfileAndPersonalWorkspace(
+                    user = user,
+                    autoCreatePersonalWorkspace = autoCreatePersonalWorkspace
+                )
+                res.onSuccess { ensuredTeamId ->
+                    if (!ensuredTeamId.isNullOrBlank() && _selectedTeamId.value == null) {
+                        val existingTeams = (teamsState.value as? UiState.Success)?.data.orEmpty()
+                        val profileTeamId = (userProfileState.value as? UiState.Success)?.data?.activeTeamId
+                        val cachedId = cachedActiveTeamIdFlow.firstOrNull()
+                        if (existingTeams.isEmpty() || (profileTeamId.isNullOrBlank() && cachedId.isNullOrBlank())) {
+                            persistSelectedTeamInternal(ensuredTeamId)
+                        }
+                    }
+                }
+            } finally {
+                _isInitializingWorkspace.value = false
+            }
         }
     }
 
@@ -199,7 +226,13 @@ class TeamFlowViewModel(
     val workspaceState: StateFlow<UiState<WorkspaceDataBundle?>> = activeTeam
         .flatMapLatest { team ->
             if (team == null) {
-                flowOf(UiState.Success(null))
+                combine(teamsState, _isInitializingWorkspace) { teamsUi, initializing ->
+                    when {
+                        teamsUi is UiState.Error -> UiState.Error(teamsUi.message)
+                        teamsUi is UiState.Loading || initializing -> UiState.Loading
+                        else -> UiState.Success(null)
+                    }
+                }
             } else {
                 val isPrivileged = team.isPrivileged(currentUserId)
                 val isOwner = team.isOwner(currentUserId)
@@ -483,9 +516,11 @@ class TeamFlowViewModel(
 
     private fun currentActorName(): String {
         val profileName = (userProfileState.value as? UiState.Success)?.data?.displayName
-        return profileName?.takeIf { it.isNotBlank() }
-            ?: currentUserDisplayName.takeIf { it.isNotBlank() }
-            ?: currentUserEmail.substringBefore("@").ifBlank { "Member" }
+        return TeamRepository.resolveEffectiveDisplayName(
+            profileDisplayName = profileName,
+            authDisplayName = currentUserDisplayName,
+            email = currentUserEmail
+        )
     }
 
     private inline fun runMutation(
@@ -1002,6 +1037,23 @@ class TeamFlowViewModel(
                 mimeType = attachment.mimeType,
                 sizeBytes = attachment.sizeBytes,
                 previewBase64 = attachment.previewBase64
+            ).also { res ->
+                res.onSuccess {
+                    activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->
+                        loadTaskEvidence(team, task.id)
+                    }
+                }
+            }
+        }
+    }
+
+    fun uploadVoiceMemo(task: TaskItem, audioUri: Uri, fileName: String = "voice_memo_${System.currentTimeMillis()}.3gp") {
+        runMutation("Voice memo uploaded successfully") {
+            taskRepository.uploadVoiceMemoAttachment(
+                task = task,
+                localAudioUri = audioUri,
+                uploaderName = currentActorName(),
+                fileName = fileName
             ).also { res ->
                 res.onSuccess {
                     activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->

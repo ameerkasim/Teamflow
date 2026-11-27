@@ -1346,4 +1346,136 @@ test("Task descriptionImageUrls: admin create/edit, assignee attach on open task
   );
 });
 
+test("Personal Workspaces: distinct UIDs create isolated personal_<uid> workspaces and cannot access each other's data", async () => {
+  const userOneCtx = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  });
+  const userTwoCtx = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  });
+  const dbOne = userOneCtx.firestore();
+  const dbTwo = userTwoCtx.firestore();
 
+  const wsOneId = `personal_${MEMBER_A_UID}`;
+  const wsTwoId = `personal_${MEMBER_B_UID}`;
+  const ts = pastDate(3000);
+
+  // User 1 initializes profile and personal workspace
+  await assertSucceeds(
+    dbOne.collection("users").doc(MEMBER_A_UID).set({
+      userId: MEMBER_A_UID,
+      displayName: "Alice",
+      email: "alice@teamflow.app",
+      timezone: "Asia/Kolkata",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbOne.collection("teams").doc(wsOneId).set({
+      name: "Alice's Workspace",
+      description: "Personal workspace for Alice",
+      timezone: "Asia/Kolkata",
+      adminUid: MEMBER_A_UID,
+      adminEmail: "alice@teamflow.app",
+      ownerUid: MEMBER_A_UID,
+      ownerEmail: "alice@teamflow.app",
+      adminUids: [MEMBER_A_UID],
+      memberUids: [MEMBER_A_UID],
+      memberEmails: ["alice@teamflow.app"],
+      weeklyTargetHours: 40,
+      allowSelfRevision: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbOne.collection("teams").doc(wsOneId).collection("members").doc(MEMBER_A_UID).set({
+      teamId: wsOneId,
+      uid: MEMBER_A_UID,
+      adminUid: MEMBER_A_UID,
+      email: "alice@teamflow.app",
+      displayName: "Alice",
+      role: "OWNER",
+      accountStatus: "ACTIVE",
+      jobTitle: "Workspace Owner",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbOne.collection("users").doc(MEMBER_A_UID).update({
+      activeTeamId: wsOneId,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // User 2 initializes their own separate personal workspace
+  await assertSucceeds(
+    dbTwo.collection("users").doc(MEMBER_B_UID).set({
+      userId: MEMBER_B_UID,
+      displayName: "Bob",
+      email: "bob@teamflow.app",
+      timezone: "Asia/Kolkata",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbTwo.collection("teams").doc(wsTwoId).set({
+      name: "Bob's Workspace",
+      description: "Personal workspace for Bob",
+      timezone: "Asia/Kolkata",
+      adminUid: MEMBER_B_UID,
+      adminEmail: "bob@teamflow.app",
+      ownerUid: MEMBER_B_UID,
+      ownerEmail: "bob@teamflow.app",
+      adminUids: [MEMBER_B_UID],
+      memberUids: [MEMBER_B_UID],
+      memberEmails: ["bob@teamflow.app"],
+      weeklyTargetHours: 40,
+      allowSelfRevision: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    dbTwo.collection("teams").doc(wsTwoId).collection("members").doc(MEMBER_B_UID).set({
+      teamId: wsTwoId,
+      uid: MEMBER_B_UID,
+      adminUid: MEMBER_B_UID,
+      email: "bob@teamflow.app",
+      displayName: "Bob",
+      role: "OWNER",
+      accountStatus: "ACTIVE",
+      jobTitle: "Workspace Owner",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Each user can query their own workspace and update their own displayName
+  await assertSucceeds(
+    dbOne.collection("teams").where("memberUids", "array-contains", MEMBER_A_UID).get()
+  );
+  await assertSucceeds(
+    dbOne.collection("teams").doc(wsOneId).collection("members").doc(MEMBER_A_UID).update({
+      displayName: "Alice Updated",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Cross-user isolation: User 2 cannot read or overwrite User 1's personal workspace or profile
+  await assertFails(dbTwo.collection("teams").doc(wsOneId).get());
+  await assertFails(
+    dbTwo.collection("teams").doc(wsOneId).update({
+      name: "Hijacked Workspace",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(dbTwo.collection("users").doc(MEMBER_A_UID).get());
+});

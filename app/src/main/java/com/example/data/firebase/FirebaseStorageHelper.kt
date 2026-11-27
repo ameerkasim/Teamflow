@@ -190,4 +190,46 @@ object FirebaseStorageHelper {
             // Best-effort remote cleanup
         }
     }
+
+    fun buildTaskVoiceMemoStoragePath(
+        teamId: String,
+        taskId: String,
+        fileName: String
+    ): String {
+        val cleanTeam = teamId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanTask = taskId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanFile = fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return "teams/$cleanTeam/tasks/$cleanTask/voice_memos/$cleanFile"
+    }
+
+    suspend fun uploadTaskVoiceMemo(
+        context: Context,
+        teamId: String,
+        taskId: String,
+        localAudioUri: Uri,
+        fileName: String,
+        storage: FirebaseStorage = Firebase.storage
+    ): Result<String> {
+        return withContext(Dispatchers.IO) {
+            try {
+                val storagePath = buildTaskVoiceMemoStoragePath(teamId, taskId, fileName)
+                val ref = storage.reference.child(storagePath)
+                val metadata = StorageMetadata.Builder()
+                    .setContentType("audio/3gpp")
+                    .build()
+                ref.putFile(localAudioUri, metadata).await()
+                val downloadUrl = ref.downloadUrl.await().toString()
+                Result.success(downloadUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException(
+                        "Failed to upload voice memo to Firebase Storage: ${e.localizedMessage ?: "Ensure Firebase Storage is enabled."}",
+                        e
+                    )
+                )
+            }
+        }
+    }
 }

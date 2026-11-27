@@ -122,8 +122,12 @@ fun ProfileAndSettingsScreen(
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
-    var displayName by rememberSaveable(profile?.displayName) {
-        mutableStateOf(profile?.displayName?.takeIf { it.isNotBlank() } ?: fallbackName)
+    var displayName by rememberSaveable(currentUserId, profile?.displayName, fallbackName) {
+        mutableStateOf(
+            profile?.displayName?.takeIf { it.isNotBlank() }
+                ?.takeIf { it == fallbackName || !com.example.data.repository.TeamRepository.isGenericOrPlaceholderName(it, fallbackEmail) }
+                ?: fallbackName
+        )
     }
     var phone by rememberSaveable(profile?.phone) { mutableStateOf(profile?.phone ?: "") }
     var jobTitle by rememberSaveable(profile?.jobTitle) { mutableStateOf(profile?.jobTitle ?: "") }

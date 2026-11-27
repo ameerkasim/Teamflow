@@ -45,10 +45,12 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,15 +76,18 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -743,6 +748,7 @@ fun TaskDetailScreen(
     onAddComment: (TaskItem, String) -> Unit,
     onUploadAttachment: (TaskItem, PreparedAttachment) -> Unit,
     onDeleteAttachment: (String, String, String) -> Unit,
+    onUploadVoiceMemo: (TaskItem, Uri) -> Unit = { _, _ -> },
     onShowMessage: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     BackHandler { onBack() }
@@ -759,6 +765,24 @@ fun TaskDetailScreen(
     var attachmentError by remember { mutableStateOf<String?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
+
+    var showVoiceMemoDialog by remember { mutableStateOf(false) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceTimerSeconds by remember { mutableIntStateOf(0) }
+    var recordedAudioFile by remember { mutableStateOf<File?>(null) }
+    var activeMediaRecorder by remember { mutableStateOf<android.media.MediaRecorder?>(null) }
+    var playingAttachmentId by remember { mutableStateOf<String?>(null) }
+    var activeMediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    val voicePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showVoiceMemoDialog = true
+        } else {
+            onShowMessage("Microphone permission is required to record voice memos.", true)
+        }
+    }
 
     Scaffold(
         containerColor = SoftBackground,
@@ -1370,7 +1394,7 @@ fun TaskDetailScreen(
                                     ) {
                                         Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Photo/Video")
+                                        Text("Photo")
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -1392,7 +1416,24 @@ fun TaskDetailScreen(
                                     ) {
                                         Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Add File")
+                                        Text("File")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                                showVoiceMemoDialog = true
+                                            } else {
+                                                voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Outlined.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Voice")
                                     }
                                 }
                                 attachmentError?.let {
@@ -1402,6 +1443,7 @@ fun TaskDetailScreen(
                                     val bitmap = remember(att.previewBase64) {
                                         AttachmentHelper.decodeBase64Bitmap(att.previewBase64)
                                     }
+                                    val isVoiceMemo = att.fileName.startsWith("voice_memo_") || att.mimeType.contains("audio")
                                     Surface(
                                         color = SoftBackground,
                                         shape = RoundedCornerShape(14.dp),
@@ -1410,14 +1452,14 @@ fun TaskDetailScreen(
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+                                                 modifier = Modifier.fillMaxWidth(),
+                                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(att.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
                                                     Text(
-                                                        "${att.uploaderName} • ${AttachmentHelper.formatSize(att.sizeBytes)}",
+                                                        "${att.uploaderName} • ${if (isVoiceMemo) "Voice Memo" else AttachmentHelper.formatSize(att.sizeBytes)}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = SecondaryText
                                                     )
@@ -1426,6 +1468,51 @@ fun TaskDetailScreen(
                                                     IconButton(onClick = { onDeleteAttachment(task.teamId, task.id, att.id) }) {
                                                         Icon(Icons.Outlined.Delete, contentDescription = "Delete attachment", tint = SoftRedText)
                                                     }
+                                                }
+                                            }
+                                            if (isVoiceMemo) {
+                                                val isPlaying = playingAttachmentId == att.id
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (isPlaying) {
+                                                            activeMediaPlayer?.stop()
+                                                            activeMediaPlayer?.release()
+                                                            activeMediaPlayer = null
+                                                            playingAttachmentId = null
+                                                        } else {
+                                                            val audioUrl = att.previewBase64?.takeIf { it.startsWith("http") }
+                                                            if (audioUrl != null) {
+                                                                activeMediaPlayer?.stop()
+                                                                activeMediaPlayer?.release()
+                                                                try {
+                                                                    val player = android.media.MediaPlayer().apply {
+                                                                        setDataSource(audioUrl)
+                                                                        prepareAsync()
+                                                                        setOnPreparedListener { start() }
+                                                                        setOnCompletionListener {
+                                                                            playingAttachmentId = null
+                                                                            release()
+                                                                            activeMediaPlayer = null
+                                                                        }
+                                                                    }
+                                                                    activeMediaPlayer = player
+                                                                    playingAttachmentId = att.id
+                                                                } catch (e: Exception) {
+                                                                    onShowMessage("Unable to play voice memo: ${e.localizedMessage}", true)
+                                                                }
+                                                            } else {
+                                                                onShowMessage("Voice memo file is being prepared.", false)
+                                                            }
+                                                        }
+                                                    },
+                                                    shape = TeamFlowButtonShape,
+                                                    border = BorderStroke(1.dp, SoftBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Icon(if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(if (isPlaying) "Stop Voice Memo" else "Play Voice Memo")
                                                 }
                                             }
                                             bitmap?.let { bmp ->
@@ -1814,6 +1901,126 @@ fun TaskDetailScreen(
                             onBack()
                         },
                         onDismiss = { showDeleteConfirm = false }
+                    )
+                }
+
+                if (showVoiceMemoDialog) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            if (isRecordingVoice) {
+                                try { activeMediaRecorder?.stop(); activeMediaRecorder?.release() } catch (_: Exception) {}
+                            }
+                            showVoiceMemoDialog = false
+                            isRecordingVoice = false
+                        },
+                        title = { Text("Record Voice Memo", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (isRecordingVoice) {
+                                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                                        voiceTimerSeconds = 0
+                                        while (isRecordingVoice) {
+                                            kotlinx.coroutines.delay(1000L)
+                                            voiceTimerSeconds++
+                                        }
+                                    }
+                                    Text(
+                                        "Recording... ${voiceTimerSeconds / 60}:${(voiceTimerSeconds % 60).toString().padStart(2, '0')}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SoftRedText
+                                    )
+                                    CircularProgressIndicator(color = SoftRedText)
+                                } else {
+                                    Text(
+                                        if (recordedAudioFile != null) "Recording ready! Tap Upload to attach." else "Tap Start Recording to begin voice memo.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = SecondaryText
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!isRecordingVoice) {
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                val file = java.io.File.createTempFile("voice_memo_", ".3gp", context.cacheDir)
+                                                val recorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                                    android.media.MediaRecorder(context)
+                                                } else {
+                                                    @Suppress("DEPRECATION")
+                                                    android.media.MediaRecorder()
+                                                }.apply {
+                                                    setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+                                                    setOutputFormat(android.media.MediaRecorder.OutputFormat.THREE_GPP)
+                                                    setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AMR_NB)
+                                                    setOutputFile(file.absolutePath)
+                                                    prepare()
+                                                    start()
+                                                }
+                                                activeMediaRecorder = recorder
+                                                recordedAudioFile = file
+                                                isRecordingVoice = true
+                                            } catch (e: Exception) {
+                                                onShowMessage("Failed to start recording: ${e.localizedMessage}", true)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack),
+                                        shape = TeamFlowButtonShape
+                                    ) {
+                                        Text(if (recordedAudioFile != null) "Record Again" else "Start Recording")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            try {
+                                                activeMediaRecorder?.stop()
+                                                activeMediaRecorder?.release()
+                                                activeMediaRecorder = null
+                                            } catch (_: Exception) {}
+                                            isRecordingVoice = false
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = SoftRedText),
+                                        shape = TeamFlowButtonShape
+                                    ) {
+                                        Text("Stop Recording")
+                                    }
+                                }
+                                if (recordedAudioFile != null && !isRecordingVoice) {
+                                    Button(
+                                        onClick = {
+                                            recordedAudioFile?.let { file ->
+                                                onUploadVoiceMemo(task, Uri.fromFile(file))
+                                            }
+                                            showVoiceMemoDialog = false
+                                            recordedAudioFile = null
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack),
+                                        shape = TeamFlowButtonShape
+                                    ) {
+                                        Text("Upload")
+                                    }
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                if (isRecordingVoice) {
+                                    try { activeMediaRecorder?.stop(); activeMediaRecorder?.release() } catch (_: Exception) {}
+                                }
+                                showVoiceMemoDialog = false
+                                isRecordingVoice = false
+                            }) {
+                                Text("Cancel")
+                            }
+                        },
+                        shape = TeamFlowCardShape
                     )
                 }
             }

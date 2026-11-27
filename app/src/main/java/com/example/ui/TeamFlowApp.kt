@@ -294,8 +294,11 @@ private fun AuthenticatedTeamFlowShell(
     ) { }
     var notificationPrompted by rememberSaveable(user.uid) { mutableStateOf(false) }
 
-    LaunchedEffect(user.uid) {
-        viewModel.syncProfileOnSignIn(user)
+    LaunchedEffect(user.uid, pendingInviteToken) {
+        viewModel.syncProfileAndWorkspaceOnSignIn(
+            user = user,
+            autoCreatePersonalWorkspace = pendingInviteToken.isNullOrBlank()
+        )
     }
 
     val isOnline by NetworkMonitor.observeIsOnline(context)
@@ -346,10 +349,11 @@ private fun AuthenticatedTeamFlowShell(
             FcmTokenManager.updateNotificationsPreference(context, user.uid, profile.notificationsEnabled)
         }
     }
-    val effectiveName = profile?.displayName?.takeIf { it.isNotBlank() }
-        ?: user.displayName?.takeIf { it.isNotBlank() }
-        ?: user.email?.substringBefore("@")
-        ?: "Member"
+    val effectiveName = TeamRepository.resolveEffectiveDisplayName(
+        profileDisplayName = profile?.displayName,
+        authDisplayName = user.displayName,
+        email = profile?.email?.takeIf { it.isNotBlank() } ?: user.email
+    )
     val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: user.email.orEmpty()
 
     if (!pendingInviteToken.isNullOrBlank()) {
@@ -644,6 +648,9 @@ private fun WorkspaceMainScaffold(
                 onDeleteAttachment = { teamId, taskId, attId ->
                     viewModel.deleteAttachment(teamId, taskId, attId)
                 },
+                onUploadVoiceMemo = { task, uri ->
+                    viewModel.uploadVoiceMemo(task, uri)
+                },
                 onShowMessage = { msg, isErr ->
                     viewModel.showFeedback(msg, isErr)
                 }
@@ -694,11 +701,21 @@ private fun WorkspaceMainScaffold(
                                 color = PrimaryBlack
                             )
                             Text(
+                                text = effectiveName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PrimaryBlack,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("sidebar_user_name")
+                            )
+                            Text(
                                 text = "${bundle.team.name} • ${bundle.currentUserRole.label}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SecondaryText,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("sidebar_workspace_name")
                             )
                         }
                     }

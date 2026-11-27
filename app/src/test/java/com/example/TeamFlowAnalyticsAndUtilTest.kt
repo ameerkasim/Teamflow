@@ -25,6 +25,8 @@ import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskAttachment
 import com.example.data.model.TaskSubmission
 import androidx.core.content.FileProvider
+import com.example.data.local.CachedTaskEntity
+import com.example.data.local.TeamFlowLocalDatabase
 import com.example.ui.screens.filterTasksForList
 import com.example.ui.screens.matchesGlobalSearch
 import com.example.util.LeaderboardPeriod
@@ -553,5 +555,99 @@ class TeamFlowAnalyticsAndUtilTest {
             "teams/team_alpha/tasks/task_42/description_images/photo_1.jpg",
             FirebaseStorageHelper.buildTaskDescriptionImageStoragePath("team_alpha", "task_42", "photo_1.jpg")
         )
+    }
+
+    @Test
+    fun `voice memo storage path formats correctly`() {
+        val path = FirebaseStorageHelper.buildTaskVoiceMemoStoragePath("team_1", "task_99", "memo_01.3gp")
+        assertEquals("teams/team_1/tasks/task_99/voice_memos/memo_01.3gp", path)
+    }
+
+    @Test
+    fun `cached task entity roundtrip preserves all essential fields`() {
+        val original = TaskItem(
+            id = "t_cached_1",
+            teamId = "team_alpha",
+            adminUid = "admin_1",
+            title = "Voice Memo Verification",
+            description = "Test description with audio proof",
+            priority = TaskPriority.HIGH.name,
+            status = TaskStatus.IN_PROGRESS.name,
+            assigneeUids = listOf("u1", "u2"),
+            assigneeNames = listOf("Aarav", "Diya"),
+            startDate = "2026-11-27",
+            dueDate = "2026-12-01",
+            assignedAtMillis = 1700000000000L,
+            deadlineAtMillis = 1700086400000L,
+            maxPoints = 12.0,
+            category = "Mobile Dev",
+            descriptionImageUrls = listOf("https://storage.googleapis.com/img1.jpg")
+        )
+
+        val entity = CachedTaskEntity.fromTaskItem(original)
+        assertEquals(original.id, entity.id)
+        assertEquals(original.teamId, entity.teamId)
+        assertEquals(original.title, entity.title)
+        assertEquals(original.priority, entity.priority)
+        assertEquals(original.status, entity.status)
+        assertEquals("u1,u2", entity.assigneeUids)
+        assertEquals("Aarav|Diya", entity.assigneeNames)
+        assertEquals("https://storage.googleapis.com/img1.jpg", entity.descriptionImageUrls)
+
+        val restored = entity.toTaskItem()
+        assertEquals(original.id, restored.id)
+        assertEquals(original.teamId, restored.teamId)
+        assertEquals(original.title, restored.title)
+        assertEquals(original.description, restored.description)
+        assertEquals(original.priority, restored.priority)
+        assertEquals(original.status, restored.status)
+        assertEquals(original.assigneeUids, restored.assigneeUids)
+        assertEquals(original.assigneeNames, restored.assigneeNames)
+        assertEquals(original.startDate, restored.startDate)
+        assertEquals(original.dueDate, restored.dueDate)
+        assertEquals(original.maxPoints, restored.maxPoints, 0.001)
+        assertEquals(original.category, restored.category)
+        assertEquals(original.descriptionImageUrls, restored.descriptionImageUrls)
+    }
+
+    @Test
+    fun `room local database caches and observes tasks offline`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, TeamFlowLocalDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.cachedTaskDao()
+
+            val task1 = TaskItem(id = "t1", teamId = "team_alpha", title = "Setup Room Cache", status = TaskStatus.ASSIGNED.name)
+            val task2 = TaskItem(id = "t2", teamId = "team_alpha", title = "Record Voice Memo", status = TaskStatus.IN_PROGRESS.name)
+            val taskOtherTeam = TaskItem(id = "t3", teamId = "team_beta", title = "Other Team Task", status = TaskStatus.APPROVED.name)
+
+            dao.insertTasks(listOf(
+                CachedTaskEntity.fromTaskItem(task1),
+                CachedTaskEntity.fromTaskItem(task2),
+                CachedTaskEntity.fromTaskItem(taskOtherTeam)
+            ))
+
+            val teamAlphaTasks = dao.getTasksForTeam("team_alpha")
+            assertEquals(2, teamAlphaTasks.size)
+            assertEquals(listOf("t1", "t2"), teamAlphaTasks.map { it.id }.sorted())
+
+            val singleTask = dao.getTaskById("t2")
+            assertNotNull(singleTask)
+            assertEquals("Record Voice Memo", singleTask!!.title)
+
+            // Clear and replace
+            dao.clearTasksForTeam("team_alpha")
+            val emptyList = dao.getTasksForTeam("team_alpha")
+            assertTrue(emptyList.isEmpty())
+
+            // team_beta should still be intact
+            val teamBetaTasks = dao.getTasksForTeam("team_beta")
+            assertEquals(1, teamBetaTasks.size)
+            assertEquals("t3", teamBetaTasks.first().id)
+        } finally {
+            db.close()
+        }
     }
 }

@@ -7,6 +7,8 @@ import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.firebase.unwrapFirestoreError
+import com.example.data.local.CachedTaskEntity
+import com.example.data.local.TeamFlowLocalDatabase
 import com.example.data.model.AccountStatus
 import com.example.data.model.ApprovalHistory
 import com.example.data.model.AssignmentStatus
@@ -40,6 +42,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -50,6 +53,7 @@ class TaskRepository(
     private val auth: FirebaseAuth = Firebase.auth,
     private val appContext: Context? = null
 ) {
+    private val localDb by lazy { appContext?.let { TeamFlowLocalDatabase.getInstance(it) } }
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -79,25 +83,53 @@ class TaskRepository(
             emit(emptyList())
             return@flow
         }
+        val taskDao = localDb?.cachedTaskDao()
+        val cached = runCatching {
+            taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+        }.getOrNull()
+        if (!cached.isNullOrEmpty()) {
+            emit(cached)
+        }
+
         val path = "teams/$teamId/tasks"
         val query = if (isPrivileged) {
             db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("assigneeUids", currentUid)
         }
-        query.snapshots()
-            .map { snapshot ->
-                snapshot.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
-            }
-            .catch { error ->
-                val unwrapped = unwrapFirestoreError(error)
-                if (auth.currentUser?.uid == currentUid) {
-                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+        try {
+            query.snapshots()
+                .map { snapshot ->
+                    val tasks = snapshot.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                    runCatching {
+                        kotlinx.coroutines.runBlocking {
+                            taskDao?.insertTasks(tasks.map { CachedTaskEntity.fromTaskItem(it) })
+                        }
+                    }
+                    tasks
                 }
-                throw unwrapped
+                .catch { error ->
+                    val unwrapped = unwrapFirestoreError(error)
+                    val fallback = taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+                    if (!fallback.isNullOrEmpty()) {
+                        emit(fallback)
+                    } else {
+                        if (auth.currentUser?.uid == currentUid) {
+                            handleFirestoreError(unwrapped, OperationType.LIST, path)
+                        }
+                        throw unwrapped
+                    }
+                }
+                .collect { emit(it) }
+        } catch (e: Exception) {
+            val fallback = taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+            if (!fallback.isNullOrEmpty()) {
+                emit(fallback)
+            } else {
+                throw e
             }
-            .collect { emit(it) }
+        }
     }
 
     fun observeTask(teamId: String, taskId: String, currentUid: String): Flow<TaskItem?> = flow {
@@ -1954,6 +1986,37 @@ class TaskRepository(
                 throw unwrapped
             }
             .collect { emit(it) }
+    }
+
+    suspend fun uploadVoiceMemoAttachment(
+        task: TaskItem,
+        localAudioUri: Uri,
+        uploaderName: String,
+        fileName: String = "voice_memo_${System.currentTimeMillis()}.3gp"
+    ): Result<String> {
+        return try {
+            val ctx = appContext ?: error("Application context required.")
+            val downloadUrl = FirebaseStorageHelper.uploadTaskVoiceMemo(
+                context = ctx,
+                teamId = task.teamId,
+                taskId = task.id,
+                localAudioUri = localAudioUri,
+                fileName = fileName
+            ).getOrThrow()
+
+            addAttachment(
+                task = task,
+                uploaderName = uploaderName,
+                fileName = fileName,
+                mimeType = "audio/3gpp",
+                sizeBytes = 0L,
+                previewBase64 = downloadUrl
+            ).map { downloadUrl }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }
 

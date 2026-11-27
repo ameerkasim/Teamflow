@@ -86,29 +86,162 @@ class TeamRepository(
             .collect { emit(it) }
     }
 
-    suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> {
-        val path = "users/${user.uid}"
+    suspend fun ensureUserProfile(user: FirebaseUser): Result<Unit> =
+        ensureUserProfileAndPersonalWorkspace(
+            user = user,
+            autoCreatePersonalWorkspace = false
+        ).map { }
+
+    suspend fun ensureUserProfileAndPersonalWorkspace(
+        user: FirebaseUser,
+        autoCreatePersonalWorkspace: Boolean = true
+    ): Result<String?> {
+        var path = "users/${user.uid}"
         return try {
             val uid = requireUserId()
             check(uid == user.uid) { "Authenticated user mismatch." }
-            val docRef = db.collection("users").document(uid)
-            val snap = docRef.get().await()
-            if (!snap.exists()) {
-                val displayName = (user.displayName?.takeIf { it.isNotBlank() }
-                    ?: user.email?.substringBefore("@")
-                    ?: "TeamFlow User").take(80)
-                val email = (user.email ?: "user@teamflow.app").trim().lowercase().take(160)
+            if (user.displayName.isNullOrBlank()) {
+                runCatching { user.reload().await() }
+            }
+            val freshUser = auth.currentUser?.takeIf { it.uid == uid } ?: user
+            val authDisplayName = freshUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+            val rawEmail = freshUser.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            val normalizedEmail = (rawEmail ?: "user@teamflow.app").take(160)
+            val resolvedName = resolveAuthenticatedDisplayName(authDisplayName, rawEmail)
+            val authPhotoUrl = freshUser.photoUrl?.toString()?.takeIf { it.isNotBlank() }?.take(500)
+
+            val userRef = db.collection("users").document(uid)
+            val userSnap = userRef.get().await()
+            val existingProfile = if (userSnap.exists()) {
+                userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+
+            if (existingProfile == null) {
                 val profile = UserProfile(
                     userId = uid,
-                    displayName = displayName,
-                    email = email,
-                    photoUrl = user.photoUrl?.toString(),
+                    displayName = resolvedName,
+                    email = normalizedEmail,
+                    photoUrl = authPhotoUrl,
                     timezone = "Asia/Kolkata",
                     notificationsEnabled = true
                 )
-                docRef.set(profile.toCreateMap()).await()
+                userRef.set(profile.toCreateMap()).await()
+            } else {
+                val profileUpdates = buildMap<String, Any> {
+                    val currentName = existingProfile.displayName.trim()
+                    if (currentName.isBlank() ||
+                        (authDisplayName != null && isGenericOrPlaceholderName(currentName, existingProfile.email.ifBlank { rawEmail }))
+                    ) {
+                        put("displayName", resolvedName)
+                    }
+                    if (!rawEmail.isNullOrBlank() && !existingProfile.email.equals(normalizedEmail, ignoreCase = true)) {
+                        put("email", normalizedEmail)
+                    }
+                    if (existingProfile.photoUrl.isNullOrBlank() && authPhotoUrl != null) {
+                        put("photoUrl", authPhotoUrl)
+                    }
+                    if (isNotEmpty()) {
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                }
+                if (profileUpdates.isNotEmpty()) {
+                    userRef.update(profileUpdates).await()
+                }
             }
-            Result.success(Unit)
+
+            if (!autoCreatePersonalWorkspace) {
+                return Result.success(existingProfile?.activeTeamId)
+            }
+
+            path = "teams"
+            val existingTeamsSnap = db.collection("teams")
+                .whereArrayContains("memberUids", uid)
+                .limit(1)
+                .get()
+                .await()
+
+            val existingTeamDoc = existingTeamsSnap.documents.firstOrNull()
+            if (existingTeamDoc != null) {
+                val existingTeamId = existingTeamDoc.id
+                if (existingProfile?.activeTeamId.isNullOrBlank()) {
+                    runCatching {
+                        userRef.update(
+                            mapOf(
+                                "activeTeamId" to existingTeamId,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                return Result.success(existingTeamId)
+            }
+
+            // No workspace exists yet for this UID: initialize a personal workspace using their Google Auth displayName.
+            val effectiveUserName = existingProfile?.displayName
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !isGenericOrPlaceholderName(it, rawEmail) }
+                ?: resolvedName
+            val personalTeamId = personalWorkspaceIdForUid(uid)
+            val personalWorkspaceName = buildPersonalWorkspaceName(effectiveUserName, rawEmail)
+            val teamRef = db.collection("teams").document(personalTeamId)
+            path = teamRef.path
+
+            val team = Team(
+                name = personalWorkspaceName,
+                description = "Personal workspace for $effectiveUserName",
+                timezone = "Asia/Kolkata",
+                adminUid = uid,
+                adminEmail = normalizedEmail,
+                ownerUid = uid,
+                ownerEmail = normalizedEmail,
+                adminUids = listOf(uid),
+                memberUids = listOf(uid),
+                memberEmails = listOf(normalizedEmail),
+                weeklyTargetHours = 40L,
+                allowSelfRevision = true
+            )
+            teamRef.set(team.toCreateMap()).await()
+
+            val member = TeamMember(
+                teamId = personalTeamId,
+                uid = uid,
+                adminUid = uid,
+                email = normalizedEmail,
+                displayName = effectiveUserName,
+                photoUrl = existingProfile?.photoUrl ?: authPhotoUrl,
+                role = MemberRole.OWNER.name,
+                accountStatus = AccountStatus.ACTIVE.name,
+                jobTitle = "Workspace Owner"
+            )
+            teamRef.collection("members").document(uid)
+                .set(member.toCreateMap())
+                .await()
+
+            runCatching {
+                logActivityInternal(
+                    teamId = personalTeamId,
+                    adminUid = uid,
+                    actorUid = uid,
+                    actorName = effectiveUserName,
+                    actorRole = MemberRole.OWNER.name,
+                    action = "WORKSPACE_CREATED",
+                    targetType = "TEAM",
+                    targetId = personalTeamId,
+                    targetTitle = personalWorkspaceName,
+                    details = "Initialized personal TeamFlow workspace $personalWorkspaceName"
+                )
+            }
+
+            userRef.update(
+                mapOf(
+                    "activeTeamId" to personalTeamId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(personalTeamId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -166,6 +299,23 @@ class TeamRepository(
                 activeTeamId?.takeIf { it.isNotBlank() }?.let { put("activeTeamId", it) }
             }
             db.collection("users").document(uid).update(updates).await()
+
+            val targetTeamId = activeTeamId?.takeIf { it.isNotBlank() }
+                ?: runCatching { db.collection("users").document(uid).get().await().getString("activeTeamId") }.getOrNull()
+            if (!targetTeamId.isNullOrBlank()) {
+                runCatching {
+                    val memberRef = db.collection("teams").document(targetTeamId).collection("members").document(uid)
+                    val memberSnap = memberRef.get().await()
+                    if (memberSnap.exists() && memberSnap.getString("accountStatus") == AccountStatus.ACTIVE.name) {
+                        memberRef.update(
+                            mapOf(
+                                "displayName" to cleanName,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2079,5 +2229,77 @@ class TeamRepository(
             "createdAt" to FieldValue.serverTimestamp()
         )
         logRef.set(payload).await()
+    }
+
+    companion object {
+        private val GENERIC_PLACEHOLDER_NAMES = setOf(
+            "teamflow user",
+            "teamflow member",
+            "member",
+            "workspace owner",
+            "workspace leader",
+            "user"
+        )
+
+        fun resolveAuthenticatedDisplayName(
+            authDisplayName: String?,
+            email: String?
+        ): String {
+            val cleanAuthName = authDisplayName?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanAuthName != null) {
+                return cleanAuthName.take(80)
+            }
+            val emailPrefix = email
+                ?.substringBefore("@")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+            if (emailPrefix != null) {
+                return emailPrefix.take(80)
+            }
+            return "TeamFlow Member"
+        }
+
+        fun isGenericOrPlaceholderName(
+            name: String?,
+            email: String?
+        ): Boolean {
+            val clean = name?.trim().orEmpty()
+            if (clean.isBlank()) return true
+            if (clean.lowercase() in GENERIC_PLACEHOLDER_NAMES) return true
+            val emailPrefix = email?.substringBefore("@")?.trim()
+            return !emailPrefix.isNullOrBlank() && clean.equals(emailPrefix, ignoreCase = true)
+        }
+
+        fun resolveEffectiveDisplayName(
+            profileDisplayName: String?,
+            authDisplayName: String?,
+            email: String?
+        ): String {
+            val cleanProfile = profileDisplayName?.trim()?.takeIf { it.isNotBlank() }
+            val cleanAuth = authDisplayName?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanProfile != null && (!isGenericOrPlaceholderName(cleanProfile, email) || cleanAuth == null)) {
+                return cleanProfile.take(80)
+            }
+            return resolveAuthenticatedDisplayName(cleanAuth, email)
+        }
+
+        fun personalWorkspaceIdForUid(uid: String): String {
+            val sanitized = uid.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            return "personal_${sanitized.ifBlank { "user" }}".take(120)
+        }
+
+        fun buildPersonalWorkspaceName(
+            displayName: String?,
+            email: String? = null
+        ): String {
+            val resolved = resolveAuthenticatedDisplayName(displayName, email).trim()
+            if (resolved.equals("TeamFlow Member", ignoreCase = true)) {
+                return "Personal Workspace"
+            }
+            val suffix = if (resolved.endsWith("s", ignoreCase = true)) "' Workspace" else "'s Workspace"
+            val maxBaseLen = (80 - suffix.length).coerceAtLeast(1)
+            val base = resolved.take(maxBaseLen).trimEnd()
+            return "$base$suffix".take(80)
+        }
     }
 }

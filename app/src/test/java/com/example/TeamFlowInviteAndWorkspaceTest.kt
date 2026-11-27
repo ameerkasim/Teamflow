@@ -11,6 +11,7 @@ import com.example.data.model.MemberRole
 import com.example.data.model.Team
 import com.example.data.model.TeamInvitation
 import com.example.data.model.TeamMember
+import com.example.data.repository.TeamRepository
 import com.example.util.InviteTokenHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -254,6 +255,58 @@ class TeamFlowInviteAndWorkspaceTest {
         assertEquals(
             InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL,
             prefs.observeAppDownloadUrl("team_dl_1").first()
+        )
+    }
+
+    @Test
+    fun `authenticated display name and per-uid personal workspace helpers isolate users cleanly`() {
+        assertEquals(
+            "Amina Rahman",
+            TeamRepository.resolveAuthenticatedDisplayName("  Amina Rahman ", "amina@example.com")
+        )
+        assertEquals(
+            "marcus.chen",
+            TeamRepository.resolveAuthenticatedDisplayName("   ", "marcus.chen@example.com")
+        )
+        assertEquals(
+            "TeamFlow Member",
+            TeamRepository.resolveAuthenticatedDisplayName(null, null)
+        )
+
+        // Placeholder profile names yield to authenticated Google displayName, while custom user edits stay intact
+        assertEquals(
+            "Amina Rahman",
+            TeamRepository.resolveEffectiveDisplayName("TeamFlow User", "Amina Rahman", "amina@example.com")
+        )
+        assertEquals(
+            "Amina Rahman",
+            TeamRepository.resolveEffectiveDisplayName("amina", "Amina Rahman", "amina@example.com")
+        )
+        assertEquals(
+            "Amina R.",
+            TeamRepository.resolveEffectiveDisplayName("Amina R.", "Amina Rahman", "amina@example.com")
+        )
+
+        // Distinct Firebase UIDs produce separate personal workspace IDs & user-specific names
+        val uidOne = "uidAlpha123"
+        val uidTwo = "uidBeta456"
+        val wsIdOne = TeamRepository.personalWorkspaceIdForUid(uidOne)
+        val wsIdTwo = TeamRepository.personalWorkspaceIdForUid(uidTwo)
+        assertEquals("personal_uidAlpha123", wsIdOne)
+        assertEquals("personal_uidBeta456", wsIdTwo)
+        assertNotEquals(wsIdOne, wsIdTwo)
+
+        assertEquals(
+            "Amina Rahman's Workspace",
+            TeamRepository.buildPersonalWorkspaceName("Amina Rahman", "amina@example.com")
+        )
+        assertEquals(
+            "Lucas' Workspace",
+            TeamRepository.buildPersonalWorkspaceName("Lucas", "lucas@example.com")
+        )
+        assertEquals(
+            "Personal Workspace",
+            TeamRepository.buildPersonalWorkspaceName(null, null)
         )
     }
 }
