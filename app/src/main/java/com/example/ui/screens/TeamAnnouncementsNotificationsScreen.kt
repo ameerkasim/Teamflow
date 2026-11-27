@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,14 +28,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,10 +68,12 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatus
 import com.example.data.model.Announcement
 import com.example.data.model.AnnouncementPriority
+import com.example.data.model.InvitationStatus
 import com.example.data.model.MemberRole
 import com.example.data.model.TeamInvitation
 import com.example.data.model.TeamMember
 import com.example.data.model.TeamNotification
+import com.example.data.repository.GeneratedInvitationResult
 import com.example.ui.components.AnnouncementDialog
 import com.example.ui.components.AnnouncementPriorityBadge
 import com.example.ui.components.ConfirmationDialog
@@ -73,40 +88,66 @@ import com.example.ui.theme.DangerContainer
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenContainer
-import com.example.ui.theme.InfoContainer
 import com.example.ui.theme.InfoBlue
+import com.example.ui.theme.InfoContainer
 import com.example.ui.theme.PremiumGoldContainer
 import com.example.ui.theme.PremiumGoldDark
 import com.example.ui.theme.SuccessContainer
 import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.WarningContainer
 import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.WarningContainer
 import com.example.ui.viewmodel.WorkspaceDataBundle
+import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
 import com.example.util.PointsCalculator
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TeamManagementScreen(
     bundle: WorkspaceDataBundle,
-    onInviteMember: (name: String, email: String) -> Unit,
+    currentUserId: String,
+    appDownloadUrl: String = InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL,
+    latestGeneratedInvite: GeneratedInvitationResult? = null,
+    isBusy: Boolean = false,
+    onSaveAppDownloadUrl: (String) -> Unit = {},
+    onGenerateInvite: (name: String, email: String, role: MemberRole, expiresInDays: Long) -> Unit,
+    onClearGeneratedInvite: () -> Unit = {},
     onResendInvitation: (TeamInvitation) -> Unit,
     onRevokeInvitation: (TeamInvitation) -> Unit,
+    onDeleteInvitation: (TeamInvitation) -> Unit = {},
+    onClearInvitationHistory: (List<TeamInvitation>) -> Unit = {},
     onToggleMemberStatus: (TeamMember, AccountStatus) -> Unit,
-    onPermanentlyDeleteMember: (TeamMember) -> Unit = {}
+    onPermanentlyDeleteMember: (TeamMember) -> Unit = {},
+    onUpdateMemberRole: (TeamMember, MemberRole) -> Unit = { _, _ -> },
+    onTransferOwnership: (TeamMember) -> Unit = {},
+    onNotifyMessage: (String) -> Unit = {}
 ) {
     if (!bundle.isAdmin) {
         TeamFlowEmptyState(
             title = "Admin Access Required",
-            subtitle = "Only the workspace leader can manage team members and invitations.",
+            subtitle = "Only the workspace Owner or Admin can manage team members and invitations.",
             modifier = Modifier.padding(16.dp)
         )
         return
     }
 
+    val context = LocalContext.current
     var showInviteDialog by remember { mutableStateOf(false) }
     var inspectingMember by remember { mutableStateOf<TeamMember?>(null) }
     var confirmingStatusChange by remember { mutableStateOf<Pair<TeamMember, AccountStatus>?>(null) }
     var confirmingPermanentDelete by remember { mutableStateOf<TeamMember?>(null) }
+    var confirmingRoleChange by remember { mutableStateOf<Pair<TeamMember, MemberRole>?>(null) }
+    var confirmingOwnershipTransfer by remember { mutableStateOf<TeamMember?>(null) }
+    var confirmingRevokeInvite by remember { mutableStateOf<TeamInvitation?>(null) }
+    var confirmingDeleteInvite by remember { mutableStateOf<TeamInvitation?>(null) }
+    var confirmingClearHistory by remember { mutableStateOf(false) }
+
+    val activePendingCount = remember(bundle.invitations) {
+        bundle.invitations.count { it.isActivePending() }
+    }
+    val historicalInviteCount = remember(bundle.invitations) {
+        bundle.invitations.count { !it.isActivePending() }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -131,15 +172,22 @@ fun TeamManagementScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Team Directory (${bundle.members.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "${bundle.members.count { it.parsedStatus == AccountStatus.ACTIVE }} active • ${bundle.invitations.count { it.status == "PENDING" }} pending invites",
+                            "Team Directory (${bundle.members.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "${bundle.members.count { it.parsedStatus == AccountStatus.ACTIVE }} active • $activePendingCount pending invites",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Button(
-                        onClick = { showInviteDialog = true },
+                        onClick = {
+                            onClearGeneratedInvite()
+                            showInviteDialog = true
+                        },
                         modifier = Modifier.testTag("open_invite_member_button")
                     ) {
                         Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -152,8 +200,20 @@ fun TeamManagementScreen(
 
         items(bundle.members, key = { it.uid }) { member ->
             val perf = bundle.memberPerformance.firstOrNull { it.memberUid == member.uid }
-            val isSelfAdmin = member.parsedRole == MemberRole.ADMIN
+            val effectiveRole = member.effectiveRole(bundle.team)
+            val isOwnerMember = effectiveRole == MemberRole.OWNER
+            val isAdminMember = effectiveRole == MemberRole.ADMIN
             val isActive = member.parsedStatus == AccountStatus.ACTIVE
+            val canManageStatus = !isOwnerMember &&
+                member.uid != currentUserId &&
+                (bundle.isOwner || !effectiveRole.isPrivileged)
+            val canOwnerChangeRole = bundle.isOwner && !isOwnerMember && member.uid != currentUserId && isActive
+
+            val (roleBg, roleFg) = when (effectiveRole) {
+                MemberRole.OWNER -> PremiumGoldContainer to PremiumGoldDark
+                MemberRole.ADMIN -> ForestGreenContainer to ForestGreen
+                MemberRole.MEMBER -> InfoContainer to InfoBlue
+            }
 
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -177,7 +237,11 @@ fun TeamManagementScreen(
                         ) {
                             MemberAvatarBadge(name = member.displayName, photoUrl = member.photoUrl, size = 44.dp)
                             Column {
-                                Text(member.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (member.uid == currentUserId) "${member.displayName} (You)" else member.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Text(
                                     member.email,
                                     style = MaterialTheme.typography.bodySmall,
@@ -189,9 +253,9 @@ fun TeamManagementScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             PillBadge(
-                                text = member.parsedRole.label,
-                                containerColor = if (isSelfAdmin) PremiumGoldContainer else InfoContainer,
-                                contentColor = if (isSelfAdmin) PremiumGoldDark else InfoBlue
+                                text = effectiveRole.label,
+                                containerColor = roleBg,
+                                contentColor = roleFg
                             )
                             PillBadge(
                                 text = member.parsedStatus.label,
@@ -209,20 +273,40 @@ fun TeamManagementScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         OutlinedButton(
-                            onClick = { inspectingMember = member },
-                            modifier = Modifier.weight(1f)
+                            onClick = { inspectingMember = member }
                         ) {
                             Text("Inspect")
                         }
-                        if (!isSelfAdmin) {
+
+                        if (canOwnerChangeRole) {
+                            val nextRole = if (isAdminMember) MemberRole.MEMBER else MemberRole.ADMIN
+                            OutlinedButton(
+                                onClick = { confirmingRoleChange = member to nextRole },
+                                modifier = Modifier.testTag("change_role_${member.uid}")
+                            ) {
+                                Text(if (isAdminMember) "Make Member" else "Make Admin")
+                            }
+                            OutlinedButton(
+                                onClick = { confirmingOwnershipTransfer = member },
+                                modifier = Modifier.testTag("transfer_owner_${member.uid}")
+                            ) {
+                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Transfer Owner")
+                            }
+                        }
+
+                        if (canManageStatus) {
                             val nextStatus = if (isActive) AccountStatus.DEACTIVATED else AccountStatus.ACTIVE
                             OutlinedButton(
                                 onClick = { confirmingStatusChange = member to nextStatus },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("toggle_member_status_${member.uid}")
+                                modifier = Modifier.testTag("toggle_member_status_${member.uid}")
                             ) {
                                 Text(
                                     if (isActive) "Remove" else "Restore",
@@ -232,9 +316,7 @@ fun TeamManagementScreen(
                             if (!isActive) {
                                 OutlinedButton(
                                     onClick = { confirmingPermanentDelete = member },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("permanent_delete_member_${member.uid}")
+                                    modifier = Modifier.testTag("permanent_delete_member_${member.uid}")
                                 ) {
                                     Text("Permanent Delete", color = DangerRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -245,42 +327,223 @@ fun TeamManagementScreen(
             }
         }
 
-        if (bundle.invitations.isNotEmpty()) {
-            item {
+        item {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 SectionHeader(
-                    title = "Workspace Invitations (${bundle.invitations.size})",
-                    subtitle = "Track pending and historical invites",
+                    title = "Invitation History (${bundle.invitations.size})",
+                    subtitle = "$activePendingCount active pending • $historicalInviteCount historical",
+                    modifier = Modifier.weight(1f)
+                )
+                if (historicalInviteCount > 0) {
+                    OutlinedButton(
+                        onClick = { confirmingClearHistory = true },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("clear_invite_history_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp), tint = DangerRed)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear History", color = DangerRed)
+                    }
+                }
+            }
+        }
+
+        if (bundle.invitations.isEmpty()) {
+            item {
+                TeamFlowEmptyState(
+                    title = "No Workspace Invitations Yet",
+                    subtitle = "Tap Invite to generate a secure link for a new team member or admin.",
                     modifier = Modifier.widthIn(max = 760.dp)
                 )
             }
+        } else {
             items(bundle.invitations, key = { it.id }) { invite ->
+                val effectiveStatus = invite.effectiveStatus()
+                val isActivePending = invite.isActivePending()
+                val inviteRole = invite.parsedRole
+
+                val (statusBg, statusFg) = when (effectiveStatus) {
+                    InvitationStatus.PENDING -> WarningContainer to WarningAmber
+                    InvitationStatus.ACCEPTED -> SuccessContainer to SuccessGreen
+                    InvitationStatus.DECLINED -> DangerContainer to DangerRed
+                    InvitationStatus.REVOKED -> DangerContainer to DangerRed
+                    InvitationStatus.EXPIRED -> DangerContainer to DangerRed
+                }
+
                 Card(
                     shape = MaterialTheme.shapes.medium,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, BorderSlate),
-                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .testTag("invite_history_card_${invite.id}")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(invite.invitedName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(invite.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                "Status: ${invite.status} • ${IstTime.formatTimestamp(invite.createdAt)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ForestGreen
-                            )
-                        }
-                        if (invite.status == "PENDING") {
-                            Row {
-                                IconButton(onClick = { onResendInvitation(invite) }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh invitation", tint = ForestGreen)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = invite.invitedName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = invite.email,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PillBadge(
+                                    text = inviteRole.label,
+                                    containerColor = if (inviteRole == MemberRole.ADMIN) PremiumGoldContainer else InfoContainer,
+                                    contentColor = if (inviteRole == MemberRole.ADMIN) PremiumGoldDark else InfoBlue
+                                )
+                                PillBadge(
+                                    text = effectiveStatus.label,
+                                    containerColor = statusBg,
+                                    contentColor = statusFg
+                                )
+                                IconButton(
+                                    onClick = { confirmingDeleteInvite = invite },
+                                    modifier = Modifier.testTag("delete_invite_${invite.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        contentDescription = "Delete invitation entry",
+                                        tint = DangerRed
+                                    )
                                 }
-                                IconButton(onClick = { onRevokeInvitation(invite) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Revoke invitation", tint = DangerRed)
+                            }
+                        }
+
+                        Text(
+                            text = "Workspace: ${invite.teamName.ifBlank { bundle.team.name }} • Invited by ${invite.invitedByName.ifBlank { "Workspace Leader" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = buildString {
+                                append("Created: ${IstTime.formatTimestamp(invite.createdAt)}")
+                                if (invite.expiresAtMillis > 0L) {
+                                    append(" • Expires: ${IstTime.formatMillisIst(invite.expiresAtMillis)}")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ForestGreen
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isActivePending && invite.inviteLink.isNotBlank()) {
+                                val extractedToken = InviteTokenHelper.extractTokenFromInput(invite.inviteLink)
+                                val clickableLink = if (!extractedToken.isNullOrBlank()) {
+                                    InviteTokenHelper.buildWebLinkUrl(extractedToken, appDownloadUrl)
+                                } else {
+                                    invite.inviteLink
+                                }
+                                val emailSubject = InviteTokenHelper.buildInviteEmailSubject(
+                                    invite.teamName.ifBlank { bundle.team.name }
+                                )
+                                val emailBody = InviteTokenHelper.buildInviteEmailBody(
+                                    workspaceName = invite.teamName.ifBlank { bundle.team.name },
+                                    invitedName = invite.invitedName,
+                                    invitedEmail = invite.email,
+                                    roleLabel = inviteRole.label,
+                                    rawToken = extractedToken,
+                                    fallbackInviteLink = invite.inviteLink,
+                                    expiresAtLabel = if (invite.expiresAtMillis > 0L) {
+                                        IstTime.formatMillisIst(invite.expiresAtMillis)
+                                    } else null,
+                                    appDownloadUrl = appDownloadUrl
+                                )
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val opened = InviteTokenHelper.openGmailInviteComposer(
+                                            context = context,
+                                            recipientEmail = invite.email,
+                                            subject = emailSubject,
+                                            body = emailBody
+                                        )
+                                        if (!opened) {
+                                            onNotifyMessage("No email app found on device; copy or share link instead.")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("gmail_history_invite_${invite.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Gmail")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText("TeamFlow Invitation Link", clickableLink)
+                                        )
+                                        onNotifyMessage("Invitation link copied")
+                                    },
+                                    modifier = Modifier.testTag("copy_history_invite_${invite.id}")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy Link")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_EMAIL, arrayOf(invite.email))
+                                            putExtra(Intent.EXTRA_SUBJECT, emailSubject)
+                                            putExtra(Intent.EXTRA_TEXT, emailBody)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share Invitation"))
+                                    },
+                                    modifier = Modifier.testTag("share_history_invite_${invite.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Share")
+                                }
+                            }
+                            if (isActivePending || effectiveStatus == InvitationStatus.EXPIRED) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onResendInvitation(invite)
+                                        showInviteDialog = true
+                                    },
+                                    modifier = Modifier.testTag("refresh_invite_${invite.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = ForestGreen)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Refresh Link")
+                                }
+                            }
+                            if (isActivePending) {
+                                OutlinedButton(
+                                    onClick = { confirmingRevokeInvite = invite },
+                                    modifier = Modifier.testTag("revoke_invite_${invite.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp), tint = DangerRed)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Revoke", color = DangerRed)
                                 }
                             }
                         }
@@ -292,10 +555,21 @@ fun TeamManagementScreen(
 
     if (showInviteDialog) {
         InviteMemberDialog(
-            onDismiss = { showInviteDialog = false },
-            onInvite = { name, email ->
-                onInviteMember(name, email)
+            workspaceName = bundle.team.name,
+            isOwner = bundle.isOwner,
+            appDownloadUrl = appDownloadUrl,
+            generatedResult = latestGeneratedInvite,
+            isBusy = isBusy,
+            onDismiss = {
+                onClearGeneratedInvite()
                 showInviteDialog = false
+            },
+            onSaveAppDownloadUrl = onSaveAppDownloadUrl,
+            onGenerateInvite = { name, email, role, days ->
+                onGenerateInvite(name, email, role, days)
+            },
+            onResetGenerated = {
+                onClearGeneratedInvite()
             }
         )
     }
@@ -321,7 +595,7 @@ fun TeamManagementScreen(
     confirmingPermanentDelete?.let { member ->
         ConfirmationDialog(
             title = "Permanently Delete Team Member?",
-            message = "This action permanently removes the selected Member's TeamFlow workspace membership and associated eligible team-specific access. The person's global authentication account will not be deleted. This action cannot be undone.",
+            message = "This action permanently removes ${member.displayName}'s TeamFlow workspace membership and associated eligible team-specific access. Their global Google authentication account will not be deleted. This action cannot be undone.",
             confirmLabel = "Permanently Delete",
             isDestructive = true,
             onConfirm = {
@@ -329,6 +603,80 @@ fun TeamManagementScreen(
                 confirmingPermanentDelete = null
             },
             onDismiss = { confirmingPermanentDelete = null }
+        )
+    }
+
+    confirmingRoleChange?.let { (member, targetRole) ->
+        ConfirmationDialog(
+            title = "Change Role to ${targetRole.label}?",
+            message = if (targetRole == MemberRole.ADMIN) {
+                "${member.displayName} will gain workspace management, task approval, and member invitation permissions."
+            } else {
+                "${member.displayName} will switch to standard Member permissions."
+            },
+            confirmLabel = "Update Role",
+            isDestructive = false,
+            onConfirm = {
+                onUpdateMemberRole(member, targetRole)
+                confirmingRoleChange = null
+            },
+            onDismiss = { confirmingRoleChange = null }
+        )
+    }
+
+    confirmingOwnershipTransfer?.let { member ->
+        ConfirmationDialog(
+            title = "Transfer Workspace Ownership?",
+            message = "${member.displayName} will become the Owner of ${bundle.team.name}, and your role will change to Admin.",
+            confirmLabel = "Transfer Ownership",
+            isDestructive = true,
+            onConfirm = {
+                onTransferOwnership(member)
+                confirmingOwnershipTransfer = null
+            },
+            onDismiss = { confirmingOwnershipTransfer = null }
+        )
+    }
+
+    confirmingRevokeInvite?.let { invite ->
+        ConfirmationDialog(
+            title = "Revoke Pending Invitation?",
+            message = "Revoking the invitation for ${invite.invitedName} (${invite.email}) immediately invalidates its invitation link.",
+            confirmLabel = "Revoke",
+            isDestructive = true,
+            onConfirm = {
+                onRevokeInvitation(invite)
+                confirmingRevokeInvite = null
+            },
+            onDismiss = { confirmingRevokeInvite = null }
+        )
+    }
+
+    confirmingDeleteInvite?.let { invite ->
+        ConfirmationDialog(
+            title = "Delete Invitation Record?",
+            message = "Delete the invitation record for ${invite.invitedName} (${invite.email})? This removes only this invitation entry and never removes active workspace members.",
+            confirmLabel = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteInvitation(invite)
+                confirmingDeleteInvite = null
+            },
+            onDismiss = { confirmingDeleteInvite = null }
+        )
+    }
+
+    if (confirmingClearHistory) {
+        ConfirmationDialog(
+            title = "Clear Invitation History?",
+            message = "Delete $historicalInviteCount completed, declined, revoked, and expired invitation record(s)? Active pending invitations ($activePendingCount) and all workspace members will be preserved.",
+            confirmLabel = "Clear History",
+            isDestructive = true,
+            onConfirm = {
+                onClearInvitationHistory(bundle.invitations)
+                confirmingClearHistory = false
+            },
+            onDismiss = { confirmingClearHistory = false }
         )
     }
 
@@ -346,7 +694,7 @@ fun TeamManagementScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("${member.parsedRole.label} • ${member.email}", style = MaterialTheme.typography.bodySmall)
+                    Text("${member.effectiveRole(bundle.team).label} • ${member.email}", style = MaterialTheme.typography.bodySmall)
                     member.jobTitle?.let { Text("Title: $it", style = MaterialTheme.typography.bodySmall) }
                     member.bio?.let { Text("Bio: $it", style = MaterialTheme.typography.bodySmall) }
                     if (member.skills.isNotEmpty()) {

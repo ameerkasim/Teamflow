@@ -84,7 +84,9 @@ import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.authStateFlow
 import com.example.data.auth.signOut
 import com.example.data.firebase.UiState
+import com.example.data.local.WorkspacePreferences
 import com.example.data.model.TaskStatus
+import com.example.data.repository.GeneratedInvitationResult
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TeamRepository
 import com.example.ui.components.DailyUpdateDialog
@@ -97,6 +99,7 @@ import com.example.ui.screens.AnnouncementsScreen
 import com.example.ui.screens.ApprovalsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DailyUpdatesScreen
+import com.example.ui.screens.InvitationAcceptScreen
 import com.example.ui.screens.LeaderboardScreen
 import com.example.ui.screens.MemberDashboardScreen
 import com.example.ui.screens.MemberPortfolioScreen
@@ -145,7 +148,11 @@ enum class MemberNavTab(val label: String, val icon: ImageVector) {
 }
 
 @Composable
-fun TeamFlowApp() {
+fun TeamFlowApp(
+    pendingInviteToken: String? = null,
+    onSetPendingInviteToken: (String) -> Unit = {},
+    onConsumeInviteToken: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -187,12 +194,18 @@ fun TeamFlowApp() {
 
     val signedInUser = currentUser
     if (signedInUser == null) {
-        AuthScreen(onAuthSuccess = { autoSignInChecked = true })
+        AuthScreen(
+            hasPendingInvite = !pendingInviteToken.isNullOrBlank(),
+            onAuthSuccess = { autoSignInChecked = true }
+        )
     } else {
         // Keyed by UID so switching Google accounts resets ViewModel state cleanly
         androidx.compose.runtime.key(signedInUser.uid) {
             AuthenticatedTeamFlowShell(
                 user = signedInUser,
+                pendingInviteToken = pendingInviteToken,
+                onSetPendingInviteToken = onSetPendingInviteToken,
+                onConsumeInviteToken = onConsumeInviteToken,
                 onSignOut = {
                     signOut(credentialManager = credentialManager, scope = scope)
                 }
@@ -204,6 +217,9 @@ fun TeamFlowApp() {
 @Composable
 private fun AuthenticatedTeamFlowShell(
     user: FirebaseUser,
+    pendingInviteToken: String?,
+    onSetPendingInviteToken: (String) -> Unit,
+    onConsumeInviteToken: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -213,11 +229,14 @@ private fun AuthenticatedTeamFlowShell(
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    val teamRepo = TeamRepository(context.applicationContext)
-                    val taskRepo = TaskRepository(context.applicationContext)
+                    val appContext = context.applicationContext
+                    val teamRepo = TeamRepository(appContext)
+                    val taskRepo = TaskRepository(appContext)
+                    val workspacePrefs = WorkspacePreferences(appContext)
                     return TeamFlowViewModel(
                         teamRepository = teamRepo,
                         taskRepository = taskRepo,
+                        workspacePreferences = workspacePrefs,
                         currentUserId = user.uid,
                         currentUserEmail = user.email.orEmpty(),
                         currentUserDisplayName = user.displayName.orEmpty(),
@@ -245,12 +264,21 @@ private fun AuthenticatedTeamFlowShell(
     val taskEvidenceAttachments by viewModel.taskEvidenceAttachments.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val latestGeneratedInvite by viewModel.latestGeneratedInvite.collectAsStateWithLifecycle()
+    val pendingInvitePreview by viewModel.pendingInvitePreview.collectAsStateWithLifecycle()
+    val appDownloadUrl by viewModel.appDownloadUrlState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(feedback) {
         val current = feedback ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(current.message)
         viewModel.clearFeedback()
+    }
+
+    LaunchedEffect(pendingInviteToken, user.uid) {
+        if (!pendingInviteToken.isNullOrBlank()) {
+            viewModel.loadInvitationByToken(pendingInviteToken)
+        }
     }
 
     val profile = (userProfileState as? UiState.Success)?.data
@@ -260,6 +288,36 @@ private fun AuthenticatedTeamFlowShell(
         ?: user.email?.substringBefore("@")
         ?: "Member"
     val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: user.email.orEmpty()
+
+    if (!pendingInviteToken.isNullOrBlank()) {
+        InvitationAcceptScreen(
+            previewState = pendingInvitePreview,
+            currentUserEmail = effectiveEmail,
+            isBusy = isBusy,
+            onRetry = { viewModel.loadInvitationByToken(pendingInviteToken) },
+            onAccept = {
+                viewModel.acceptInvitationByToken(pendingInviteToken) {
+                    onConsumeInviteToken()
+                }
+            },
+            onDecline = {
+                viewModel.declineInvitationByToken(pendingInviteToken) {
+                    onConsumeInviteToken()
+                }
+            },
+            onOpenWorkspace = { teamId ->
+                viewModel.selectTeam(teamId)
+                viewModel.clearPendingInvitePreview()
+                onConsumeInviteToken()
+            },
+            onSwitchAccount = onSignOut,
+            onClose = {
+                viewModel.clearPendingInvitePreview()
+                onConsumeInviteToken()
+            }
+        )
+        return
+    }
 
     when (val ws = workspaceState) {
         is UiState.Loading -> {
@@ -300,6 +358,7 @@ private fun AuthenticatedTeamFlowShell(
                         pendingInvites = pendingInvites,
                         isBusy = isBusy,
                         onAcceptInvite = { viewModel.acceptInvitation(it) },
+                        onJoinByToken = onSetPendingInviteToken,
                         onCreateWorkspace = { name, desc, hrs ->
                             viewModel.createWorkspace(name, desc, hrs)
                         },
@@ -317,12 +376,16 @@ private fun AuthenticatedTeamFlowShell(
                     teams = teams,
                     pendingInvites = pendingInvites,
                     isOnline = isOnline,
+                    isBusy = isBusy,
+                    latestGeneratedInvite = latestGeneratedInvite,
+                    appDownloadUrl = appDownloadUrl,
                     taskDetailState = taskDetailState,
                     revisionsState = revisionsState,
                     submittedQueue = submittedQueue,
                     taskEvidenceSubmissions = taskEvidenceSubmissions,
                     taskEvidenceAttachments = taskEvidenceAttachments,
                     snackbarHostState = snackbarHostState,
+                    onJoinByToken = onSetPendingInviteToken,
                     onSignOut = onSignOut
                 )
             }
@@ -342,12 +405,16 @@ private fun WorkspaceMainScaffold(
     teams: List<com.example.data.model.Team>,
     pendingInvites: List<com.example.data.model.Team>,
     isOnline: Boolean,
+    isBusy: Boolean,
+    latestGeneratedInvite: GeneratedInvitationResult?,
+    appDownloadUrl: String,
     taskDetailState: UiState<com.example.ui.viewmodel.TaskDetailBundle>,
     revisionsState: List<com.example.data.model.DailyUpdateRevision>,
     submittedQueue: Map<String, List<com.example.data.model.TaskSubmission>>,
     taskEvidenceSubmissions: Map<String, List<com.example.data.model.TaskSubmission>>,
     taskEvidenceAttachments: Map<String, List<com.example.data.model.TaskAttachment>>,
     snackbarHostState: SnackbarHostState,
+    onJoinByToken: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -464,7 +531,7 @@ private fun WorkspaceMainScaffold(
                             color = ForestGreen
                         )
                         Text(
-                            text = bundle.team.name,
+                            text = "${bundle.team.name} (${bundle.currentUserRole.label})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -659,20 +726,43 @@ private fun WorkspaceMainScaffold(
 
                             AdminNavSection.TEAM -> TeamManagementScreen(
                                 bundle = bundle,
-                                onInviteMember = { name, email ->
-                                    viewModel.inviteMember(bundle.team, email, name)
+                                currentUserId = viewModel.currentUserId,
+                                appDownloadUrl = appDownloadUrl,
+                                latestGeneratedInvite = latestGeneratedInvite,
+                                isBusy = isBusy,
+                                onSaveAppDownloadUrl = { url ->
+                                    viewModel.saveAppDownloadUrl(bundle.team.id, url)
                                 },
+                                onGenerateInvite = { name, email, role, days ->
+                                    viewModel.generateInvitation(bundle.team, email, name, role, days)
+                                },
+                                onClearGeneratedInvite = { viewModel.clearLatestGeneratedInvite() },
                                 onResendInvitation = { inv ->
-                                    viewModel.resendInvitation(bundle.team, inv)
+                                    viewModel.refreshInvitation(bundle.team, inv)
                                 },
                                 onRevokeInvitation = { inv ->
                                     viewModel.revokeInvitation(bundle.team, inv)
+                                },
+                                onDeleteInvitation = { inv ->
+                                    viewModel.deleteInvitationRecord(bundle.team, inv)
+                                },
+                                onClearInvitationHistory = { invs ->
+                                    viewModel.clearInvitationHistory(bundle.team, invs)
                                 },
                                 onToggleMemberStatus = { member, status ->
                                     viewModel.setMemberStatus(bundle.team, member.uid, status)
                                 },
                                 onPermanentlyDeleteMember = { member ->
                                     viewModel.permanentlyDeleteMember(bundle.team, member)
+                                },
+                                onUpdateMemberRole = { member, role ->
+                                    viewModel.updateMemberRole(bundle.team, member, role)
+                                },
+                                onTransferOwnership = { member ->
+                                    viewModel.transferOwnership(bundle.team, member)
+                                },
+                                onNotifyMessage = { msg ->
+                                    viewModel.showFeedback(msg)
                                 }
                             )
 
@@ -728,6 +818,7 @@ private fun WorkspaceMainScaffold(
 
                             AdminNavSection.SETTINGS -> ProfileAndSettingsScreen(
                                 profile = profile,
+                                currentUserId = viewModel.currentUserId,
                                 fallbackName = effectiveName,
                                 fallbackEmail = effectiveEmail,
                                 fallbackPhotoUrl = photoUrl,
@@ -742,9 +833,11 @@ private fun WorkspaceMainScaffold(
                                 onCreateWorkspace = { name, desc, hrs ->
                                     viewModel.createWorkspace(name, desc, hrs)
                                 },
-                                onUpdateTeamSettings = { id, name, desc, tz, hrs, selfRev ->
-                                    viewModel.updateTeamSettings(id, name, desc, tz, hrs, selfRev)
+                                onUpdateTeamSettings = { teamObj, name, desc, tz, hrs, selfRev ->
+                                    viewModel.updateTeamSettings(teamObj, name, desc, tz, hrs, selfRev)
                                 },
+                                onJoinByToken = onJoinByToken,
+                                onOpenTeamManagement = { adminSection = AdminNavSection.TEAM },
                                 onSignOut = onSignOut
                             )
                         }
@@ -985,6 +1078,7 @@ private fun WorkspaceMainScaffold(
                         when (memberProfileSubTab) {
                             0 -> ProfileAndSettingsScreen(
                                 profile = profile,
+                                currentUserId = viewModel.currentUserId,
                                 fallbackName = effectiveName,
                                 fallbackEmail = effectiveEmail,
                                 fallbackPhotoUrl = photoUrl,
@@ -1000,6 +1094,7 @@ private fun WorkspaceMainScaffold(
                                     viewModel.createWorkspace(name, desc, hrs)
                                 },
                                 onUpdateTeamSettings = { _, _, _, _, _, _ -> },
+                                onJoinByToken = onJoinByToken,
                                 onSignOut = onSignOut
                             )
 

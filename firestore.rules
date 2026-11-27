@@ -46,6 +46,38 @@ service cloud.firestore {
       return val is timestamp && val <= request.time;
     }
 
+    function teamDoc(teamId) {
+      return get(/databases/$(database)/documents/teams/$(teamId)).data;
+    }
+
+    function isTeamDataOwner(teamData) {
+      return isSignedIn() && (
+        ('ownerUid' in teamData && teamData.ownerUid is string && teamData.ownerUid.size() > 0)
+          ? teamData.ownerUid == request.auth.uid
+          : teamData.adminUid == request.auth.uid
+      );
+    }
+
+    function isTeamDataAdmin(teamData) {
+      return isSignedIn() && (
+        isTeamDataOwner(teamData) ||
+        ('adminUids' in teamData && teamData.adminUids is list && teamData.adminUids.size() > 0 && request.auth.uid in teamData.adminUids) ||
+        ((!('adminUids' in teamData) || !(teamData.adminUids is list) || teamData.adminUids.size() == 0) && teamData.adminUid == request.auth.uid)
+      );
+    }
+
+    function isTeamOwner(teamId) {
+      return isTeamDataOwner(teamDoc(teamId));
+    }
+
+    function isTeamAdmin(teamId) {
+      return isTeamDataAdmin(teamDoc(teamId));
+    }
+
+    function isTeamMember(teamId) {
+      return isSignedIn() && request.auth.uid in teamDoc(teamId).memberUids;
+    }
+
     // --- ENTITY VALIDATION HELPERS ---
     function isValidUserProfile(data) {
       return isValidId(data.userId) &&
@@ -67,6 +99,10 @@ service cloud.firestore {
         isValidString(data.timezone, 2, 60) &&
         isValidId(data.adminUid) &&
         isValidString(data.adminEmail, 3, 160) &&
+        isOptString(data, 'ownerUid', 128) &&
+        isOptString(data, 'ownerEmail', 160) &&
+        (!('adminUids' in data) || isValidStringList(data.adminUids, 25)) &&
+        (!('pendingAdminEmails' in data) || isValidStringList(data.pendingAdminEmails, 25)) &&
         data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 && data.memberUids[0] is string &&
         data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 25 && data.memberEmails[0] is string &&
         data.weeklyTargetHours is int && data.weeklyTargetHours >= 1 && data.weeklyTargetHours <= 168 &&
@@ -79,7 +115,7 @@ service cloud.firestore {
         isValidId(data.adminUid) &&
         isValidString(data.email, 3, 160) &&
         isValidString(data.displayName, 1, 80) &&
-        data.role in ['ADMIN', 'MEMBER'] &&
+        data.role in ['OWNER', 'ADMIN', 'MEMBER'] &&
         data.accountStatus in ['ACTIVE', 'DEACTIVATED'] &&
         isOptString(data, 'photoUrl', 500) &&
         isOptString(data, 'jobTitle', 80) &&
@@ -93,12 +129,37 @@ service cloud.firestore {
     function isValidInvitation(data) {
       return isValidId(data.teamId) &&
         isValidString(data.teamName, 2, 80) &&
+        isOptString(data, 'workspaceDescription', 400) &&
         isValidString(data.email, 3, 160) &&
         isValidString(data.invitedName, 1, 80) &&
-        data.role == 'MEMBER' &&
-        data.status in ['PENDING', 'ACCEPTED', 'REVOKED'] &&
+        data.role in ['ADMIN', 'MEMBER'] &&
+        data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] &&
         isValidId(data.adminUid) &&
-        isValidString(data.invitedByName, 1, 80);
+        isOptString(data, 'invitedByUid', 128) &&
+        isValidString(data.invitedByName, 1, 80) &&
+        isOptString(data, 'tokenHash', 128) &&
+        isOptString(data, 'inviteLink', 400) &&
+        (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
+        isOptString(data, 'acceptedByUid', 128) &&
+        (!('acceptedAtMillis' in data) || (data.acceptedAtMillis is int && data.acceptedAtMillis >= 0));
+    }
+
+    function isValidInviteLink(data) {
+      return isValidId(data.tokenHash) &&
+        isValidId(data.teamId) &&
+        isValidId(data.invitationId) &&
+        isValidString(data.teamName, 2, 80) &&
+        isOptString(data, 'workspaceDescription', 400) &&
+        isValidString(data.invitedEmail, 3, 160) &&
+        isValidString(data.invitedName, 1, 80) &&
+        data.role in ['ADMIN', 'MEMBER'] &&
+        data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] &&
+        data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
+        isValidId(data.adminUid) &&
+        isValidId(data.invitedByUid) &&
+        isValidString(data.invitedByName, 1, 80) &&
+        isOptString(data, 'acceptedByUid', 128) &&
+        (!('acceptedAtMillis' in data) || (data.acceptedAtMillis is int && data.acceptedAtMillis >= 0));
     }
 
     function isValidTask(data) {
@@ -242,7 +303,7 @@ service cloud.firestore {
         data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
         isValidId(data.authorUid) &&
         isValidString(data.authorName, 1, 80) &&
-        data.authorRole in ['ADMIN', 'MEMBER'] &&
+        data.authorRole in ['OWNER', 'ADMIN', 'MEMBER'] &&
         isValidString(data.body, 1, 1500) &&
         isOptString(data, 'attachmentName', 200);
     }
@@ -326,7 +387,7 @@ service cloud.firestore {
         isValidId(data.adminUid) &&
         isValidId(data.actorUid) &&
         isValidString(data.actorName, 1, 80) &&
-        data.actorRole in ['ADMIN', 'MEMBER'] &&
+        data.actorRole in ['OWNER', 'ADMIN', 'MEMBER'] &&
         isValidString(data.action, 2, 60) &&
         isValidString(data.targetType, 2, 40) &&
         isValidString(data.targetId, 1, 128) &&
@@ -375,23 +436,70 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
+    // Opaque SHA-256 token lookup index: enumeration (list) is strictly denied.
+    match /invite_links/{tokenHash} {
+      allow get: if isSignedIn() && isValidId(tokenHash);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(tokenHash) &&
+        isValidInviteLink(incoming()) &&
+        incoming().tokenHash == tokenHash &&
+        incoming().status == 'PENDING' &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().expiresAtMillis > request.time.toMillis() &&
+        incoming().keys().hasAll(['tokenHash', 'teamId', 'invitationId', 'teamName', 'invitedEmail', 'invitedName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['tokenHash', 'teamId', 'invitationId', 'teamName', 'workspaceDescription', 'invitedEmail', 'invitedName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'acceptedByUid', 'acceptedAtMillis', 'createdAt', 'updatedAt']) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        isTeamAdmin(incoming().teamId) &&
+        incoming().adminUid == teamDoc(incoming().teamId).adminUid &&
+        (incoming().role == 'MEMBER' || (incoming().role == 'ADMIN' && isTeamOwner(incoming().teamId)));
+
+      allow update: if isSignedIn() &&
+        isValidId(tokenHash) &&
+        isValidInviteLink(incoming()) &&
+        incoming().tokenHash == existing().tokenHash &&
+        incoming().teamId == existing().teamId &&
+        incoming().invitationId == existing().invitationId &&
+        incoming().adminUid == existing().adminUid &&
+        incoming().invitedEmail == existing().invitedEmail &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) && (
+          (isTeamAdmin(existing().teamId) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expiresAtMillis', 'invitedName', 'teamName', 'workspaceDescription', 'invitedByUid', 'invitedByName', 'updatedAt'])) ||
+          (hasVerifiedEmail() &&
+           existing().invitedEmail == request.auth.token.email.lower() &&
+           existing().status == 'PENDING' &&
+           existing().expiresAtMillis > request.time.toMillis() &&
+           incoming().status in ['ACCEPTED', 'DECLINED'] &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAtMillis', 'updatedAt']) &&
+           (incoming().status == 'DECLINED' || incoming().acceptedByUid == request.auth.uid))
+        );
+
+      allow delete: if isSignedIn() && isValidId(tokenHash) && resource != null && isTeamAdmin(existing().teamId);
+    }
+
     match /teams/{teamId} {
       allow get: if isSignedIn() && isValidId(teamId) && (
         request.auth.uid in existing().memberUids ||
-        (hasVerifiedEmail() && request.auth.token.email in existing().memberEmails)
+        (hasVerifiedEmail() && request.auth.token.email.lower() in existing().memberEmails)
       );
       allow list: if isSignedIn() && (
         request.auth.uid in resource.data.memberUids ||
-        (hasVerifiedEmail() && request.auth.token.email in resource.data.memberEmails)
+        (hasVerifiedEmail() && request.auth.token.email.lower() in resource.data.memberEmails)
       );
 
       allow create: if isSignedIn() &&
         isValidId(teamId) &&
         isValidTeam(incoming()) &&
         incoming().adminUid == request.auth.uid &&
+        (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
+        (!('adminUids' in incoming()) || request.auth.uid in incoming().adminUids) &&
         request.auth.uid in incoming().memberUids &&
         incoming().keys().hasAll(['name', 'timezone', 'adminUid', 'adminEmail', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'description', 'timezone', 'adminUid', 'adminEmail', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'description', 'timezone', 'adminUid', 'adminEmail', 'ownerUid', 'ownerEmail', 'adminUids', 'pendingAdminEmails', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'createdAt', 'updatedAt']) &&
         isValidTimestamp(incoming().createdAt) &&
         isValidTimestamp(incoming().updatedAt);
 
@@ -401,24 +509,37 @@ service cloud.firestore {
         incoming().adminUid == existing().adminUid &&
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) && (
-          (existing().adminUid == request.auth.uid &&
+          (isTeamDataOwner(existing()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'timezone', 'ownerUid', 'ownerEmail', 'adminUids', 'pendingAdminEmails', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'updatedAt'])) ||
+          (isTeamDataAdmin(existing()) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'timezone', 'memberUids', 'memberEmails', 'weeklyTargetHours', 'allowSelfRevision', 'updatedAt'])) ||
           (hasVerifiedEmail() &&
-           request.auth.token.email in existing().memberEmails &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+           request.auth.token.email.lower() in existing().memberEmails &&
            request.auth.uid in incoming().memberUids &&
            incoming().memberUids.hasAll(existing().memberUids) &&
-           incoming().memberUids.size() <= existing().memberUids.size() + 1)
+           incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
+           (
+             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
+             ('pendingAdminEmails' in existing() &&
+              request.auth.token.email.lower() in existing().pendingAdminEmails &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'pendingAdminEmails', 'updatedAt']) &&
+              (!('adminUids' in existing()) || incoming().adminUids.hasAll(existing().adminUids)) &&
+              request.auth.uid in incoming().adminUids)
+           ))
         );
 
-      allow delete: if isSignedIn() && isValidId(teamId) && existing().adminUid == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(teamId) && isTeamDataOwner(existing());
 
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(memberUid) && (
-          existing().uid == request.auth.uid || existing().adminUid == request.auth.uid
+          existing().uid == request.auth.uid ||
+          isTeamMember(teamId) ||
+          isTeamAdmin(teamId)
         );
         allow list: if isSignedIn() && (
-          resource.data.uid == request.auth.uid || resource.data.adminUid == request.auth.uid
+          resource.data.uid == request.auth.uid ||
+          isTeamMember(teamId) ||
+          isTeamAdmin(teamId)
         );
 
         allow create: if isSignedIn() &&
@@ -433,14 +554,17 @@ service cloud.firestore {
           isValidTimestamp(incoming().updatedAt) && (
             (incoming().adminUid == request.auth.uid &&
              incoming().uid == request.auth.uid &&
-             incoming().role == 'ADMIN' &&
-             get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid) ||
+             incoming().role in ['OWNER', 'ADMIN'] &&
+             teamDoc(teamId).adminUid == request.auth.uid) ||
             (incoming().uid == request.auth.uid &&
-             incoming().role == 'MEMBER' &&
              incoming().accountStatus == 'ACTIVE' &&
              hasVerifiedEmail() &&
-             request.auth.token.email in get(/databases/$(database)/documents/teams/$(teamId)).data.memberEmails &&
-             incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid)
+             request.auth.token.email.lower() in teamDoc(teamId).memberEmails &&
+             incoming().adminUid == teamDoc(teamId).adminUid &&
+             (incoming().role == 'MEMBER' ||
+              (incoming().role == 'ADMIN' && (
+               ('adminUids' in teamDoc(teamId) && request.auth.uid in teamDoc(teamId).adminUids) ||
+               ('pendingAdminEmails' in teamDoc(teamId) && request.auth.token.email.lower() in teamDoc(teamId).pendingAdminEmails)))))
           );
 
         allow update: if isSignedIn() &&
@@ -450,27 +574,38 @@ service cloud.firestore {
           incoming().teamId == existing().teamId &&
           incoming().uid == existing().uid &&
           incoming().adminUid == existing().adminUid &&
-          incoming().role == existing().role &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (existing().adminUid == request.auth.uid &&
+            (isTeamOwner(teamId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'photoUrl', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
+            (isTeamAdmin(teamId) &&
+             incoming().role == existing().role &&
+             existing().role != 'OWNER' &&
+             !isTeamDataOwner(teamDoc(teamId)) &&
+             (!('ownerUid' in teamDoc(teamId)) ? existing().uid != teamDoc(teamId).adminUid : existing().uid != teamDoc(teamId).ownerUid) &&
              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
             (existing().uid == request.auth.uid &&
+             incoming().role == existing().role &&
              existing().accountStatus == 'ACTIVE' &&
              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'updatedAt']))
           );
 
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(memberUid) && existing().adminUid == request.auth.uid;
+        allow delete: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(memberUid) &&
+          isTeamAdmin(teamId) &&
+          existing().role != 'OWNER' &&
+          (!('ownerUid' in teamDoc(teamId)) ? existing().uid != teamDoc(teamId).adminUid : existing().uid != teamDoc(teamId).ownerUid);
       }
 
       match /invitations/{inviteId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && (
-          existing().adminUid == request.auth.uid ||
-          (hasVerifiedEmail() && existing().email == request.auth.token.email)
+          isTeamAdmin(teamId) ||
+          (hasVerifiedEmail() && existing().email == request.auth.token.email.lower())
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid ||
-          (hasVerifiedEmail() && resource.data.email == request.auth.token.email)
+          isTeamAdmin(teamId) ||
+          (hasVerifiedEmail() && resource.data.email == request.auth.token.email.lower())
         );
 
         allow create: if isSignedIn() &&
@@ -478,14 +613,14 @@ service cloud.firestore {
           isValidId(inviteId) &&
           isValidInvitation(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
-          incoming().role == 'MEMBER' &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().status == 'PENDING' &&
           incoming().keys().hasAll(['teamId', 'teamName', 'email', 'invitedName', 'role', 'status', 'adminUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['teamId', 'teamName', 'email', 'invitedName', 'role', 'status', 'adminUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'teamName', 'workspaceDescription', 'email', 'invitedName', 'role', 'status', 'adminUid', 'invitedByUid', 'invitedByName', 'tokenHash', 'inviteLink', 'expiresAtMillis', 'acceptedByUid', 'acceptedAtMillis', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId) &&
+          (incoming().role == 'MEMBER' || (incoming().role == 'ADMIN' && isTeamOwner(teamId)));
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -497,25 +632,26 @@ service cloud.firestore {
           incoming().role == existing().role &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (existing().adminUid == request.auth.uid &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'invitedName', 'updatedAt'])) ||
+            (isTeamAdmin(teamId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'invitedName', 'tokenHash', 'inviteLink', 'expiresAtMillis', 'invitedByUid', 'invitedByName', 'updatedAt'])) ||
             (hasVerifiedEmail() &&
-             existing().email == request.auth.token.email &&
+             existing().email == request.auth.token.email.lower() &&
              existing().status == 'PENDING' &&
-             incoming().status == 'ACCEPTED' &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+             (!('expiresAtMillis' in existing()) || existing().expiresAtMillis == 0 || existing().expiresAtMillis > request.time.toMillis()) &&
+             incoming().status in ['ACCEPTED', 'DECLINED'] &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAtMillis', 'updatedAt']))
           );
 
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && existing().adminUid == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && isTeamAdmin(teamId);
       }
 
       match /tasks/{taskId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && (
-          existing().adminUid == request.auth.uid ||
+          isTeamAdmin(teamId) ||
           request.auth.uid in existing().assigneeUids
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid ||
+          isTeamAdmin(teamId) ||
           request.auth.uid in resource.data.assigneeUids
         );
 
@@ -524,14 +660,14 @@ service cloud.firestore {
           isValidId(taskId) &&
           isValidTask(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'ASSIGNED' &&
           incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'category', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'archived', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -542,7 +678,7 @@ service cloud.firestore {
           incoming().createdByUid == existing().createdByUid &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (existing().adminUid == request.auth.uid &&
+            (isTeamAdmin(teamId) &&
              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt'])) ||
             (request.auth.uid in existing().assigneeUids &&
              existing().status != 'APPROVED' &&
@@ -551,16 +687,16 @@ service cloud.firestore {
              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'loggedHours', 'blockerReason', 'latestSubmissionSummary', 'updatedAt']))
           );
 
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && existing().adminUid == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isTeamAdmin(teamId);
 
         match /submissions/{submissionId} {
           allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(submissionId) && (
-            existing().adminUid == request.auth.uid ||
+            isTeamAdmin(teamId) ||
             existing().memberUid == request.auth.uid ||
             request.auth.uid in existing().assigneeUids
           );
           allow list: if isSignedIn() && (
-            resource.data.adminUid == request.auth.uid ||
+            isTeamAdmin(teamId) ||
             resource.data.memberUid == request.auth.uid ||
             request.auth.uid in resource.data.assigneeUids
           );
@@ -586,7 +722,7 @@ service cloud.firestore {
             isValidId(taskId) &&
             isValidId(submissionId) &&
             isValidSubmission(incoming()) &&
-            existing().adminUid == request.auth.uid &&
+            isTeamAdmin(teamId) &&
             existing().reviewStatus != 'APPROVED' &&
             incoming().teamId == existing().teamId &&
             incoming().taskId == existing().taskId &&
@@ -601,10 +737,10 @@ service cloud.firestore {
 
         match /comments/{commentId} {
           allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(commentId) && (
-            existing().adminUid == request.auth.uid || request.auth.uid in existing().assigneeUids
+            isTeamAdmin(teamId) || request.auth.uid in existing().assigneeUids
           );
           allow list: if isSignedIn() && (
-            resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids
+            isTeamAdmin(teamId) || request.auth.uid in resource.data.assigneeUids
           );
 
           allow create: if isSignedIn() &&
@@ -618,7 +754,7 @@ service cloud.firestore {
             incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'authorUid', 'authorName', 'authorRole', 'body', 'createdAt']) &&
             incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'authorUid', 'authorName', 'authorRole', 'body', 'attachmentName', 'createdAt']) &&
             isValidTimestamp(incoming().createdAt) && (
-              get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.adminUid == request.auth.uid ||
+              isTeamAdmin(teamId) ||
               request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids
             );
 
@@ -627,10 +763,10 @@ service cloud.firestore {
 
         match /attachments/{attachmentId} {
           allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(attachmentId) && (
-            existing().adminUid == request.auth.uid || request.auth.uid in existing().assigneeUids
+            isTeamAdmin(teamId) || request.auth.uid in existing().assigneeUids
           );
           allow list: if isSignedIn() && (
-            resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.assigneeUids
+            isTeamAdmin(teamId) || request.auth.uid in resource.data.assigneeUids
           );
 
           allow create: if isSignedIn() &&
@@ -644,23 +780,23 @@ service cloud.firestore {
             incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'createdAt']) &&
             incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'previewBase64', 'submissionId', 'createdAt']) &&
             isValidTimestamp(incoming().createdAt) && (
-              get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.adminUid == request.auth.uid ||
+              isTeamAdmin(teamId) ||
               request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids
             );
 
           allow update: if false;
           allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(attachmentId) && (
-            existing().adminUid == request.auth.uid || existing().uploaderUid == request.auth.uid
+            isTeamAdmin(teamId) || existing().uploaderUid == request.auth.uid
           );
         }
       }
 
       match /daily_updates/{updateId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && (
-          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+          isTeamAdmin(teamId) || existing().memberUid == request.auth.uid
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+          isTeamAdmin(teamId) || resource.data.memberUid == request.auth.uid
         );
 
         allow create: if isSignedIn() &&
@@ -673,8 +809,8 @@ service cloud.firestore {
           incoming().keys().hasOnly(['teamId', 'adminUid', 'memberUid', 'memberName', 'date', 'completedToday', 'workInProgress', 'pendingTasks', 'challenges', 'blockers', 'tomorrowPlan', 'hoursWorked', 'revisionCount', 'attachmentName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids &&
-          incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid;
+          request.auth.uid in teamDoc(teamId).memberUids &&
+          incoming().adminUid == teamDoc(teamId).adminUid;
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -687,17 +823,17 @@ service cloud.firestore {
           incoming().date == existing().date &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.allowSelfRevision == true &&
+          teamDoc(teamId).allowSelfRevision == true &&
           incoming().diff(existing()).affectedKeys().hasOnly(['completedToday', 'workInProgress', 'pendingTasks', 'challenges', 'blockers', 'tomorrowPlan', 'hoursWorked', 'revisionCount', 'attachmentName', 'updatedAt']);
 
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && existing().adminUid == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && isTeamAdmin(teamId);
 
         match /revisions/{revId} {
           allow get: if isSignedIn() && isValidId(teamId) && isValidId(updateId) && isValidId(revId) && (
-            existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+            isTeamAdmin(teamId) || existing().memberUid == request.auth.uid
           );
           allow list: if isSignedIn() && (
-            resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+            isTeamAdmin(teamId) || resource.data.memberUid == request.auth.uid
           );
 
           allow create: if isSignedIn() &&
@@ -719,10 +855,10 @@ service cloud.firestore {
 
       match /announcements/{announcementId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(announcementId) && (
-          existing().adminUid == request.auth.uid || request.auth.uid in existing().memberUids
+          isTeamAdmin(teamId) || request.auth.uid in existing().memberUids
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.memberUids
+          isTeamAdmin(teamId) || request.auth.uid in resource.data.memberUids
         );
 
         allow create: if isSignedIn() &&
@@ -730,13 +866,13 @@ service cloud.firestore {
           isValidId(announcementId) &&
           isValidAnnouncement(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().authorUid == request.auth.uid &&
           incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'content', 'authorUid', 'authorName', 'priority', 'pinned', 'readByUids', 'memberUids', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'content', 'authorUid', 'authorName', 'priority', 'pinned', 'expiresAtDate', 'attachmentName', 'readByUids', 'memberUids', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -747,7 +883,7 @@ service cloud.firestore {
           incoming().authorUid == existing().authorUid &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (existing().adminUid == request.auth.uid &&
+            (isTeamAdmin(teamId) &&
              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'priority', 'pinned', 'expiresAtDate', 'attachmentName', 'memberUids', 'readByUids', 'updatedAt'])) ||
             (request.auth.uid in existing().memberUids &&
              incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']) &&
@@ -755,7 +891,7 @@ service cloud.firestore {
              incoming().readByUids.hasAll(existing().readByUids))
           );
 
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(announcementId) && existing().adminUid == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(announcementId) && isTeamAdmin(teamId);
       }
 
       match /notifications/{notificationId} {
@@ -771,7 +907,7 @@ service cloud.firestore {
           incoming().keys().hasOnly(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids;
+          request.auth.uid in teamDoc(teamId).memberUids;
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -785,16 +921,16 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
 
         allow delete: if isSignedIn() && isValidId(teamId) && isValidId(notificationId) && (
-          existing().recipientUid == request.auth.uid || existing().adminUid == request.auth.uid
+          existing().recipientUid == request.auth.uid || isTeamAdmin(teamId)
         );
       }
 
       match /task_assignments/{assignmentId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(assignmentId) && (
-          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+          isTeamAdmin(teamId) || existing().memberUid == request.auth.uid
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+          isTeamAdmin(teamId) || resource.data.memberUid == request.auth.uid
         );
 
         allow create: if isSignedIn() &&
@@ -802,12 +938,12 @@ service cloud.firestore {
           isValidId(assignmentId) &&
           isValidTaskAssignment(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'autoPoints', 'finalPoints', 'approvalStatus', 'proofStatus', 'proofCount', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberEmail', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'latestSubmissionId', 'latestSubmissionSummary', 'blockerReason', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAt', 'firstSubmittedAtMillis', 'lastSubmittedAt', 'lastSubmittedAtMillis', 'timeTakenMillis', 'maxPoints', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'adjustedAtMillis', 'approvalStatus', 'latestFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'proofStatus', 'proofCount', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -819,7 +955,7 @@ service cloud.firestore {
           incoming().memberUid == existing().memberUid &&
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
-            (existing().adminUid == request.auth.uid &&
+            (isTeamAdmin(teamId) &&
              incoming().diff(existing()).affectedKeys().hasOnly(['taskTitle', 'memberName', 'memberEmail', 'assignmentStatus', 'workStatus', 'progressPercent', 'loggedHours', 'submissionStatus', 'submissionCount', 'latestSubmissionId', 'latestSubmissionSummary', 'blockerReason', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAt', 'firstSubmittedAtMillis', 'lastSubmittedAt', 'lastSubmittedAtMillis', 'timeTakenMillis', 'maxPoints', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'adjustedAtMillis', 'approvalStatus', 'latestFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'proofStatus', 'proofCount', 'updatedAt'])) ||
             (existing().memberUid == request.auth.uid &&
              existing().assignmentStatus == 'ASSIGNED' &&
@@ -834,16 +970,16 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
           isValidId(teamId) &&
           isValidId(assignmentId) &&
-          existing().adminUid == request.auth.uid &&
+          isTeamAdmin(teamId) &&
           existing().approvalStatus != 'APPROVED';
       }
 
       match /activity_logs/{logId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(logId) && (
-          existing().adminUid == request.auth.uid || existing().actorUid == request.auth.uid
+          isTeamAdmin(teamId) || existing().actorUid == request.auth.uid
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || resource.data.actorUid == request.auth.uid
+          isTeamAdmin(teamId) || resource.data.actorUid == request.auth.uid
         );
 
         allow create: if isSignedIn() &&
@@ -855,18 +991,18 @@ service cloud.firestore {
           incoming().keys().hasAll(['teamId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'targetTitle', 'details', 'createdAt']) &&
           incoming().keys().hasOnly(['teamId', 'adminUid', 'actorUid', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'targetTitle', 'details', 'createdAt']) &&
           isValidTimestamp(incoming().createdAt) &&
-          request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.memberUids &&
-          incoming().adminUid == get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid;
+          request.auth.uid in teamDoc(teamId).memberUids &&
+          incoming().adminUid == teamDoc(teamId).adminUid;
 
         allow update, delete: if false;
       }
 
       match /approval_history/{historyId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(historyId) && (
-          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+          isTeamAdmin(teamId) || existing().memberUid == request.auth.uid
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+          isTeamAdmin(teamId) || resource.data.memberUid == request.auth.uid
         );
 
         allow create: if isSignedIn() &&
@@ -874,42 +1010,42 @@ service cloud.firestore {
           isValidId(historyId) &&
           isValidApprovalHistory(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().reviewerUid == request.auth.uid &&
           incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'submissionId', 'memberUid', 'memberName', 'adminUid', 'reviewerUid', 'reviewerName', 'decision', 'feedback', 'createdAt']) &&
           incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'submissionId', 'memberUid', 'memberName', 'adminUid', 'reviewerUid', 'reviewerName', 'decision', 'feedback', 'createdAt']) &&
           isValidTimestamp(incoming().createdAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update, delete: if false;
       }
 
       match /reports/{reportId} {
-        allow get: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && existing().adminUid == request.auth.uid;
-        allow list: if isSignedIn() && resource.data.adminUid == request.auth.uid;
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && isTeamAdmin(teamId);
+        allow list: if isSignedIn() && isTeamAdmin(teamId);
 
         allow create: if isSignedIn() &&
           isValidId(teamId) &&
           isValidId(reportId) &&
           isValidTeamReport(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().generatedByUid == request.auth.uid &&
           incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'reportType', 'dateRangeLabel', 'taskCount', 'approvedCount', 'dailyUpdatesCount', 'totalHours', 'fileName', 'generatedByUid', 'generatedByName', 'createdAt']) &&
           incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'reportType', 'dateRangeLabel', 'targetMemberUid', 'targetMemberName', 'targetTaskId', 'taskCount', 'approvedCount', 'dailyUpdatesCount', 'totalHours', 'fileName', 'generatedByUid', 'generatedByName', 'createdAt']) &&
           isValidTimestamp(incoming().createdAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update: if false;
-        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && existing().adminUid == request.auth.uid && existing().teamId == teamId;
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(reportId) && isTeamAdmin(teamId) && existing().teamId == teamId;
       }
 
       match /point_transactions/{txId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(txId) && (
-          existing().adminUid == request.auth.uid || request.auth.uid in existing().memberUids
+          isTeamAdmin(teamId) || request.auth.uid in existing().memberUids
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || request.auth.uid in resource.data.memberUids
+          isTeamAdmin(teamId) || request.auth.uid in resource.data.memberUids
         );
 
         allow create: if isSignedIn() &&
@@ -917,18 +1053,18 @@ service cloud.firestore {
           isValidId(txId) &&
           isValidPointTransaction(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberUids', 'autoPoints', 'finalPoints', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAtMillis', 'awardedAtMillis', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'adminUid', 'memberUid', 'memberName', 'memberUids', 'autoPoints', 'manualAdjustedPoints', 'finalPoints', 'adjustmentReason', 'adjustedByUid', 'adjustedByName', 'assignedAtMillis', 'deadlineAtMillis', 'firstSubmittedAtMillis', 'awardedAtMillis', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
           isValidId(txId) &&
           isValidPointTransaction(incoming()) &&
-          existing().adminUid == request.auth.uid &&
+          isTeamAdmin(teamId) &&
           incoming().teamId == existing().teamId &&
           incoming().taskId == existing().taskId &&
           incoming().adminUid == existing().adminUid &&
@@ -946,10 +1082,10 @@ service cloud.firestore {
 
       match /point_adjustments/{adjustmentId} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(adjustmentId) && (
-          existing().adminUid == request.auth.uid || existing().memberUid == request.auth.uid
+          isTeamAdmin(teamId) || existing().memberUid == request.auth.uid
         );
         allow list: if isSignedIn() && (
-          resource.data.adminUid == request.auth.uid || resource.data.memberUid == request.auth.uid
+          isTeamAdmin(teamId) || resource.data.memberUid == request.auth.uid
         );
 
         allow create: if isSignedIn() &&
@@ -957,12 +1093,12 @@ service cloud.firestore {
           isValidId(adjustmentId) &&
           isValidPointAdjustment(incoming()) &&
           incoming().teamId == teamId &&
-          incoming().adminUid == request.auth.uid &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
           incoming().adjustedByUid == request.auth.uid &&
           incoming().keys().hasAll(['teamId', 'taskId', 'taskTitle', 'memberUid', 'memberName', 'adminUid', 'previousPoints', 'originalAutoPoints', 'adjustedPoints', 'finalPoints', 'reason', 'adjustedByUid', 'adjustedByName', 'createdAt']) &&
           incoming().keys().hasOnly(['teamId', 'taskId', 'taskTitle', 'memberUid', 'memberName', 'adminUid', 'previousPoints', 'originalAutoPoints', 'adjustedPoints', 'finalPoints', 'reason', 'adjustedByUid', 'adjustedByName', 'createdAt']) &&
           isValidTimestamp(incoming().createdAt) &&
-          get(/databases/$(database)/documents/teams/$(teamId)).data.adminUid == request.auth.uid;
+          isTeamAdmin(teamId);
 
         allow update, delete: if false;
       }

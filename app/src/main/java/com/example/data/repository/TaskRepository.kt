@@ -58,14 +58,26 @@ class TaskRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
-    fun observeTasks(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskItem>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    private suspend fun resolveTeam(teamId: String, providedTeam: Team?): Team {
+        if (providedTeam != null && providedTeam.id == teamId) return providedTeam
+        val snap = db.collection("teams").document(teamId).get().await()
+        return snap.toObject(Team::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: error("Workspace not found.")
+    }
+
+    fun observeTasks(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<TaskItem>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/tasks"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("assigneeUids", currentUid)
         }
@@ -123,7 +135,7 @@ class TaskRepository(
         val path = "teams/${team.id}/tasks"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only admin can create tasks." }
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can create tasks." }
             val cleanTitle = title.trim()
             require(cleanTitle.length in 2..120) { "Task title must be 2 to 120 characters." }
             require(assignees.isNotEmpty()) { "Select at least one team member." }
@@ -134,7 +146,7 @@ class TaskRepository(
                 .filter { it.parsedRole == MemberRole.MEMBER && it.parsedStatus == AccountStatus.ACTIVE }
                 .take(10)
             require(selectedAssignees.isNotEmpty()) {
-                "Select at least one active team member (Admins cannot be assigned)."
+                "Select at least one active team member (Owner/Admins cannot be assigned)."
             }
 
             val initialAssignedAt = System.currentTimeMillis()
@@ -143,7 +155,7 @@ class TaskRepository(
 
             val task = TaskItem(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 title = cleanTitle,
                 description = description?.trim()?.takeIf { it.isNotBlank() },
                 instructions = instructions?.trim()?.takeIf { it.isNotBlank() },
@@ -154,7 +166,7 @@ class TaskRepository(
                 assigneeUids = selectedAssignees.map { it.uid },
                 assigneeNames = selectedAssignees.map { it.displayName },
                 createdByUid = uid,
-                createdByName = createdByName.ifBlank { "Admin" },
+                createdByName = createdByName.ifBlank { team.roleFor(uid).label },
                 startDate = startDate,
                 dueDate = dueDate,
                 dueTime = dueTime.ifBlank { "18:00" },
@@ -187,7 +199,7 @@ class TaskRepository(
                     teamId = team.id,
                     taskId = taskRef.id,
                     taskTitle = cleanTitle,
-                    adminUid = uid,
+                    adminUid = team.adminUid,
                     memberUid = member.uid,
                     memberName = member.displayName,
                     memberEmail = member.email,
@@ -212,7 +224,7 @@ class TaskRepository(
                     teamRepository.createNotificationInternal(
                         teamId = team.id,
                         recipientUid = member.uid,
-                        adminUid = uid,
+                        adminUid = team.adminUid,
                         type = "TASK_ASSIGNED",
                         title = "New Task Assigned: $cleanTitle",
                         message = "Priority: ${priority.label} • Due $dueDate at $dueTime • Max ${PointsCalculator.formatPoints(authoritativeMaxPoints)}",
@@ -225,10 +237,10 @@ class TaskRepository(
 
             teamRepository.logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = createdByName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "TASK_CREATED",
                 targetType = "TASK",
                 targetId = taskRef.id,
@@ -257,12 +269,14 @@ class TaskRepository(
         dueDate: String,
         dueTime: String,
         estimatedHours: Double,
-        actorName: String
+        actorName: String,
+        team: Team? = null
     ): Result<Unit> {
         val path = "teams/${task.teamId}/tasks/${task.id}"
         return try {
             val uid = requireUserId()
-            check(uid == task.adminUid) { "Only admin can edit task settings." }
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            check(resolvedTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can edit task settings." }
             val cleanTitle = title.trim()
             require(cleanTitle.length in 2..120) { "Task title must be 2 to 120 characters." }
 
@@ -325,7 +339,7 @@ class TaskRepository(
                         teamId = task.teamId,
                         taskId = task.id,
                         taskTitle = cleanTitle,
-                        adminUid = uid,
+                        adminUid = resolvedTeam.adminUid,
                         memberUid = member.uid,
                         memberName = member.displayName,
                         memberEmail = member.email,
@@ -365,10 +379,10 @@ class TaskRepository(
 
             teamRepository.logActivityInternal(
                 teamId = task.teamId,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = resolvedTeam.roleFor(uid).name,
                 action = "TASK_UPDATED",
                 targetType = "TASK",
                 targetId = task.id,
@@ -467,11 +481,17 @@ class TaskRepository(
         }
     }
 
-    suspend fun archiveTask(task: TaskItem, archived: Boolean, actorName: String): Result<Unit> {
+    suspend fun archiveTask(
+        task: TaskItem,
+        archived: Boolean,
+        actorName: String,
+        team: Team? = null
+    ): Result<Unit> {
         val path = "teams/${task.teamId}/tasks/${task.id}"
         return try {
             val uid = requireUserId()
-            check(uid == task.adminUid) { "Only admin can archive tasks." }
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            check(resolvedTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can archive tasks." }
             db.document(path).update(
                 mapOf(
                     "archived" to archived,
@@ -480,10 +500,10 @@ class TaskRepository(
             ).await()
             teamRepository.logActivityInternal(
                 teamId = task.teamId,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = resolvedTeam.roleFor(uid).name,
                 action = if (archived) "TASK_ARCHIVED" else "TASK_UNARCHIVED",
                 targetType = "TASK",
                 targetId = task.id,
@@ -499,11 +519,17 @@ class TaskRepository(
         }
     }
 
-    suspend fun cancelTask(task: TaskItem, reason: String, actorName: String): Result<Unit> {
+    suspend fun cancelTask(
+        task: TaskItem,
+        reason: String,
+        actorName: String,
+        team: Team? = null
+    ): Result<Unit> {
         val path = "teams/${task.teamId}/tasks/${task.id}"
         return try {
             val uid = requireUserId()
-            check(uid == task.adminUid) { "Only admin can cancel tasks." }
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            check(resolvedTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can cancel tasks." }
             val cleanReason = reason.trim()
             require(cleanReason.isNotBlank()) { "Please enter a cancellation reason." }
             db.document(path).update(
@@ -515,10 +541,10 @@ class TaskRepository(
             ).await()
             teamRepository.logActivityInternal(
                 teamId = task.teamId,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = resolvedTeam.roleFor(uid).name,
                 action = "TASK_CANCELLED",
                 targetType = "TASK",
                 targetId = task.id,
@@ -534,18 +560,23 @@ class TaskRepository(
         }
     }
 
-    suspend fun deleteTask(task: TaskItem, actorName: String): Result<Unit> {
+    suspend fun deleteTask(
+        task: TaskItem,
+        actorName: String,
+        team: Team? = null
+    ): Result<Unit> {
         val path = "teams/${task.teamId}/tasks/${task.id}"
         return try {
             val uid = requireUserId()
-            check(uid == task.adminUid) { "Only admin can delete tasks." }
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            check(resolvedTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can delete tasks." }
             db.document(path).delete().await()
             teamRepository.logActivityInternal(
                 teamId = task.teamId,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = resolvedTeam.roleFor(uid).name,
                 action = "TASK_DELETED",
                 targetType = "TASK",
                 targetId = task.id,
@@ -561,14 +592,20 @@ class TaskRepository(
         }
     }
 
-    fun observeSubmissions(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskSubmission>> = flow {
-        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+    fun observeSubmissions(
+        teamId: String,
+        taskId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<TaskSubmission>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/tasks/$taskId/submissions"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("assigneeUids", currentUid)
         }
@@ -587,11 +624,20 @@ class TaskRepository(
             .collect { emit(it) }
     }
 
-    suspend fun fetchSubmissionsForTask(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): List<TaskSubmission> {
+    suspend fun fetchSubmissionsForTask(
+        teamId: String,
+        taskId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): List<TaskSubmission> {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
+            return emptyList()
+        }
         val path = "teams/$teamId/tasks/$taskId/submissions"
         return try {
-            val query = if (isAdmin) {
-                db.collection(path).whereEqualTo("adminUid", currentUid)
+            val query = if (isPrivileged) {
+                db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
             } else {
                 db.collection(path).whereArrayContains("assigneeUids", currentUid)
             }
@@ -761,12 +807,14 @@ class TaskRepository(
         feedback: String,
         reviewerName: String,
         manualAdjustedPoints: Double? = null,
-        adjustmentReason: String? = null
+        adjustmentReason: String? = null,
+        team: Team? = null
     ): Result<Unit> {
         val subPath = "teams/${task.teamId}/tasks/${task.id}/submissions/${submission.id}"
         return try {
             val uid = requireUserId()
-            check(uid == task.adminUid) { "Only admin can approve or reject submissions." }
+            val resolvedTeam = resolveTeam(task.teamId, team)
+            check(resolvedTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can approve or reject submissions." }
             val cleanFeedback = feedback.trim()
             if (decision == SubmissionReviewStatus.REJECTED || decision == SubmissionReviewStatus.CHANGES_REQUESTED) {
                 require(cleanFeedback.isNotBlank()) { "Rejection or revision request must include feedback." }
@@ -849,7 +897,7 @@ class TaskRepository(
                     teamId = task.teamId,
                     taskId = task.id,
                     taskTitle = task.title,
-                    adminUid = uid,
+                    adminUid = resolvedTeam.adminUid,
                     memberUid = submission.memberUid,
                     memberName = submission.memberName,
                     assignmentStatus = AssignmentStatus.ASSIGNED.name,
@@ -910,7 +958,7 @@ class TaskRepository(
                         teamId = task.teamId,
                         taskId = task.id,
                         taskTitle = task.title,
-                        adminUid = uid,
+                        adminUid = resolvedTeam.adminUid,
                         memberUid = submission.memberUid,
                         memberName = submission.memberName,
                         memberUids = teamMemberUids,
@@ -937,7 +985,7 @@ class TaskRepository(
                         taskTitle = task.title,
                         memberUid = submission.memberUid,
                         memberName = submission.memberName,
-                        adminUid = uid,
+                        adminUid = resolvedTeam.adminUid,
                         previousPoints = autoPoints,
                         originalAutoPoints = autoPoints,
                         adjustedPoints = finalPointsForDecision,
@@ -949,13 +997,13 @@ class TaskRepository(
                     adjRef.set(adj.toCreateMap()).await()
                 }
 
-                recomputeMemberTotalPointsInternal(task.teamId, uid, submission.memberUid)
+                recomputeMemberTotalPointsInternal(task.teamId, resolvedTeam.adminUid, submission.memberUid)
             }
 
             // Compute TaskItem status safely across assignees
             val taskAssignmentsSnap = db.collection("teams").document(task.teamId)
                 .collection("task_assignments")
-                .whereEqualTo("adminUid", uid)
+                .whereEqualTo("adminUid", resolvedTeam.adminUid)
                 .get()
                 .await()
                 .documents
@@ -1004,7 +1052,7 @@ class TaskRepository(
                     "submissionId" to submission.id,
                     "memberUid" to submission.memberUid,
                     "memberName" to submission.memberName.take(80),
-                    "adminUid" to uid,
+                    "adminUid" to resolvedTeam.adminUid,
                     "reviewerUid" to uid,
                     "reviewerName" to reviewerName.take(80),
                     "decision" to decision.name,
@@ -1024,7 +1072,7 @@ class TaskRepository(
             teamRepository.createNotificationInternal(
                 teamId = task.teamId,
                 recipientUid = submission.memberUid,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 type = notifType,
                 title = "${decision.label}: ${task.title}$ptsMsg",
                 message = effectiveFeedback.take(240),
@@ -1035,10 +1083,10 @@ class TaskRepository(
 
             teamRepository.logActivityInternal(
                 teamId = task.teamId,
-                adminUid = uid,
+                adminUid = resolvedTeam.adminUid,
                 actorUid = uid,
                 actorName = reviewerName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = resolvedTeam.roleFor(uid).name,
                 action = "SUBMISSION_${decision.name}",
                 targetType = "TASK",
                 targetId = task.id,
@@ -1065,7 +1113,7 @@ class TaskRepository(
         val txPath = "teams/${team.id}/point_transactions/${task.id}_${assignment.memberUid}"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only authorized Admin can manually adjust points." }
+            check(team.isPrivileged(uid)) { "Only authorized Owner or Admin can manually adjust points." }
             check(assignment.approvalStatus == SubmissionReviewStatus.APPROVED.name) {
                 "Only approved submissions can hold leaderboard points."
             }
@@ -1146,7 +1194,7 @@ class TaskRepository(
                     teamId = team.id,
                     taskId = task.id,
                     taskTitle = task.title,
-                    adminUid = uid,
+                    adminUid = team.adminUid,
                     memberUid = assignment.memberUid,
                     memberName = assignment.memberName,
                     memberUids = activeMemberUids,
@@ -1172,7 +1220,7 @@ class TaskRepository(
                 taskTitle = task.title,
                 memberUid = assignment.memberUid,
                 memberName = assignment.memberName,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 previousPoints = previousPts,
                 originalAutoPoints = autoPts,
                 adjustedPoints = cleanFinal,
@@ -1183,12 +1231,12 @@ class TaskRepository(
             )
             adjRef.set(adj.toCreateMap()).await()
 
-            recomputeMemberTotalPointsInternal(team.id, uid, assignment.memberUid)
+            recomputeMemberTotalPointsInternal(team.id, team.adminUid, assignment.memberUid)
 
             teamRepository.createNotificationInternal(
                 teamId = team.id,
                 recipientUid = assignment.memberUid,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 type = "POINTS_ADJUSTED",
                 title = "Points Adjusted: ${task.title}",
                 message = "Points updated from ${PointsCalculator.formatPoints(previousPts)} to ${PointsCalculator.formatPoints(cleanFinal)}. Reason: $cleanReason",
@@ -1199,10 +1247,10 @@ class TaskRepository(
 
             teamRepository.logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "POINTS_ADJUSTED",
                 targetType = "TASK",
                 targetId = task.id,
@@ -1246,14 +1294,20 @@ class TaskRepository(
         }
     }
 
-    fun observeComments(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskComment>> = flow {
-        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+    fun observeComments(
+        teamId: String,
+        taskId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<TaskComment>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/tasks/$taskId/comments"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("assigneeUids", currentUid)
         }
@@ -1298,7 +1352,7 @@ class TaskRepository(
             )
             db.collection(path).document().set(comment.toCreateMap()).await()
 
-            val recipients = if (authorRole == MemberRole.ADMIN) {
+            val recipients = if (authorRole.isPrivileged) {
                 task.assigneeUids.filter { it != uid }
             } else {
                 listOf(task.adminUid).filter { it != uid }
@@ -1325,14 +1379,20 @@ class TaskRepository(
         }
     }
 
-    fun observeAttachments(teamId: String, taskId: String, isAdmin: Boolean, currentUid: String): Flow<List<TaskAttachment>> = flow {
-        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank()) {
+    fun observeAttachments(
+        teamId: String,
+        taskId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<TaskAttachment>> = flow {
+        if (teamId.isBlank() || taskId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/tasks/$taskId/attachments"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("assigneeUids", currentUid)
         }
@@ -1435,14 +1495,19 @@ class TaskRepository(
         }
     }
 
-    fun observeDailyUpdates(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<DailyUpdate>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    fun observeDailyUpdates(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<DailyUpdate>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/daily_updates"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("memberUid", currentUid)
         }
@@ -1464,16 +1529,17 @@ class TaskRepository(
     fun observeDailyUpdateRevisions(
         teamId: String,
         updateId: String,
-        isAdmin: Boolean,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
         currentUid: String
     ): Flow<List<DailyUpdateRevision>> = flow {
-        if (teamId.isBlank() || updateId.isBlank() || currentUid.isBlank()) {
+        if (teamId.isBlank() || updateId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/daily_updates/$updateId/revisions"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("memberUid", currentUid)
         }
@@ -1577,7 +1643,7 @@ class TaskRepository(
                 adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = memberName,
-                actorRole = if (uid == team.adminUid) MemberRole.ADMIN.name else MemberRole.MEMBER.name,
+                actorRole = team.roleFor(uid).name,
                 action = if (existingUpdate == null) "DAILY_UPDATE_SUBMITTED" else "DAILY_UPDATE_REVISED",
                 targetType = "DAILY_UPDATE",
                 targetId = updateRef.id,
@@ -1593,14 +1659,19 @@ class TaskRepository(
         }
     }
 
-    fun observeApprovalHistory(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<ApprovalHistory>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    fun observeApprovalHistory(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<ApprovalHistory>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/approval_history"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("memberUid", currentUid)
         }
@@ -1621,16 +1692,17 @@ class TaskRepository(
 
     fun observeTeamTaskAssignments(
         teamId: String,
-        isAdmin: Boolean,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
         currentUid: String
     ): Flow<List<TaskAssignment>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/task_assignments"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("memberUid", currentUid)
         }
@@ -1651,16 +1723,17 @@ class TaskRepository(
 
     fun observePointTransactions(
         teamId: String,
-        isAdmin: Boolean,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
         currentUid: String
     ): Flow<List<PointTransaction>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/point_transactions"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("memberUids", currentUid)
         }
@@ -1681,16 +1754,17 @@ class TaskRepository(
 
     fun observePointAdjustments(
         teamId: String,
-        isAdmin: Boolean,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
         currentUid: String
     ): Flow<List<PointAdjustment>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/point_adjustments"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("memberUid", currentUid)
         }

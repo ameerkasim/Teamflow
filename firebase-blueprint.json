@@ -23,7 +23,7 @@
     },
     "Team": {
       "title": "Team",
-      "description": "Private TeamFlow workspace with isolated members and settings.",
+      "description": "Private TeamFlow workspace with isolated members, role hierarchy, and settings.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -31,6 +31,10 @@
         "timezone": { "type": "string" },
         "adminUid": { "type": "string" },
         "adminEmail": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "adminUids": { "type": "array" },
+        "pendingAdminEmails": { "type": "array" },
         "memberUids": { "type": "array" },
         "memberEmails": { "type": "array" },
         "weeklyTargetHours": { "type": "integer" },
@@ -51,7 +55,7 @@
         "email": { "type": "string" },
         "displayName": { "type": "string" },
         "photoUrl": { "type": "string" },
-        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "role": { "type": "string", "enum": ["OWNER", "ADMIN", "MEMBER"] },
         "accountStatus": { "type": "string", "enum": ["ACTIVE", "DEACTIVATED"] },
         "jobTitle": { "type": "string" },
         "bio": { "type": "string" },
@@ -66,21 +70,53 @@
     },
     "TeamInvitation": {
       "title": "TeamInvitation",
-      "description": "Admin-issued invitation for a member email to join a TeamFlow workspace.",
+      "description": "Admin/Owner-issued invitation with secure token hash, expiration, and role assignment.",
       "type": "object",
       "properties": {
         "teamId": { "type": "string" },
         "teamName": { "type": "string" },
+        "workspaceDescription": { "type": "string" },
         "email": { "type": "string" },
         "invitedName": { "type": "string" },
-        "role": { "type": "string", "enum": ["MEMBER"] },
-        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED"] },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED", "REVOKED", "EXPIRED"] },
         "adminUid": { "type": "string" },
+        "invitedByUid": { "type": "string" },
         "invitedByName": { "type": "string" },
+        "tokenHash": { "type": "string" },
+        "inviteLink": { "type": "string" },
+        "expiresAtMillis": { "type": "integer" },
+        "acceptedByUid": { "type": "string" },
+        "acceptedAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["teamId", "teamName", "email", "invitedName", "role", "status", "adminUid", "invitedByName", "createdAt", "updatedAt"]
+    },
+    "InviteLinkLookup": {
+      "title": "InviteLinkLookup",
+      "description": "SHA-256 token-hash lookup document for deep-link invitation preview and acceptance.",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string" },
+        "teamId": { "type": "string" },
+        "invitationId": { "type": "string" },
+        "teamName": { "type": "string" },
+        "workspaceDescription": { "type": "string" },
+        "invitedEmail": { "type": "string" },
+        "invitedName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED", "REVOKED", "EXPIRED"] },
+        "expiresAtMillis": { "type": "integer" },
+        "adminUid": { "type": "string" },
+        "invitedByUid": { "type": "string" },
+        "invitedByName": { "type": "string" },
+        "acceptedByUid": { "type": "string" },
+        "acceptedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tokenHash", "teamId", "invitationId", "teamName", "invitedEmail", "invitedName", "role", "status", "expiresAtMillis", "adminUid", "invitedByUid", "invitedByName", "createdAt", "updatedAt"]
     },
     "TaskItem": {
       "title": "TaskItem",
@@ -443,6 +479,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile and preferences."
+    },
+    "/invite_links/{tokenHash}": {
+      "schema": { "$ref": "#/entities/InviteLinkLookup" },
+      "description": "Non-enumerable SHA-256 token lookup documents for invitation deep links."
     },
     "/teams/{teamId}": {
       "schema": { "$ref": "#/entities/Team" },

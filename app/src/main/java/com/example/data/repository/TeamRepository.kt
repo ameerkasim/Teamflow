@@ -9,6 +9,8 @@ import com.example.data.model.AccountStatus
 import com.example.data.model.ActivityLog
 import com.example.data.model.Announcement
 import com.example.data.model.AnnouncementPriority
+import com.example.data.model.InvitationStatus
+import com.example.data.model.InviteLinkLookup
 import com.example.data.model.MemberRole
 import com.example.data.model.ReportType
 import com.example.data.model.Team
@@ -17,6 +19,7 @@ import com.example.data.model.TeamMember
 import com.example.data.model.TeamNotification
 import com.example.data.model.TeamReport
 import com.example.data.model.UserProfile
+import com.example.util.InviteTokenHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -32,6 +35,20 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+data class GeneratedInvitationResult(
+    val invitation: TeamInvitation,
+    val rawToken: String,
+    val deepLinkUrl: String,
+    val webLinkUrl: String
+)
+
+data class ResolvedInvitePreview(
+    val lookup: InviteLinkLookup,
+    val alreadyMember: Boolean,
+    val emailMatches: Boolean,
+    val isExpired: Boolean
+)
+
 class TeamRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
@@ -41,6 +58,8 @@ class TeamRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val emailRegex = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -94,6 +113,27 @@ class TeamRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun persistActiveTeamId(uid: String, teamId: String): Result<Unit> {
+        if (uid.isBlank() || teamId.isBlank()) return Result.success(Unit)
+        val path = "users/$uid"
+        return try {
+            val currentUid = requireUserId()
+            check(currentUid == uid) { "Authenticated user mismatch." }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "activeTeamId" to teamId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -169,8 +209,20 @@ class TeamRepository(
             .whereArrayContains("memberEmails", normalized)
             .snapshots()
             .map { snapshot ->
-                snapshot.toObjects(Team::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val candidates = snapshot.toObjects(Team::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .filter { uid !in it.memberUids }
+                candidates.filter { team ->
+                    val invites = runCatching {
+                        db.collection("teams").document(team.id)
+                            .collection("invitations")
+                            .whereEqualTo("email", normalized)
+                            .get()
+                            .await()
+                            .toObjects(TeamInvitation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrDefault(emptyList())
+                    // Show if an active pending invite exists (or legacy invite row absent while email still whitelisted)
+                    invites.isEmpty() || invites.any { it.isActivePending() }
+                }
             }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error)
@@ -195,7 +247,7 @@ class TeamRepository(
             val uid = requireUserId()
             val cleanName = name.trim()
             require(cleanName.length in 2..80) { "Workspace name must be 2 to 80 characters." }
-            val normalizedEmail = creatorEmail.trim().lowercase().ifBlank { "admin@teamflow.app" }
+            val normalizedEmail = creatorEmail.trim().lowercase().ifBlank { "owner@teamflow.app" }
 
             val teamRef = db.collection("teams").document()
             val teamId = teamRef.id
@@ -207,6 +259,9 @@ class TeamRepository(
                 timezone = "Asia/Kolkata",
                 adminUid = uid,
                 adminEmail = normalizedEmail,
+                ownerUid = uid,
+                ownerEmail = normalizedEmail,
+                adminUids = listOf(uid),
                 memberUids = listOf(uid),
                 memberEmails = listOf(normalizedEmail),
                 weeklyTargetHours = weeklyTargetHours.coerceIn(1L, 168L),
@@ -219,11 +274,11 @@ class TeamRepository(
                 uid = uid,
                 adminUid = uid,
                 email = normalizedEmail,
-                displayName = creatorName.trim().ifBlank { "Team Leader" }.take(80),
+                displayName = creatorName.trim().ifBlank { "Workspace Owner" }.take(80),
                 photoUrl = creatorPhotoUrl,
-                role = MemberRole.ADMIN.name,
+                role = MemberRole.OWNER.name,
                 accountStatus = AccountStatus.ACTIVE.name,
-                jobTitle = "Team Leader"
+                jobTitle = "Workspace Owner"
             )
             db.collection("teams").document(teamId)
                 .collection("members").document(uid)
@@ -235,7 +290,7 @@ class TeamRepository(
                 adminUid = uid,
                 actorUid = uid,
                 actorName = member.displayName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = MemberRole.OWNER.name,
                 action = "WORKSPACE_CREATED",
                 targetType = "TEAM",
                 targetId = teamId,
@@ -259,24 +314,109 @@ class TeamRepository(
         }
     }
 
-    suspend fun acceptTeamInvitation(
-        team: Team,
+    suspend fun lookupInvitationByToken(
+        rawToken: String,
+        currentUid: String,
+        currentEmail: String
+    ): Result<ResolvedInvitePreview> {
+        val tokenHash = InviteTokenHelper.hashToken(rawToken)
+        val path = "invite_links/$tokenHash"
+        return try {
+            requireUserId()
+            require(tokenHash.isNotBlank()) { "Invalid invitation link or token." }
+            val snap = db.collection("invite_links").document(tokenHash).get().await()
+            check(snap.exists()) { "Invitation link was not found or has been permanently removed." }
+            val lookup = snap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Invitation metadata could not be read.")
+
+            val alreadyMember = if (currentUid.isNotBlank() && lookup.teamId.isNotBlank()) {
+                val teamSnap = runCatching {
+                    db.collection("teams").document(lookup.teamId).get().await()
+                }.getOrNull()
+                val memberUids = (teamSnap?.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                currentUid in memberUids
+            } else {
+                false
+            }
+
+            Result.success(
+                ResolvedInvitePreview(
+                    lookup = lookup,
+                    alreadyMember = alreadyMember,
+                    emailMatches = currentEmail.trim().equals(lookup.invitedEmail.trim(), ignoreCase = true),
+                    isExpired = lookup.isExpired()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptInvitationByToken(
+        rawToken: String,
         userName: String,
         userEmail: String,
         photoUrl: String?
-    ): Result<Unit> {
-        val path = "teams/${team.id}"
+    ): Result<String> {
+        val tokenHash = InviteTokenHelper.hashToken(rawToken)
+        val path = "invite_links/$tokenHash"
         return try {
             val uid = requireUserId()
             val cleanEmail = userEmail.trim().lowercase()
-            val updatedMembers = (team.memberUids + uid).distinct().take(25)
+            require(tokenHash.isNotBlank()) { "Invalid invitation link or token." }
 
-            db.collection("teams").document(team.id).update(
-                mapOf(
-                    "memberUids" to updatedMembers,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val linkRef = db.collection("invite_links").document(tokenHash)
+            val linkSnap = linkRef.get().await()
+            check(linkSnap.exists()) { "Invitation link was not found or has been removed." }
+            val lookup = linkSnap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Invalid invitation link payload.")
+
+            when (lookup.effectiveStatus()) {
+                InvitationStatus.REVOKED -> error("This invitation was revoked by a workspace admin.")
+                InvitationStatus.DECLINED -> error("This invitation was already declined.")
+                InvitationStatus.EXPIRED -> error("This invitation link has expired. Ask an admin to generate a fresh link.")
+                InvitationStatus.ACCEPTED -> {
+                    if (lookup.acceptedByUid == uid) {
+                        persistActiveTeamId(uid, lookup.teamId)
+                        return Result.success(lookup.teamId)
+                    } else {
+                        error("This invitation has already been used.")
+                    }
+                }
+                InvitationStatus.PENDING -> Unit
+            }
+
+            check(cleanEmail.equals(lookup.invitedEmail.trim(), ignoreCase = true)) {
+                "Sign in with ${InviteTokenHelper.maskEmail(lookup.invitedEmail)} to accept this invitation (currently $cleanEmail)."
+            }
+
+            val teamSnap = db.collection("teams").document(lookup.teamId).get().await()
+            check(teamSnap.exists()) { "Target workspace no longer exists." }
+            val team = teamSnap.toObject(Team::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Workspace record could not be loaded.")
+
+            check(uid !in team.memberUids) { "You are already a member of ${team.name}." }
+
+            val canPromoteAdmin = lookup.parsedRole == MemberRole.ADMIN &&
+                team.pendingAdminEmails.any { it.equals(cleanEmail, ignoreCase = true) }
+            val grantedRole = if (canPromoteAdmin) MemberRole.ADMIN else MemberRole.MEMBER
+
+            val nowMillis = System.currentTimeMillis()
+            val teamUpdates = buildMap<String, Any> {
+                put("memberUids", (team.memberUids + uid).distinct().take(25))
+                if (canPromoteAdmin) {
+                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(25))
+                    put(
+                        "pendingAdminEmails",
+                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(25)
+                    )
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("teams").document(team.id).update(teamUpdates).await()
 
             val memberRef = db.collection("teams").document(team.id)
                 .collection("members").document(uid)
@@ -289,27 +429,213 @@ class TeamRepository(
                     email = cleanEmail,
                     displayName = userName.trim().ifBlank { cleanEmail.substringBefore("@") }.take(80),
                     photoUrl = photoUrl,
-                    role = MemberRole.MEMBER.name,
+                    role = grantedRole.name,
                     accountStatus = AccountStatus.ACTIVE.name,
-                    jobTitle = "Team Member"
+                    jobTitle = if (grantedRole == MemberRole.ADMIN) "Workspace Admin" else "Team Member"
                 )
                 memberRef.set(member.toCreateMap()).await()
             }
 
-            // Mark matching pending invitations as ACCEPTED
-            val pendingInvites = db.collection("teams").document(team.id)
+            linkRef.update(
+                mapOf(
+                    "status" to InvitationStatus.ACCEPTED.name,
+                    "acceptedByUid" to uid,
+                    "acceptedAtMillis" to nowMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val invRef = db.collection("teams").document(team.id)
+                .collection("invitations").document(lookup.invitationId)
+            val invSnap = runCatching { invRef.get().await() }.getOrNull()
+            if (invSnap != null && invSnap.exists() && invSnap.getString("status") == InvitationStatus.PENDING.name) {
+                invRef.update(
+                    mapOf(
+                        "status" to InvitationStatus.ACCEPTED.name,
+                        "acceptedByUid" to uid,
+                        "acceptedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = userName.ifBlank { cleanEmail },
+                actorRole = grantedRole.name,
+                action = "MEMBER_JOINED",
+                targetType = "TEAM",
+                targetId = team.id,
+                targetTitle = team.name,
+                details = "$userName joined ${team.name} as ${grantedRole.label} via invitation link"
+            )
+
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "activeTeamId" to team.id,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(team.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun declineInvitationByToken(
+        rawToken: String,
+        userEmail: String
+    ): Result<Unit> {
+        val tokenHash = InviteTokenHelper.hashToken(rawToken)
+        val path = "invite_links/$tokenHash"
+        return try {
+            val uid = requireUserId()
+            val cleanEmail = userEmail.trim().lowercase()
+            require(tokenHash.isNotBlank()) { "Invalid invitation link or token." }
+
+            val linkRef = db.collection("invite_links").document(tokenHash)
+            val linkSnap = linkRef.get().await()
+            check(linkSnap.exists()) { "Invitation link was not found." }
+            val lookup = linkSnap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Invalid invitation link payload.")
+
+            check(cleanEmail.equals(lookup.invitedEmail.trim(), ignoreCase = true)) {
+                "Sign in with ${InviteTokenHelper.maskEmail(lookup.invitedEmail)} to decline this invitation."
+            }
+            check(lookup.status == InvitationStatus.PENDING.name) {
+                "This invitation is already ${lookup.effectiveStatus().label.lowercase()}."
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            linkRef.update(
+                mapOf(
+                    "status" to InvitationStatus.DECLINED.name,
+                    "acceptedByUid" to uid,
+                    "acceptedAtMillis" to nowMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val invRef = db.collection("teams").document(lookup.teamId)
+                .collection("invitations").document(lookup.invitationId)
+            val invSnap = runCatching { invRef.get().await() }.getOrNull()
+            if (invSnap != null && invSnap.exists() && invSnap.getString("status") == InvitationStatus.PENDING.name) {
+                invRef.update(
+                    mapOf(
+                        "status" to InvitationStatus.DECLINED.name,
+                        "acceptedByUid" to uid,
+                        "acceptedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptTeamInvitation(
+        team: Team,
+        userName: String,
+        userEmail: String,
+        photoUrl: String?
+    ): Result<Unit> {
+        val path = "teams/${team.id}"
+        return try {
+            val uid = requireUserId()
+            val cleanEmail = userEmail.trim().lowercase()
+            check(uid !in team.memberUids) { "You are already a member of ${team.name}." }
+
+            val pendingInvitesSnap = db.collection("teams").document(team.id)
                 .collection("invitations")
                 .whereEqualTo("email", cleanEmail)
                 .get()
                 .await()
-            for (doc in pendingInvites.documents) {
-                if (doc.getString("status") == "PENDING") {
+            val inviteDocs = pendingInvitesSnap.toObjects(
+                TeamInvitation::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            val activeInvite = inviteDocs.firstOrNull { it.isActivePending() }
+            if (inviteDocs.isNotEmpty() && activeInvite == null) {
+                error("This invitation has expired or was revoked.")
+            }
+
+            val canPromoteAdmin = activeInvite?.parsedRole == MemberRole.ADMIN &&
+                team.pendingAdminEmails.any { it.equals(cleanEmail, ignoreCase = true) }
+            val grantedRole = if (canPromoteAdmin) MemberRole.ADMIN else MemberRole.MEMBER
+
+            val teamUpdates = buildMap<String, Any> {
+                put("memberUids", (team.memberUids + uid).distinct().take(25))
+                if (canPromoteAdmin) {
+                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(25))
+                    put(
+                        "pendingAdminEmails",
+                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(25)
+                    )
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("teams").document(team.id).update(teamUpdates).await()
+
+            val memberRef = db.collection("teams").document(team.id)
+                .collection("members").document(uid)
+            val memberSnap = memberRef.get().await()
+            if (!memberSnap.exists()) {
+                val member = TeamMember(
+                    teamId = team.id,
+                    uid = uid,
+                    adminUid = team.adminUid,
+                    email = cleanEmail,
+                    displayName = userName.trim().ifBlank { cleanEmail.substringBefore("@") }.take(80),
+                    photoUrl = photoUrl,
+                    role = grantedRole.name,
+                    accountStatus = AccountStatus.ACTIVE.name,
+                    jobTitle = if (grantedRole == MemberRole.ADMIN) "Workspace Admin" else "Team Member"
+                )
+                memberRef.set(member.toCreateMap()).await()
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            for (doc in pendingInvitesSnap.documents) {
+                if (doc.getString("status") == InvitationStatus.PENDING.name) {
                     doc.reference.update(
                         mapOf(
-                            "status" to "ACCEPTED",
+                            "status" to InvitationStatus.ACCEPTED.name,
+                            "acceptedByUid" to uid,
+                            "acceptedAtMillis" to nowMillis,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                    val tHash = doc.getString("tokenHash").orEmpty()
+                    if (tHash.isNotBlank()) {
+                        val linkRef = db.collection("invite_links").document(tHash)
+                        val linkSnap = runCatching { linkRef.get().await() }.getOrNull()
+                        if (linkSnap != null && linkSnap.exists() &&
+                            linkSnap.getString("status") == InvitationStatus.PENDING.name
+                        ) {
+                            runCatching {
+                                linkRef.update(
+                                    mapOf(
+                                        "status" to InvitationStatus.ACCEPTED.name,
+                                        "acceptedByUid" to uid,
+                                        "acceptedAtMillis" to nowMillis,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
                 }
             }
 
@@ -318,12 +644,12 @@ class TeamRepository(
                 adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = userName.ifBlank { cleanEmail },
-                actorRole = MemberRole.MEMBER.name,
+                actorRole = grantedRole.name,
                 action = "MEMBER_JOINED",
                 targetType = "TEAM",
                 targetId = team.id,
                 targetTitle = team.name,
-                details = "$userName joined ${team.name}"
+                details = "$userName joined ${team.name} as ${grantedRole.label}"
             )
 
             db.collection("users").document(uid).update(
@@ -342,21 +668,28 @@ class TeamRepository(
         }
     }
 
-    fun observeTeamMembers(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<TeamMember>> = flow {
+    fun observeTeamMembers(teamId: String, currentUid: String): Flow<List<TeamMember>> = flow {
         if (teamId.isBlank() || currentUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/members"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
-        } else {
-            db.collection(path).whereEqualTo("uid", currentUid)
-        }
-        query.snapshots()
+        db.collection(path)
+            .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(TeamMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedWith(compareBy({ it.role != MemberRole.ADMIN.name }, { it.displayName.lowercase() }))
+                    .sortedWith(
+                        compareBy(
+                            {
+                                when (it.parsedRole) {
+                                    MemberRole.OWNER -> 0
+                                    MemberRole.ADMIN -> 1
+                                    MemberRole.MEMBER -> 2
+                                }
+                            },
+                            { it.displayName.lowercase() }
+                        )
+                    )
             }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error)
@@ -368,14 +701,20 @@ class TeamRepository(
             .collect { emit(it) }
     }
 
-    fun observeInvitations(teamId: String, isAdmin: Boolean, currentUid: String, currentEmail: String): Flow<List<TeamInvitation>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    fun observeInvitations(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String,
+        currentEmail: String
+    ): Flow<List<TeamInvitation>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank() || (!isPrivileged && currentEmail.isBlank())) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/invitations"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("email", currentEmail.trim().lowercase())
         }
@@ -394,56 +733,139 @@ class TeamRepository(
             .collect { emit(it) }
     }
 
-    suspend fun inviteMember(
+    suspend fun generateInvitation(
         team: Team,
         email: String,
         invitedName: String,
+        role: MemberRole,
+        expiresInDays: Long,
         invitedByName: String
-    ): Result<Unit> {
+    ): Result<GeneratedInvitationResult> {
         val path = "teams/${team.id}/invitations"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only workspace admin can invite members." }
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can invite members." }
+            val assignedRole = if (role == MemberRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER
+            if (assignedRole == MemberRole.ADMIN) {
+                check(team.isOwner(uid)) { "Only the Workspace Owner can invite Admins." }
+            }
+
             val cleanEmail = email.trim().lowercase()
             val cleanName = invitedName.trim()
-            require(cleanEmail.contains("@") && cleanEmail.length in 5..160) { "Enter a valid email address." }
-            require(cleanName.length in 1..80) { "Enter the member's name." }
-            require(team.memberEmails.size < 25) { "Workspace member limit (25) reached." }
+            require(emailRegex.matches(cleanEmail) && cleanEmail.length in 5..160) {
+                "Enter a valid Google email address."
+            }
+            require(cleanName.length in 1..80) { "Enter the invitee's name." }
 
-            val updatedEmails = (team.memberEmails + cleanEmail).distinct().take(25)
-            db.collection("teams").document(team.id).update(
-                mapOf(
-                    "memberEmails" to updatedEmails,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            // Block inviting already existing/active members
+            val existingMembers = db.collection("teams").document(team.id)
+                .collection("members")
+                .get()
+                .await()
+                .toObjects(TeamMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val matchedMember = existingMembers.firstOrNull { it.email.equals(cleanEmail, ignoreCase = true) }
+            if (matchedMember != null) {
+                if (matchedMember.parsedStatus == AccountStatus.ACTIVE) {
+                    error("$cleanEmail is already an active member of ${team.name}.")
+                } else {
+                    error("$cleanEmail is currently deactivated in Team Directory. Restore their membership instead.")
+                }
+            }
+
+            // Block duplicate active pending invitations
+            val existingInvites = db.collection(path)
+                .whereEqualTo("email", cleanEmail)
+                .get()
+                .await()
+                .toObjects(TeamInvitation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (existingInvites.any { it.isActivePending() }) {
+                error("An active pending invitation already exists for $cleanEmail. Refresh or revoke it instead.")
+            }
+
+            val updatedEmails = (team.memberEmails + cleanEmail).distinct()
+            require(updatedEmails.size <= 25) { "Workspace member limit (25) reached." }
+
+            val updatedPendingAdmins = if (assignedRole == MemberRole.ADMIN) {
+                (team.pendingAdminEmails + cleanEmail).distinct().take(25)
+            } else {
+                team.pendingAdminEmails
+            }
+            val teamUpdates = buildMap<String, Any> {
+                put("memberEmails", updatedEmails)
+                if (assignedRole == MemberRole.ADMIN) {
+                    put("pendingAdminEmails", updatedPendingAdmins)
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("teams").document(team.id).update(teamUpdates).await()
+
+            val rawToken = InviteTokenHelper.generateRawToken()
+            val tokenHash = InviteTokenHelper.hashToken(rawToken)
+            val deepLinkUrl = InviteTokenHelper.buildDeepLinkUrl(rawToken)
+            val webLinkUrl = InviteTokenHelper.buildWebLinkUrl(rawToken)
+            val expiresAtMillis = InviteTokenHelper.computeExpiryMillis(expiresInDays)
 
             val invRef = db.collection(path).document()
+            val actorDisplayName = invitedByName.ifBlank { team.roleFor(uid).label }.take(80)
             val invitation = TeamInvitation(
+                id = invRef.id,
                 teamId = team.id,
                 teamName = team.name,
+                workspaceDescription = team.description,
                 email = cleanEmail,
                 invitedName = cleanName,
-                role = MemberRole.MEMBER.name,
-                status = "PENDING",
-                adminUid = uid,
-                invitedByName = invitedByName.ifBlank { "Admin" }
+                role = assignedRole.name,
+                status = InvitationStatus.PENDING.name,
+                adminUid = team.adminUid,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName,
+                tokenHash = tokenHash,
+                inviteLink = deepLinkUrl,
+                expiresAtMillis = expiresAtMillis
             )
             invRef.set(invitation.toCreateMap()).await()
 
+            val linkLookup = InviteLinkLookup(
+                id = tokenHash,
+                tokenHash = tokenHash,
+                teamId = team.id,
+                invitationId = invRef.id,
+                teamName = team.name,
+                workspaceDescription = team.description,
+                invitedEmail = cleanEmail,
+                invitedName = cleanName,
+                role = assignedRole.name,
+                status = InvitationStatus.PENDING.name,
+                expiresAtMillis = expiresAtMillis,
+                adminUid = team.adminUid,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName
+            )
+            db.collection("invite_links").document(tokenHash)
+                .set(linkLookup.toCreateMap())
+                .await()
+
             logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
-                actorName = invitedByName,
-                actorRole = MemberRole.ADMIN.name,
+                actorName = actorDisplayName,
+                actorRole = team.roleFor(uid).name,
                 action = "MEMBER_INVITED",
                 targetType = "INVITATION",
                 targetId = invRef.id,
                 targetTitle = cleanName,
-                details = "Invited $cleanName ($cleanEmail) to ${team.name}"
+                details = "Generated ${assignedRole.label} invitation link for $cleanName ($cleanEmail)"
             )
-            Result.success(Unit)
+
+            Result.success(
+                GeneratedInvitationResult(
+                    invitation = invitation,
+                    rawToken = rawToken,
+                    deepLinkUrl = deepLinkUrl,
+                    webLinkUrl = webLinkUrl
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -452,20 +874,453 @@ class TeamRepository(
         }
     }
 
-    suspend fun updateInvitationStatus(
-        teamId: String,
-        invitationId: String,
-        status: String
-    ): Result<Unit> {
-        val path = "teams/$teamId/invitations/$invitationId"
+    suspend fun refreshInvitation(
+        team: Team,
+        invitation: TeamInvitation,
+        expiresInDays: Long = InviteTokenHelper.DEFAULT_EXPIRY_DAYS,
+        actorName: String
+    ): Result<GeneratedInvitationResult> {
+        val path = "teams/${team.id}/invitations/${invitation.id}"
         return try {
-            requireUserId()
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can refresh invitations." }
+            check(invitation.teamId == team.id && invitation.id.isNotBlank()) { "Invalid invitation selected." }
+
+            if (invitation.tokenHash.isNotBlank()) {
+                val oldLinkRef = db.collection("invite_links").document(invitation.tokenHash)
+                val oldSnap = runCatching { oldLinkRef.get().await() }.getOrNull()
+                if (oldSnap != null && oldSnap.exists()) {
+                    oldLinkRef.delete().await()
+                }
+            }
+
+            val cleanEmail = invitation.email.trim().lowercase()
+            val updatedEmails = (team.memberEmails + cleanEmail).distinct().take(25)
+            val teamUpdates = buildMap<String, Any> {
+                put("memberEmails", updatedEmails)
+                if (invitation.parsedRole == MemberRole.ADMIN && team.isOwner(uid)) {
+                    put("pendingAdminEmails", (team.pendingAdminEmails + cleanEmail).distinct().take(25))
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("teams").document(team.id).update(teamUpdates).await()
+
+            val rawToken = InviteTokenHelper.generateRawToken()
+            val tokenHash = InviteTokenHelper.hashToken(rawToken)
+            val deepLinkUrl = InviteTokenHelper.buildDeepLinkUrl(rawToken)
+            val webLinkUrl = InviteTokenHelper.buildWebLinkUrl(rawToken)
+            val expiresAtMillis = InviteTokenHelper.computeExpiryMillis(expiresInDays)
+            val actorDisplayName = actorName.ifBlank { team.roleFor(uid).label }.take(80)
+
             db.document(path).update(
                 mapOf(
-                    "status" to status,
+                    "status" to InvitationStatus.PENDING.name,
+                    "tokenHash" to tokenHash,
+                    "inviteLink" to deepLinkUrl,
+                    "expiresAtMillis" to expiresAtMillis,
+                    "invitedByUid" to uid,
+                    "invitedByName" to actorDisplayName,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            val linkLookup = InviteLinkLookup(
+                id = tokenHash,
+                tokenHash = tokenHash,
+                teamId = team.id,
+                invitationId = invitation.id,
+                teamName = team.name,
+                workspaceDescription = team.description,
+                invitedEmail = cleanEmail,
+                invitedName = invitation.invitedName,
+                role = if (invitation.parsedRole == MemberRole.ADMIN) MemberRole.ADMIN.name else MemberRole.MEMBER.name,
+                status = InvitationStatus.PENDING.name,
+                expiresAtMillis = expiresAtMillis,
+                adminUid = team.adminUid,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName
+            )
+            db.collection("invite_links").document(tokenHash)
+                .set(linkLookup.toCreateMap())
+                .await()
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorDisplayName,
+                actorRole = team.roleFor(uid).name,
+                action = "INVITATION_REFRESHED",
+                targetType = "INVITATION",
+                targetId = invitation.id,
+                targetTitle = invitation.invitedName,
+                details = "Refreshed invitation link & expiry for ${invitation.email}"
+            )
+
+            val updatedInvitation = invitation.copy(
+                status = InvitationStatus.PENDING.name,
+                tokenHash = tokenHash,
+                inviteLink = deepLinkUrl,
+                expiresAtMillis = expiresAtMillis,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName
+            )
+            Result.success(
+                GeneratedInvitationResult(
+                    invitation = updatedInvitation,
+                    rawToken = rawToken,
+                    deepLinkUrl = deepLinkUrl,
+                    webLinkUrl = webLinkUrl
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeInvitation(
+        team: Team,
+        invitation: TeamInvitation,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}/invitations/${invitation.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can revoke invitations." }
+
+            db.document(path).update(
+                mapOf(
+                    "status" to InvitationStatus.REVOKED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            if (invitation.tokenHash.isNotBlank()) {
+                val linkRef = db.collection("invite_links").document(invitation.tokenHash)
+                val linkSnap = runCatching { linkRef.get().await() }.getOrNull()
+                if (linkSnap != null && linkSnap.exists()) {
+                    linkRef.update(
+                        mapOf(
+                            "status" to InvitationStatus.REVOKED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            pruneUnjoinedEmailsFromTeamInternal(team, listOf(invitation.email))
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = team.roleFor(uid).name,
+                action = "INVITATION_REVOKED",
+                targetType = "INVITATION",
+                targetId = invitation.id,
+                targetTitle = invitation.invitedName,
+                details = "Revoked pending invitation for ${invitation.email}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteInvitationRecord(
+        team: Team,
+        invitation: TeamInvitation,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}/invitations/${invitation.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can delete invitation records." }
+            check(invitation.teamId == team.id && invitation.id.isNotBlank()) {
+                "Selected invitation does not belong to this workspace."
+            }
+
+            db.document(path).delete().await()
+
+            if (invitation.tokenHash.isNotBlank()) {
+                val linkRef = db.collection("invite_links").document(invitation.tokenHash)
+                val linkSnap = runCatching { linkRef.get().await() }.getOrNull()
+                if (linkSnap != null && linkSnap.exists()) {
+                    linkRef.delete().await()
+                }
+            }
+
+            pruneUnjoinedEmailsFromTeamInternal(team, listOf(invitation.email))
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = team.roleFor(uid).name,
+                action = "INVITATION_DELETED",
+                targetType = "INVITATION",
+                targetId = invitation.id,
+                targetTitle = invitation.invitedName,
+                details = "Deleted invitation record for ${invitation.email} (${invitation.effectiveStatus().label})"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearInvitationHistory(
+        team: Team,
+        invitations: List<TeamInvitation>,
+        actorName: String
+    ): Result<Int> {
+        val path = "teams/${team.id}/invitations"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can clear invitation history." }
+
+            // Never delete active (non-expired) PENDING invitations or any workspace member records
+            val toDelete = invitations.filter { !it.isActivePending() && it.id.isNotBlank() }
+            if (toDelete.isEmpty()) {
+                return Result.success(0)
+            }
+
+            for (inv in toDelete) {
+                db.collection(path).document(inv.id).delete().await()
+                if (inv.tokenHash.isNotBlank()) {
+                    val linkRef = db.collection("invite_links").document(inv.tokenHash)
+                    val linkSnap = runCatching { linkRef.get().await() }.getOrNull()
+                    if (linkSnap != null && linkSnap.exists()) {
+                        linkRef.delete().await()
+                    }
+                }
+            }
+
+            pruneUnjoinedEmailsFromTeamInternal(team, toDelete.map { it.email }.distinct())
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = team.roleFor(uid).name,
+                action = "INVITATION_HISTORY_CLEARED",
+                targetType = "INVITATION",
+                targetId = team.id,
+                targetTitle = team.name,
+                details = "Cleared ${toDelete.size} historical invitation records (active pending invites & members preserved)"
+            )
+            Result.success(toDelete.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun pruneUnjoinedEmailsFromTeamInternal(
+        team: Team,
+        candidateEmails: List<String>
+    ) {
+        val normalizedCandidates = candidateEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        if (normalizedCandidates.isEmpty()) return
+
+        val teamRef = db.collection("teams").document(team.id)
+        val teamSnap = runCatching { teamRef.get().await() }.getOrNull() ?: return
+        val currentMemberEmails = (teamSnap.get("memberEmails") as? List<*>)?.filterIsInstance<String>().orEmpty()
+        val currentPendingAdmins = (teamSnap.get("pendingAdminEmails") as? List<*>)?.filterIsInstance<String>().orEmpty()
+
+        val members = runCatching {
+            teamRef.collection("members").get().await()
+                .toObjects(TeamMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrDefault(emptyList())
+        val activeMemberEmails = members.map { it.email.trim().lowercase() }.toSet()
+
+        val remainingInvites = runCatching {
+            teamRef.collection("invitations").get().await()
+                .toObjects(TeamInvitation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }.getOrDefault(emptyList())
+        val activePendingEmails = remainingInvites.filter { it.isActivePending() }.map { it.email.trim().lowercase() }.toSet()
+        val activePendingAdminEmails = remainingInvites
+            .filter { it.isActivePending() && it.parsedRole == MemberRole.ADMIN }
+            .map { it.email.trim().lowercase() }
+            .toSet()
+
+        val keepOwnerEmail = team.effectiveOwnerEmail.trim().lowercase()
+        val keepAdminEmail = team.adminEmail.trim().lowercase()
+
+        val filteredMemberEmails = currentMemberEmails.filter { email ->
+            val low = email.trim().lowercase()
+            low !in normalizedCandidates ||
+                low in activeMemberEmails ||
+                low in activePendingEmails ||
+                low == keepOwnerEmail ||
+                low == keepAdminEmail
+        }.ifEmpty { listOf(keepOwnerEmail.ifBlank { keepAdminEmail }) }
+
+        val filteredPendingAdmins = currentPendingAdmins.filter { email ->
+            val low = email.trim().lowercase()
+            low !in normalizedCandidates || low in activePendingAdminEmails
+        }
+
+        if (filteredMemberEmails != currentMemberEmails || filteredPendingAdmins != currentPendingAdmins) {
+            val updates = buildMap<String, Any> {
+                put("memberEmails", filteredMemberEmails.distinct().take(25))
+                if (currentPendingAdmins != filteredPendingAdmins) {
+                    put("pendingAdminEmails", filteredPendingAdmins.distinct().take(25))
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            teamRef.update(updates).await()
+        }
+    }
+
+    suspend fun updateMemberRole(
+        team: Team,
+        member: TeamMember,
+        newRole: MemberRole,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}/members/${member.uid}"
+        return try {
+            val uid = requireUserId()
+            check(team.isOwner(uid)) { "Only the Workspace Owner can promote or demote roles." }
+            check(!team.isOwner(member.uid)) { "Transfer ownership to change the Owner's role." }
+            require(newRole in setOf(MemberRole.ADMIN, MemberRole.MEMBER)) { "Role must be Admin or Member." }
+            check(member.parsedStatus == AccountStatus.ACTIVE) { "Restore member to Active before changing role." }
+
+            val teamRef = db.collection("teams").document(team.id)
+            val updatedAdmins = if (newRole == MemberRole.ADMIN) {
+                (team.effectiveAdminUids() + member.uid).distinct().take(25)
+            } else {
+                team.effectiveAdminUids().filter { it != member.uid }.ifEmpty { listOf(team.effectiveOwnerUid) }
+            }
+
+            teamRef.update(
+                mapOf(
+                    "adminUids" to updatedAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val memberUpdates = buildMap<String, Any> {
+                put("role", newRole.name)
+                if (newRole == MemberRole.ADMIN && (member.jobTitle.isNullOrBlank() || member.jobTitle == "Team Member")) {
+                    put("jobTitle", "Workspace Admin")
+                } else if (newRole == MemberRole.MEMBER && member.jobTitle == "Workspace Admin") {
+                    put("jobTitle", "Team Member")
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.document(path).update(memberUpdates).await()
+
+            createNotificationInternal(
+                teamId = team.id,
+                recipientUid = member.uid,
+                adminUid = team.adminUid,
+                type = "ROLE_UPDATED",
+                title = "Workspace Role Updated",
+                message = "You are now ${newRole.label} in ${team.name}.",
+                targetType = "TEAM",
+                targetId = team.id,
+                actorName = actorName
+            )
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.OWNER.name,
+                action = "MEMBER_ROLE_UPDATED",
+                targetType = "MEMBER",
+                targetId = member.uid,
+                targetTitle = member.displayName,
+                details = "Changed ${member.displayName}'s role to ${newRole.label}"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun transferOwnership(
+        team: Team,
+        targetMember: TeamMember,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isOwner(uid)) { "Only the current Workspace Owner can transfer ownership." }
+            check(targetMember.uid != uid) { "Select another active member to transfer ownership to." }
+            check(targetMember.parsedStatus == AccountStatus.ACTIVE) { "Ownership can only be transferred to an active member." }
+
+            val mergedAdmins = (team.effectiveAdminUids() + targetMember.uid + uid).distinct().take(25)
+            db.document(path).update(
+                mapOf(
+                    "ownerUid" to targetMember.uid,
+                    "ownerEmail" to targetMember.email.trim().lowercase().take(160),
+                    "adminUids" to mergedAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val membersCol = db.collection("teams").document(team.id).collection("members")
+            membersCol.document(targetMember.uid).update(
+                mapOf(
+                    "role" to MemberRole.OWNER.name,
+                    "jobTitle" to "Workspace Owner",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            membersCol.document(uid).update(
+                mapOf(
+                    "role" to MemberRole.ADMIN.name,
+                    "jobTitle" to "Workspace Admin",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            createNotificationInternal(
+                teamId = team.id,
+                recipientUid = targetMember.uid,
+                adminUid = team.adminUid,
+                type = "OWNERSHIP_TRANSFERRED",
+                title = "Workspace Ownership Transferred",
+                message = "You are now the Owner of ${team.name}.",
+                targetType = "TEAM",
+                targetId = team.id,
+                actorName = actorName
+            )
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = MemberRole.OWNER.name,
+                action = "OWNERSHIP_TRANSFERRED",
+                targetType = "TEAM",
+                targetId = team.id,
+                targetTitle = team.name,
+                details = "Transferred ownership of ${team.name} to ${targetMember.displayName} (${targetMember.email})"
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -484,8 +1339,9 @@ class TeamRepository(
         val path = "teams/${team.id}/members/$memberUid"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only admin can update account status." }
-            check(memberUid != team.adminUid) { "Admin cannot deactivate their own account." }
+            check(team.isPrivileged(uid)) { "Only Owner or Admin can update account status." }
+            check(!team.isOwner(memberUid)) { "Workspace Owner cannot be deactivated." }
+            check(memberUid != uid) { "You cannot deactivate your own account." }
 
             db.document(path).update(
                 mapOf(
@@ -520,10 +1376,10 @@ class TeamRepository(
 
             logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = if (newStatus == AccountStatus.DEACTIVATED) "MEMBER_DEACTIVATED" else "MEMBER_REACTIVATED",
                 targetType = "MEMBER",
                 targetId = memberUid,
@@ -547,10 +1403,15 @@ class TeamRepository(
         val memberPath = "teams/${team.id}/members/${member.uid}"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only an authorized workspace Admin can permanently delete a member." }
+            check(team.isPrivileged(uid)) { "Only an authorized workspace Owner or Admin can permanently delete a member." }
             check(member.teamId == team.id) { "Selected member does not belong to this workspace." }
-            check(member.uid != team.adminUid && member.parsedRole != MemberRole.ADMIN) {
-                "Admin or Team Leader accounts cannot be permanently deleted here."
+            val targetRole = member.effectiveRole(team)
+            check(!team.isOwner(member.uid) && targetRole != MemberRole.OWNER) {
+                "Workspace Owner account cannot be permanently deleted."
+            }
+            check(member.uid != uid) { "You cannot permanently delete your own account." }
+            if (!team.isOwner(uid)) {
+                check(!targetRole.isPrivileged) { "Only the Workspace Owner can remove Admin accounts." }
             }
 
             // 1. Delete TeamFlow workspace member record (global auth & /users/{uid} remain untouched)
@@ -563,27 +1424,50 @@ class TeamRepository(
             val currentUids = (teamSnap.get("memberUids") as? List<*>)
                 ?.filterIsInstance<String>().orEmpty()
                 .filter { it != member.uid }
-                .ifEmpty { listOf(team.adminUid) }
+                .ifEmpty { listOf(team.effectiveOwnerUid) }
             val currentEmails = (teamSnap.get("memberEmails") as? List<*>)
                 ?.filterIsInstance<String>().orEmpty()
                 .filter { !it.equals(normalizedEmail, ignoreCase = true) }
-                .ifEmpty { listOf(team.adminEmail.lowercase()) }
-            teamRef.update(
-                mapOf(
-                    "memberUids" to currentUids,
-                    "memberEmails" to currentEmails,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+                .ifEmpty { listOf(team.effectiveOwnerEmail.lowercase()) }
+            val teamUpdates = buildMap<String, Any> {
+                put("memberUids", currentUids)
+                put("memberEmails", currentEmails)
+                if (team.isOwner(uid)) {
+                    val currentAdmins = (teamSnap.get("adminUids") as? List<*>)
+                        ?.filterIsInstance<String>().orEmpty()
+                        .filter { it != member.uid }
+                    if (currentAdmins.isNotEmpty()) {
+                        put("adminUids", currentAdmins)
+                    }
+                    val pendingAdmins = (teamSnap.get("pendingAdminEmails") as? List<*>)
+                        ?.filterIsInstance<String>().orEmpty()
+                        .filter { !it.equals(normalizedEmail, ignoreCase = true) }
+                    if (teamSnap.contains("pendingAdminEmails")) {
+                        put("pendingAdminEmails", pendingAdmins)
+                    }
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            teamRef.update(teamUpdates).await()
 
-            // 3. Delete workspace-specific invitations for that email
+            // 3. Delete workspace-specific invitations & token links for that email
             if (normalizedEmail.isNotBlank()) {
                 val invites = db.collection("teams").document(team.id)
                     .collection("invitations")
                     .whereEqualTo("email", normalizedEmail)
                     .get()
                     .await()
-                invites.documents.forEach { it.reference.delete().await() }
+                invites.documents.forEach { doc ->
+                    val tHash = doc.getString("tokenHash").orEmpty()
+                    if (tHash.isNotBlank()) {
+                        val lRef = db.collection("invite_links").document(tHash)
+                        val lSnap = runCatching { lRef.get().await() }.getOrNull()
+                        if (lSnap != null && lSnap.exists()) {
+                            runCatching { lRef.delete().await() }
+                        }
+                    }
+                    doc.reference.delete().await()
+                }
             }
 
             // 4. Clean up workspace notifications scoped to removed member
@@ -610,7 +1494,7 @@ class TeamRepository(
             // 6. Remove deleted UID from non-approved multi-assignee tasks (preserve approved & >=1 assignee rule)
             val tasks = db.collection("teams").document(team.id)
                 .collection("tasks")
-                .whereEqualTo("adminUid", uid)
+                .whereEqualTo("adminUid", team.adminUid)
                 .get()
                 .await()
             for (taskDoc in tasks.documents) {
@@ -641,13 +1525,13 @@ class TeamRepository(
             // 7. Revoke deleted member's read visibility on leaderboard point_transactions
             val txDocs = db.collection("teams").document(team.id)
                 .collection("point_transactions")
-                .whereEqualTo("adminUid", uid)
+                .whereEqualTo("adminUid", team.adminUid)
                 .get()
                 .await()
             for (tx in txDocs.documents) {
                 val txUids = (tx.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
                 if (member.uid in txUids) {
-                    val filtered = txUids.filter { it != member.uid }.ifEmpty { listOf(uid) }
+                    val filtered = txUids.filter { it != member.uid }.ifEmpty { listOf(team.effectiveOwnerUid) }
                     tx.reference.update(
                         mapOf(
                             "memberUids" to filtered,
@@ -659,10 +1543,10 @@ class TeamRepository(
 
             logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "MEMBER_PERMANENTLY_DELETED",
                 targetType = "MEMBER",
                 targetId = member.uid,
@@ -713,7 +1597,7 @@ class TeamRepository(
     }
 
     suspend fun updateTeamSettings(
-        teamId: String,
+        team: Team,
         name: String,
         description: String?,
         timezone: String,
@@ -721,9 +1605,10 @@ class TeamRepository(
         allowSelfRevision: Boolean,
         actorName: String
     ): Result<Unit> {
-        val path = "teams/$teamId"
+        val path = "teams/${team.id}"
         return try {
             val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can edit workspace settings." }
             val cleanName = name.trim()
             require(cleanName.length in 2..80) { "Workspace name must be 2 to 80 characters." }
 
@@ -738,14 +1623,14 @@ class TeamRepository(
             db.document(path).update(updates).await()
 
             logActivityInternal(
-                teamId = teamId,
-                adminUid = uid,
+                teamId = team.id,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "SETTINGS_UPDATED",
                 targetType = "TEAM",
-                targetId = teamId,
+                targetId = team.id,
                 targetTitle = cleanName,
                 details = "Updated workspace settings (target ${weeklyTargetHours}h/week, timezone $timezone)"
             )
@@ -758,14 +1643,19 @@ class TeamRepository(
         }
     }
 
-    fun observeAnnouncements(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<Announcement>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    fun observeAnnouncements(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<Announcement>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/announcements"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereArrayContains("memberUids", currentUid)
         }
@@ -800,7 +1690,7 @@ class TeamRepository(
         val path = "teams/${team.id}/announcements"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only admin can publish announcements." }
+            check(team.isPrivileged(uid)) { "Only Owner or Admin can publish announcements." }
             val cleanTitle = title.trim()
             val cleanContent = content.trim()
             require(cleanTitle.length in 2..120) { "Announcement title must be 2 to 120 characters." }
@@ -809,7 +1699,7 @@ class TeamRepository(
             val annRef = db.collection(path).document()
             val announcement = Announcement(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 title = cleanTitle,
                 content = cleanContent,
                 authorUid = uid,
@@ -827,7 +1717,7 @@ class TeamRepository(
                 createNotificationInternal(
                     teamId = team.id,
                     recipientUid = memberUid,
-                    adminUid = uid,
+                    adminUid = team.adminUid,
                     type = "ANNOUNCEMENT",
                     title = "Announcement: $cleanTitle",
                     message = cleanContent.take(160),
@@ -839,10 +1729,10 @@ class TeamRepository(
 
             logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = authorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "ANNOUNCEMENT_PUBLISHED",
                 targetType = "ANNOUNCEMENT",
                 targetId = annRef.id,
@@ -990,14 +1880,19 @@ class TeamRepository(
         }
     }
 
-    fun observeActivityLogs(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<ActivityLog>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank()) {
+    fun observeActivityLogs(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<ActivityLog>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/activity_logs"
-        val query = if (isAdmin) {
-            db.collection(path).whereEqualTo("adminUid", currentUid)
+        val query = if (isPrivileged) {
+            db.collection(path).whereEqualTo("adminUid", workspaceAdminUid)
         } else {
             db.collection(path).whereEqualTo("actorUid", currentUid)
         }
@@ -1016,14 +1911,19 @@ class TeamRepository(
             .collect { emit(it) }
     }
 
-    fun observeReports(teamId: String, isAdmin: Boolean, currentUid: String): Flow<List<TeamReport>> = flow {
-        if (teamId.isBlank() || currentUid.isBlank() || !isAdmin) {
+    fun observeReports(
+        teamId: String,
+        workspaceAdminUid: String,
+        isPrivileged: Boolean,
+        currentUid: String
+    ): Flow<List<TeamReport>> = flow {
+        if (teamId.isBlank() || currentUid.isBlank() || !isPrivileged || workspaceAdminUid.isBlank()) {
             emit(emptyList())
             return@flow
         }
         val path = "teams/$teamId/reports"
         db.collection(path)
-            .whereEqualTo("adminUid", currentUid)
+            .whereEqualTo("adminUid", workspaceAdminUid)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(TeamReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -1057,11 +1957,11 @@ class TeamRepository(
         val path = "teams/${team.id}/reports"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid) { "Only authorized Admin can save workspace reports." }
+            check(team.isPrivileged(uid)) { "Only authorized Owner or Admin can save workspace reports." }
             val reportRef = db.collection(path).document()
             val report = TeamReport(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 title = title.trim().ifBlank { reportType.label },
                 reportType = reportType.name,
                 dateRangeLabel = dateRangeLabel.ifBlank { "Workspace" },
@@ -1094,21 +1994,18 @@ class TeamRepository(
         val path = "teams/${team.id}/reports/${report.id}"
         return try {
             val uid = requireUserId()
-            check(uid == team.adminUid && report.adminUid == team.adminUid) {
-                "Only authorized workspace Admin can delete reports."
-            }
+            check(team.isPrivileged(uid)) { "Only authorized workspace Owner or Admin can delete reports." }
             check(report.teamId == team.id && report.id.isNotBlank()) {
                 "Selected report does not belong to this workspace."
             }
-            // Delete ONLY the selected report record; preserve all tasks, assignments, submissions, members & other reports
             db.document(path).delete().await()
 
             logActivityInternal(
                 teamId = team.id,
-                adminUid = uid,
+                adminUid = team.adminUid,
                 actorUid = uid,
                 actorName = actorName,
-                actorRole = MemberRole.ADMIN.name,
+                actorRole = team.roleFor(uid).name,
                 action = "REPORT_DELETED",
                 targetType = "REPORT",
                 targetId = report.id,

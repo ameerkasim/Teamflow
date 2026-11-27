@@ -8,12 +8,29 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 enum class MemberRole(val label: String) {
+    OWNER("Owner"),
     ADMIN("Admin"),
     MEMBER("Member");
 
+    val isPrivileged: Boolean
+        get() = this == OWNER || this == ADMIN
+
     companion object {
         fun fromRaw(raw: String?): MemberRole =
-            entries.firstOrNull { it.name == raw } ?: MEMBER
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MEMBER
+    }
+}
+
+enum class InvitationStatus(val label: String) {
+    PENDING("Pending"),
+    ACCEPTED("Accepted"),
+    DECLINED("Declined"),
+    REVOKED("Revoked"),
+    EXPIRED("Expired");
+
+    companion object {
+        fun fromRaw(raw: String?): InvitationStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
     }
 }
 
@@ -181,6 +198,10 @@ data class Team(
     val timezone: String = "Asia/Kolkata",
     val adminUid: String = "",
     val adminEmail: String = "",
+    val ownerUid: String = "",
+    val ownerEmail: String = "",
+    val adminUids: List<String> = emptyList(),
+    val pendingAdminEmails: List<String> = emptyList(),
     val memberUids: List<String> = emptyList(),
     val memberEmails: List<String> = emptyList(),
     val weeklyTargetHours: Long = 40L,
@@ -188,14 +209,39 @@ data class Team(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val effectiveOwnerUid: String
+        get() = ownerUid.ifBlank { adminUid }
+
+    val effectiveOwnerEmail: String
+        get() = ownerEmail.ifBlank { adminEmail }
+
+    fun effectiveAdminUids(): List<String> =
+        (adminUids + listOf(effectiveOwnerUid, adminUid))
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    fun isOwner(uid: String): Boolean = uid.isNotBlank() && uid == effectiveOwnerUid
+
+    fun isPrivileged(uid: String): Boolean = uid.isNotBlank() && uid in effectiveAdminUids()
+
+    fun roleFor(uid: String): MemberRole = when {
+        isOwner(uid) -> MemberRole.OWNER
+        isPrivileged(uid) -> MemberRole.ADMIN
+        else -> MemberRole.MEMBER
+    }
+
     fun toCreateMap(): Map<String, Any> = buildMap {
         put("name", name.take(80))
         description?.takeIf { it.isNotBlank() }?.let { put("description", it.take(400)) }
         put("timezone", timezone.take(60))
         put("adminUid", adminUid)
         put("adminEmail", adminEmail.take(160))
-        put("memberUids", memberUids.take(25))
-        put("memberEmails", memberEmails.take(25))
+        put("ownerUid", effectiveOwnerUid)
+        put("ownerEmail", effectiveOwnerEmail.take(160))
+        put("adminUids", effectiveAdminUids().take(25))
+        if (pendingAdminEmails.isNotEmpty()) put("pendingAdminEmails", pendingAdminEmails.distinct().take(25))
+        put("memberUids", memberUids.distinct().take(25))
+        put("memberEmails", memberEmails.distinct().take(25))
         put("weeklyTargetHours", weeklyTargetHours.coerceIn(1L, 168L))
         put("allowSelfRevision", allowSelfRevision)
         put("createdAt", FieldValue.serverTimestamp())
@@ -227,6 +273,12 @@ data class TeamMember(
     val parsedRole: MemberRole get() = MemberRole.fromRaw(role)
     val parsedStatus: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
 
+    fun effectiveRole(team: Team): MemberRole = when {
+        team.isOwner(uid) || parsedRole == MemberRole.OWNER -> MemberRole.OWNER
+        uid in team.effectiveAdminUids() || parsedRole == MemberRole.ADMIN -> MemberRole.ADMIN
+        else -> MemberRole.MEMBER
+    }
+
     fun toCreateMap(): Map<String, Any> = buildMap {
         put("teamId", teamId)
         put("uid", uid)
@@ -253,27 +305,111 @@ data class TeamInvitation(
     @DocumentId val id: String = "",
     val teamId: String = "",
     val teamName: String = "",
+    val workspaceDescription: String? = null,
     val email: String = "",
     val invitedName: String = "",
     val role: String = MemberRole.MEMBER.name,
-    val status: String = "PENDING",
+    val status: String = InvitationStatus.PENDING.name,
     val adminUid: String = "",
+    val invitedByUid: String = "",
     val invitedByName: String = "",
+    val tokenHash: String = "",
+    val inviteLink: String = "",
+    val expiresAtMillis: Long = 0L,
+    val acceptedByUid: String? = null,
+    val acceptedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun toCreateMap(): Map<String, Any> = mapOf(
-        "teamId" to teamId,
-        "teamName" to teamName.take(80),
-        "email" to email.trim().lowercase().take(160),
-        "invitedName" to invitedName.trim().take(80),
-        "role" to MemberRole.MEMBER.name,
-        "status" to "PENDING",
-        "adminUid" to adminUid,
-        "invitedByName" to invitedByName.take(80),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    val parsedRole: MemberRole get() = MemberRole.fromRaw(role)
+
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMillis > 0L && nowMillis > expiresAtMillis
+
+    fun effectiveStatus(nowMillis: Long = System.currentTimeMillis()): InvitationStatus {
+        val raw = InvitationStatus.fromRaw(status)
+        return if (raw == InvitationStatus.PENDING && isExpired(nowMillis)) {
+            InvitationStatus.EXPIRED
+        } else {
+            raw
+        }
+    }
+
+    fun isActivePending(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        effectiveStatus(nowMillis) == InvitationStatus.PENDING
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("teamName", teamName.take(80))
+        workspaceDescription?.takeIf { it.isNotBlank() }?.let { put("workspaceDescription", it.take(400)) }
+        put("email", email.trim().lowercase().take(160))
+        put("invitedName", invitedName.trim().take(80))
+        put("role", if (role == MemberRole.ADMIN.name) MemberRole.ADMIN.name else MemberRole.MEMBER.name)
+        put("status", InvitationStatus.PENDING.name)
+        put("adminUid", adminUid)
+        if (invitedByUid.isNotBlank()) put("invitedByUid", invitedByUid)
+        put("invitedByName", invitedByName.take(80))
+        if (tokenHash.isNotBlank()) put("tokenHash", tokenHash.take(128))
+        if (inviteLink.isNotBlank()) put("inviteLink", inviteLink.take(400))
+        if (expiresAtMillis > 0L) put("expiresAtMillis", expiresAtMillis)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class InviteLinkLookup(
+    @DocumentId val id: String = "",
+    val tokenHash: String = "",
+    val teamId: String = "",
+    val invitationId: String = "",
+    val teamName: String = "",
+    val workspaceDescription: String? = null,
+    val invitedEmail: String = "",
+    val invitedName: String = "",
+    val role: String = MemberRole.MEMBER.name,
+    val status: String = InvitationStatus.PENDING.name,
+    val expiresAtMillis: Long = 0L,
+    val adminUid: String = "",
+    val invitedByUid: String = "",
+    val invitedByName: String = "",
+    val acceptedByUid: String? = null,
+    val acceptedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedRole: MemberRole get() = MemberRole.fromRaw(role)
+
+    fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMillis > 0L && nowMillis > expiresAtMillis
+
+    fun effectiveStatus(nowMillis: Long = System.currentTimeMillis()): InvitationStatus {
+        val raw = InvitationStatus.fromRaw(status)
+        return if (raw == InvitationStatus.PENDING && isExpired(nowMillis)) {
+            InvitationStatus.EXPIRED
+        } else {
+            raw
+        }
+    }
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("tokenHash", tokenHash)
+        put("teamId", teamId)
+        put("invitationId", invitationId)
+        put("teamName", teamName.take(80))
+        workspaceDescription?.takeIf { it.isNotBlank() }?.let { put("workspaceDescription", it.take(400)) }
+        put("invitedEmail", invitedEmail.trim().lowercase().take(160))
+        put("invitedName", invitedName.trim().take(80))
+        put("role", if (role == MemberRole.ADMIN.name) MemberRole.ADMIN.name else MemberRole.MEMBER.name)
+        put("status", InvitationStatus.PENDING.name)
+        put("expiresAtMillis", expiresAtMillis)
+        put("adminUid", adminUid)
+        put("invitedByUid", invitedByUid)
+        put("invitedByName", invitedByName.take(80))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
 }
 
 @Keep

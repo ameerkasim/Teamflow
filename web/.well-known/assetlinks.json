@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.aistudio.teamflow.kxmpzq",
+      "sha256_cert_fingerprints": [
+        "4D:A7:08:EB:3B:48:97:64:21:7F:9E:33:36:ED:41:B4:8E:B1:A8:9E:13:22:58:A5:7B:1F:94:E9:D3:6F:26:A8"
+      ]
+    }
+  }
+]

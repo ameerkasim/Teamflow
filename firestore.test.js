@@ -812,3 +812,314 @@ test("PointTransactions & PointAdjustments: Admin-only writes, immutable adjustm
   await assertFails(adjRef.delete());
 });
 
+test("InviteLinks: opaque SHA-256 lookup blocks listing, enforces verified email match, expiry, and single-use accept", async () => {
+  await seedTeamAndMembers();
+  const owner = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const outsider = testEnv.authenticatedContext(OUTSIDER_UID, {
+    email: "eve@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  const tokenHash = "a".repeat(64);
+  const expiredHash = "b".repeat(64);
+  const futureExpiry = Date.now() + 86_400_000 * 7;
+  const ts = pastDate(3000);
+
+  // Owner prepares team pendingAdminEmails + memberEmails and creates an ADMIN invite link for Eve
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).update({
+      ownerUid: ADMIN_UID,
+      ownerEmail: "admin@teamflow.app",
+      adminUids: [ADMIN_UID],
+      memberEmails: ["admin@teamflow.app", "alice@teamflow.app", "bob@teamflow.app", "eve@teamflow.app"],
+      pendingAdminEmails: ["eve@teamflow.app"],
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_eve").set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      email: "eve@teamflow.app",
+      invitedName: "Eve",
+      role: "ADMIN",
+      status: "PENDING",
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      tokenHash,
+      inviteLink: "teamflow://invite?token=rawtoken123",
+      expiresAtMillis: futureExpiry,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    owner.collection("invite_links").doc(tokenHash).set({
+      tokenHash,
+      teamId: TEAM_ID,
+      invitationId: "inv_eve",
+      teamName: "Core Product Team",
+      invitedEmail: "eve@teamflow.app",
+      invitedName: "Eve",
+      role: "ADMIN",
+      status: "PENDING",
+      expiresAtMillis: futureExpiry,
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Enumeration (list) of invite_links is strictly denied for everyone
+  await assertFails(owner.collection("invite_links").get());
+  await assertFails(outsider.collection("invite_links").get());
+
+  // Wrong user (Bob) can get by exact hash but CANNOT accept or decline Eve's invite link
+  await assertSucceeds(bob.collection("invite_links").doc(tokenHash).get());
+  await assertFails(
+    bob.collection("invite_links").doc(tokenHash).update({
+      status: "ACCEPTED",
+      acceptedByUid: MEMBER_B_UID,
+      acceptedAtMillis: Date.now(),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    bob.collection("invite_links").doc(tokenHash).update({
+      status: "DECLINED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Expired link cannot be accepted even by matching email
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("invite_links").doc(expiredHash).set({
+      tokenHash: expiredHash,
+      teamId: TEAM_ID,
+      invitationId: "inv_eve",
+      teamName: "Core Product Team",
+      invitedEmail: "eve@teamflow.app",
+      invitedName: "Eve",
+      role: "MEMBER",
+      status: "PENDING",
+      expiresAtMillis: Date.now() - 60_000,
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  await assertFails(
+    outsider.collection("invite_links").doc(expiredHash).update({
+      status: "ACCEPTED",
+      acceptedByUid: OUTSIDER_UID,
+      acceptedAtMillis: Date.now(),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Matching verified Eve can accept token, join team with ADMIN promotion, create ADMIN member doc, and update invitation
+  await assertSucceeds(
+    outsider.collection("teams").doc(TEAM_ID).update({
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID, OUTSIDER_UID],
+      adminUids: [ADMIN_UID, OUTSIDER_UID],
+      pendingAdminEmails: [],
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertSucceeds(
+    outsider.collection("teams").doc(TEAM_ID).collection("members").doc(OUTSIDER_UID).set({
+      teamId: TEAM_ID,
+      uid: OUTSIDER_UID,
+      adminUid: ADMIN_UID,
+      email: "eve@teamflow.app",
+      displayName: "Eve",
+      role: "ADMIN",
+      accountStatus: "ACTIVE",
+      createdAt: pastDate(900),
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertSucceeds(
+    outsider.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_eve").update({
+      status: "ACCEPTED",
+      acceptedByUid: OUTSIDER_UID,
+      acceptedAtMillis: Date.now(),
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertSucceeds(
+    outsider.collection("invite_links").doc(tokenHash).update({
+      status: "ACCEPTED",
+      acceptedByUid: OUTSIDER_UID,
+      acceptedAtMillis: Date.now(),
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Re-accepting an already ACCEPTED link is rejected
+  await assertFails(
+    outsider.collection("invite_links").doc(tokenHash).update({
+      status: "ACCEPTED",
+      acceptedByUid: OUTSIDER_UID,
+      acceptedAtMillis: Date.now(),
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("RBAC: Co-Admin vs Owner powers, ownership transfer, member directory read, and invitation history delete", async () => {
+  await seedTeamAndMembers();
+  const owner = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(4000);
+
+  // Regular workspace member (Bob) can read team members directory
+  await assertSucceeds(
+    bob.collection("teams").doc(TEAM_ID).collection("members").get()
+  );
+
+  // Co-admin promotion: Owner promotes Alice to ADMIN
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).update({
+      ownerUid: ADMIN_UID,
+      ownerEmail: "admin@teamflow.app",
+      adminUids: [ADMIN_UID, MEMBER_A_UID],
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).update({
+      role: "ADMIN",
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Co-Admin Alice can create a task and create a MEMBER invitation
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_coadmin").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Co-Admin Task",
+      category: "Ops",
+      priority: "MEDIUM",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_B_UID],
+      assigneeNames: ["Bob"],
+      createdByUid: MEMBER_A_UID,
+      createdByName: "Alice",
+      startDate: "2026-11-26",
+      dueDate: "2026-11-29",
+      dueTime: "18:00",
+      estimatedHours: 3,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_coadmin").set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      email: "newmember@teamflow.app",
+      invitedName: "New Member",
+      role: "MEMBER",
+      status: "PENDING",
+      adminUid: ADMIN_UID,
+      invitedByUid: MEMBER_A_UID,
+      invitedByName: "Alice",
+      tokenHash: "c".repeat(64),
+      expiresAtMillis: Date.now() + 86_400_000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Co-Admin Alice CANNOT invite ADMIN, promote Bob, delete Owner, or delete team
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_admin_illegal").set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      email: "boss2@teamflow.app",
+      invitedName: "Illegal Admin",
+      role: "ADMIN",
+      status: "PENDING",
+      adminUid: ADMIN_UID,
+      invitedByUid: MEMBER_A_UID,
+      invitedByName: "Alice",
+      tokenHash: "d".repeat(64),
+      expiresAtMillis: Date.now() + 86_400_000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).update({
+      role: "ADMIN",
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(ADMIN_UID).delete()
+  );
+  await assertFails(alice.collection("teams").doc(TEAM_ID).delete());
+
+  // Co-Admin can delete a single invitation history entry without deleting members
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("invitations").doc("inv_coadmin").delete()
+  );
+  const bobDoc = await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).get()
+  );
+  if (!bobDoc.exists) {
+    throw new Error("Expected Bob member record to remain intact after invitation delete");
+  }
+
+  // Ownership transfer: Owner transfers ownership to Alice and demotes former owner to MEMBER
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).update({
+      ownerUid: MEMBER_A_UID,
+      ownerEmail: "alice@teamflow.app",
+      adminUids: [MEMBER_A_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice (now Owner) can update member roles cleanly; former owner cannot promote anyone
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).update({
+      role: "ADMIN",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    owner.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).update({
+      role: "MEMBER",
+      updatedAt: pastDate(400),
+    })
+  );
+});

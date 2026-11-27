@@ -59,7 +59,25 @@ import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.SuccessGreen
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import com.example.data.repository.GeneratedInvitationResult
+import com.example.ui.theme.ForestGreenContainer
+import com.example.ui.theme.PureWhite
 import com.example.util.AttachmentHelper
+import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
 import com.example.util.PointsCalculator
 import com.example.util.PreparedAttachment
@@ -984,62 +1002,307 @@ fun DailyUpdateDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InviteMemberDialog(
+    workspaceName: String = "Workspace",
+    isOwner: Boolean = false,
+    appDownloadUrl: String = InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL,
+    generatedResult: GeneratedInvitationResult? = null,
+    isBusy: Boolean = false,
     onDismiss: () -> Unit,
-    onInvite: (name: String, email: String) -> Unit
+    onSaveAppDownloadUrl: (String) -> Unit = {},
+    onGenerateInvite: (name: String, email: String, role: MemberRole, expiresInDays: Long) -> Unit,
+    onResetGenerated: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
+    var selectedRole by rememberSaveable { mutableStateOf(MemberRole.MEMBER) }
+    var expiresInDays by rememberSaveable { mutableStateOf(InviteTokenHelper.DEFAULT_EXPIRY_DAYS) }
+    var downloadUrlInput by rememberSaveable(appDownloadUrl) { mutableStateOf(appDownloadUrl) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var copiedFeedback by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Invite Team Member", fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                text = if (generatedResult == null) "Invite to $workspaceName" else "Invitation Link Ready",
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Invited users join securely as Members when they sign in with Google using this email.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it; errorText = null },
-                    label = { Text("Member Name *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it; errorText = null },
-                    label = { Text("Google Email Address *") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                errorText?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (generatedResult == null) {
+                    Text(
+                        "Generate a secure link tied to the invitee's Google email. If the app is installed, clicking the link redirects into TeamFlow; otherwise it gives an App Download option.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it; errorText = null },
+                        label = { Text("Invitee Name *") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("invite_name_input")
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it; errorText = null },
+                        label = { Text("Google Email Address *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("invite_email_input")
+                    )
+
+                    Text("Assigned Role", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = selectedRole == MemberRole.MEMBER,
+                            onClick = { selectedRole = MemberRole.MEMBER },
+                            label = { Text("Member") }
+                        )
+                        if (isOwner) {
+                            FilterChip(
+                                selected = selectedRole == MemberRole.ADMIN,
+                                onClick = { selectedRole = MemberRole.ADMIN },
+                                label = { Text("Admin") }
+                            )
+                        }
+                    }
+
+                    Text("Link Expiration", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1L, 7L, 14L, 30L).forEach { days ->
+                            FilterChip(
+                                selected = expiresInDays == days,
+                                onClick = { expiresInDays = days },
+                                label = { Text("$days ${if (days == 1L) "Day" else "Days"}") }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = downloadUrlInput,
+                        onValueChange = { downloadUrlInput = it },
+                        label = { Text("App Download Fallback URL (when app not installed)") },
+                        placeholder = { Text(InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("invite_download_url_input")
+                    )
+
+                    errorText?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                    }
+                } else {
+                    val inv = generatedResult.invitation
+                    val effectiveDownloadUrl = InviteTokenHelper.normalizeAppDownloadUrl(downloadUrlInput)
+                    val clickableRedirectUrl = InviteTokenHelper.buildWebLinkUrl(
+                        rawToken = generatedResult.rawToken,
+                        appDownloadUrl = effectiveDownloadUrl
+                    )
+                    val emailSubject = InviteTokenHelper.buildInviteEmailSubject(workspaceName)
+                    val emailBody = InviteTokenHelper.buildInviteEmailBody(
+                        workspaceName = workspaceName,
+                        invitedName = inv.invitedName,
+                        invitedEmail = inv.email,
+                        roleLabel = inv.parsedRole.label,
+                        rawToken = generatedResult.rawToken,
+                        fallbackInviteLink = generatedResult.deepLinkUrl,
+                        expiresAtLabel = IstTime.formatMillisIst(inv.expiresAtMillis),
+                        appDownloadUrl = effectiveDownloadUrl
+                    )
+
+                    Surface(
+                        color = ForestGreenContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${inv.invitedName} (${inv.parsedRole.label})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ForestGreen
+                            )
+                            Text(
+                                text = inv.email,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = "Expires: ${IstTime.formatMillisIst(inv.expiresAtMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, BorderSlate),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, tint = ForestGreen, modifier = Modifier.size(16.dp))
+                                Text("Clickable Redirect Link (Gmail)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = clickableRedirectUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.testTag("generated_invite_link_text")
+                            )
+                            Text(
+                                text = "Direct App URI: ${generatedResult.deepLinkUrl}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Download Option: $effectiveDownloadUrl",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val opened = InviteTokenHelper.openGmailInviteComposer(
+                                context = context,
+                                recipientEmail = inv.email,
+                                subject = emailSubject,
+                                body = emailBody
+                            )
+                            if (!opened) {
+                                errorText = "No email app found on this device. Copy or Share the link below."
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("send_invite_gmail_button")
+                    ) {
+                        Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Send Directly to Gmail")
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    ClipData.newPlainText("TeamFlow Invitation Link", clickableRedirectUrl)
+                                )
+                                copiedFeedback = true
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("copy_invite_link_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (copiedFeedback) "Copied" else "Copy Link")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_EMAIL, arrayOf(inv.email))
+                                    putExtra(Intent.EXTRA_SUBJECT, emailSubject)
+                                    putExtra(Intent.EXTRA_TEXT, emailBody)
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, "Share TeamFlow Invitation")
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_invite_link_button")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share")
+                        }
+                    }
+
+                    errorText?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                    }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val cleanEmail = email.trim().lowercase()
-                    when {
-                        name.isBlank() -> errorText = "Enter member name."
-                        !cleanEmail.contains("@") || !cleanEmail.contains(".") -> errorText = "Enter a valid email."
-                        else -> onInvite(name.trim(), cleanEmail)
+            if (generatedResult == null) {
+                Button(
+                    onClick = {
+                        val cleanEmail = email.trim().lowercase()
+                        when {
+                            name.isBlank() -> errorText = "Enter invitee name."
+                            !cleanEmail.contains("@") || !cleanEmail.contains(".") -> errorText = "Enter a valid Google email."
+                            else -> {
+                                onSaveAppDownloadUrl(InviteTokenHelper.normalizeAppDownloadUrl(downloadUrlInput))
+                                onGenerateInvite(name.trim(), cleanEmail, selectedRole, expiresInDays)
+                            }
+                        }
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.testTag("send_invite_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = PureWhite, strokeWidth = 2.dp)
+                    } else {
+                        Text("Generate Invitation Link")
                     }
-                },
-                modifier = Modifier.testTag("send_invite_button")
-            ) {
-                Text("Send Invite")
+                }
+            } else {
+                Button(onClick = onDismiss) {
+                    Text("Done")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            if (generatedResult == null) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            } else {
+                TextButton(
+                    onClick = {
+                        name = ""
+                        email = ""
+                        copiedFeedback = false
+                        onResetGenerated()
+                    }
+                ) {
+                    Text("Invite Another")
+                }
+            }
         }
     )
 }

@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Join TeamFlow Workspace</title>
+  <style>
+    :root {
+      --forest: #123D2B;
+      --gold: #D4A64A;
+      --ivory: #F7F8F4;
+      --navy: #0F172A;
+      --slate: #64748B;
+      --card: #FFFFFF;
+      --border: #E2E8F0;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--ivory);
+      color: var(--navy);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      max-width: 440px;
+      width: 100%;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+    }
+    .badge {
+      display: inline-block;
+      background: #E8F3EE;
+      color: var(--forest);
+      font-weight: 700;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    p { font-size: 14px; line-height: 1.5; color: var(--slate); margin: 0 0 20px; }
+    .btn {
+      display: block;
+      width: 100%;
+      text-align: center;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: none;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .btn-primary { background: var(--forest); color: #FFFFFF; }
+    .btn-download { background: var(--gold); color: var(--navy); }
+    .btn-outline { background: transparent; color: var(--forest); border: 1px solid var(--border); }
+    .token-box {
+      background: #F1F5F9;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: monospace;
+      font-size: 12px;
+      word-break: break-all;
+      margin-bottom: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">TeamFlow Workspace Invitation</span>
+    <h1>Opening TeamFlow App…</h1>
+    <p id="statusText">
+      If TeamFlow is installed on your phone, you will be redirected automatically. If you don't have the app yet, download it below and open this invitation link again.
+    </p>
+    <a id="openAppBtn" class="btn btn-primary" href="#">Open in TeamFlow App</a>
+    <a id="downloadAppBtn" class="btn btn-download" href="https://play.google.com/store/apps/details?id=com.aistudio.teamflow.kxmpzq">Download TeamFlow App</a>
+    <div id="tokenContainer" style="display:none;">
+      <div class="token-box" id="tokenText"></div>
+      <button id="copyTokenBtn" class="btn btn-outline" type="button">Copy Invite Token</button>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var token = (params.get("token") || "").trim();
+      var customDownload = (params.get("dl") || "").trim();
+      var defaultPlayUrl = "https://play.google.com/store/apps/details?id=com.aistudio.teamflow.kxmpzq";
+      var downloadUrl = (customDownload.startsWith("https://") || customDownload.startsWith("http://"))
+        ? customDownload
+        : defaultPlayUrl;
+
+      var openAppBtn = document.getElementById("openAppBtn");
+      var downloadAppBtn = document.getElementById("downloadAppBtn");
+      var tokenContainer = document.getElementById("tokenContainer");
+      var tokenText = document.getElementById("tokenText");
+      var copyTokenBtn = document.getElementById("copyTokenBtn");
+
+      downloadAppBtn.href = downloadUrl;
+
+      if (token) {
+        var encodedFallback = encodeURIComponent(downloadUrl);
+        var androidIntentUrl =
+          "intent://invite?token=" + encodeURIComponent(token) +
+          "#Intent;scheme=teamflow;package=com.aistudio.teamflow.kxmpzq;S.browser_fallback_url=" + encodedFallback + ";end";
+        var customSchemeUrl = "teamflow://invite?token=" + encodeURIComponent(token);
+
+        openAppBtn.href = /Android/i.test(navigator.userAgent) ? androidIntentUrl : customSchemeUrl;
+        tokenContainer.style.display = "block";
+        tokenText.textContent = token;
+
+        copyTokenBtn.addEventListener("click", function () {
+          if (navigator.clipboard) {
+            navigator.clipboard.writeText(token);
+            copyTokenBtn.textContent = "Invite Token Copied";
+          }
+        });
+
+        // Attempt automatic app redirect on Android
+        if (/Android/i.test(navigator.userAgent)) {
+          window.location.replace(androidIntentUrl);
+        }
+      } else {
+        document.getElementById("statusText").textContent =
+          "Download TeamFlow below, then open your Gmail invitation link or enter your token inside the app.";
+        openAppBtn.style.display = "none";
+      }
+    })();
+  </script>
+</body>
+</html>

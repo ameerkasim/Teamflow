@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddBusiness
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -53,7 +55,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.MemberRole
 import com.example.data.model.Team
 import com.example.data.model.UserProfile
 import com.example.ui.components.ConfirmationDialog
@@ -64,6 +68,8 @@ import com.example.ui.theme.BorderSlate
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.ForestGreenContainer
+import com.example.ui.theme.InfoBlue
+import com.example.ui.theme.InfoContainer
 import com.example.ui.theme.PremiumGoldContainer
 import com.example.ui.theme.PremiumGoldDark
 import com.example.ui.viewmodel.WorkspaceDataBundle
@@ -73,6 +79,7 @@ import com.example.util.LocalNotificationHelper
 @Composable
 fun ProfileAndSettingsScreen(
     profile: UserProfile?,
+    currentUserId: String = profile?.userId.orEmpty(),
     fallbackName: String,
     fallbackEmail: String,
     fallbackPhotoUrl: String?,
@@ -91,13 +98,15 @@ fun ProfileAndSettingsScreen(
     onAcceptInvite: (Team) -> Unit,
     onCreateWorkspace: (name: String, description: String?, weeklyTargetHours: Long) -> Unit,
     onUpdateTeamSettings: (
-        teamId: String,
+        team: Team,
         name: String,
         description: String?,
         timezone: String,
         weeklyTargetHours: Long,
         allowSelfRevision: Boolean
     ) -> Unit,
+    onJoinByToken: (String) -> Unit = {},
+    onOpenTeamManagement: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -121,7 +130,7 @@ fun ProfileAndSettingsScreen(
         hasNotificationPermission = granted
     }
 
-    // Admin workspace settings fields
+    // Admin / Owner workspace settings fields
     val team = bundle?.team
     var teamName by rememberSaveable(team?.id, team?.name) { mutableStateOf(team?.name ?: "") }
     var teamDesc by rememberSaveable(team?.id, team?.description) { mutableStateOf(team?.description ?: "") }
@@ -132,8 +141,10 @@ fun ProfileAndSettingsScreen(
     var allowSelfRevision by rememberSaveable(team?.id, team?.allowSelfRevision) {
         mutableStateOf(team?.allowSelfRevision ?: true)
     }
+    var settingsValidationError by remember { mutableStateOf<String?>(null) }
 
     var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
+    var showJoinByLinkDialog by remember { mutableStateOf(false) }
     var showAuditLogsDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
@@ -165,10 +176,15 @@ fun ProfileAndSettingsScreen(
                         Text("IST Clock: ${IstTime.nowReadableIst()}", style = MaterialTheme.typography.labelSmall, color = ForestGreen)
                     }
                     if (bundle != null) {
+                        val (rBg, rFg) = when (bundle.currentUserRole) {
+                            MemberRole.OWNER -> PremiumGoldContainer to PremiumGoldDark
+                            MemberRole.ADMIN -> ForestGreenContainer to ForestGreen
+                            MemberRole.MEMBER -> InfoContainer to InfoBlue
+                        }
                         PillBadge(
-                            text = if (bundle.isAdmin) "ADMIN" else "MEMBER",
-                            containerColor = if (bundle.isAdmin) PremiumGoldContainer else ForestGreenContainer,
-                            contentColor = if (bundle.isAdmin) PremiumGoldDark else ForestGreen
+                            text = bundle.currentUserRole.label.uppercase(),
+                            containerColor = rBg,
+                            contentColor = rFg
                         )
                     }
                 }
@@ -272,7 +288,7 @@ fun ProfileAndSettingsScreen(
             }
         }
 
-        // Workspace Switcher
+        // Workspace Dashboard / Switcher
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -289,35 +305,93 @@ fun ProfileAndSettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SectionHeader(title = "Workspaces (${teams.size})", modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { showCreateWorkspaceDialog = true }) {
-                            Icon(Icons.Rounded.AddBusiness, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("New")
+                        SectionHeader(
+                            title = "Workspaces (${teams.size})",
+                            subtitle = "Switch active workspace or join via invite link",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { showJoinByLinkDialog = true },
+                                modifier = Modifier.testTag("open_join_link_dialog_button")
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Join")
+                            }
+                            OutlinedButton(
+                                onClick = { showCreateWorkspaceDialog = true },
+                                modifier = Modifier.testTag("open_create_workspace_button")
+                            ) {
+                                Icon(Icons.Rounded.AddBusiness, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("New")
+                            }
                         }
                     }
                     teams.forEach { t ->
                         val isCurrent = t.id == team?.id
+                        val userRole = t.roleFor(currentUserId)
+                        val (rBg, rFg) = when (userRole) {
+                            MemberRole.OWNER -> PremiumGoldContainer to PremiumGoldDark
+                            MemberRole.ADMIN -> ForestGreenContainer to ForestGreen
+                            MemberRole.MEMBER -> InfoContainer to InfoBlue
+                        }
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isCurrent) ForestGreenContainer else MaterialTheme.colorScheme.background
                             ),
                             border = BorderStroke(1.dp, if (isCurrent) ForestGreen else BorderSlate),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("workspace_card_${t.id}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(t.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("${t.memberUids.size} members • ${t.timezone}", style = MaterialTheme.typography.labelSmall)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = t.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        PillBadge(
+                                            text = userRole.label,
+                                            containerColor = rBg,
+                                            contentColor = rFg
+                                        )
+                                    }
+                                    t.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                        Text(
+                                            text = desc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        "${t.memberUids.size} members • ${t.weeklyTargetHours}h/wk • ${t.timezone}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
+                                Spacer(Modifier.width(8.dp))
                                 if (isCurrent) {
                                     PillBadge("Active", ForestGreen, MaterialTheme.colorScheme.onPrimary)
                                 } else {
-                                    OutlinedButton(onClick = { onSelectTeam(t.id) }) {
+                                    OutlinedButton(
+                                        onClick = { onSelectTeam(t.id) },
+                                        modifier = Modifier.testTag("switch_workspace_${t.id}")
+                                    ) {
                                         Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Switch")
@@ -339,7 +413,7 @@ fun ProfileAndSettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Invite: ${invTeam.name}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text("From ${invTeam.adminEmail}", style = MaterialTheme.typography.labelSmall)
+                                    Text("From ${invTeam.effectiveOwnerEmail.ifBlank { invTeam.adminEmail }}", style = MaterialTheme.typography.labelSmall)
                                 }
                                 Button(onClick = { onAcceptInvite(invTeam) }) {
                                     Text("Join")
@@ -351,7 +425,7 @@ fun ProfileAndSettingsScreen(
             }
         }
 
-        // Admin Workspace Settings
+        // Owner / Admin Workspace Settings
         if (bundle != null && bundle.isAdmin && team != null) {
             item {
                 Card(
@@ -366,14 +440,20 @@ fun ProfileAndSettingsScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = ForestGreen)
-                            Text("Admin Workspace Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Workspace Settings (${bundle.currentUserRole.label})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         OutlinedTextField(
                             value = teamName,
-                            onValueChange = { teamName = it },
-                            label = { Text("Workspace Name") },
+                            onValueChange = { teamName = it; settingsValidationError = null },
+                            label = { Text("Workspace Name *") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("workspace_settings_name_input")
                         )
                         OutlinedTextField(
                             value = teamDesc,
@@ -385,15 +465,15 @@ fun ProfileAndSettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = teamTimezone,
-                                onValueChange = { teamTimezone = it },
-                                label = { Text("Timezone") },
+                                onValueChange = { teamTimezone = it; settingsValidationError = null },
+                                label = { Text("Timezone *") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1.2f)
                             )
                             OutlinedTextField(
                                 value = teamTargetHours,
-                                onValueChange = { teamTargetHours = it },
-                                label = { Text("Weekly Hours") },
+                                onValueChange = { teamTargetHours = it; settingsValidationError = null },
+                                label = { Text("Weekly Hours *") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(0.8f)
@@ -410,19 +490,54 @@ fun ProfileAndSettingsScreen(
                             }
                             Switch(checked = allowSelfRevision, onCheckedChange = { allowSelfRevision = it })
                         }
+
+                        if (onOpenTeamManagement != null) {
+                            OutlinedButton(
+                                onClick = onOpenTeamManagement,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Manage Members & Invitations (${bundle.members.size})")
+                            }
+                        }
+
+                        settingsValidationError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = {
-                                    onUpdateTeamSettings(
-                                        team.id,
-                                        teamName.trim().ifBlank { team.name },
-                                        teamDesc.trim().ifBlank { null },
-                                        teamTimezone.trim().ifBlank { "Asia/Kolkata" },
-                                        teamTargetHours.toLongOrNull()?.coerceIn(1L, 168L) ?: 40L,
-                                        allowSelfRevision
-                                    )
+                                    val cleanName = teamName.trim()
+                                    val cleanTz = teamTimezone.trim()
+                                    val parsedHours = teamTargetHours.trim().toLongOrNull()
+                                    when {
+                                        cleanName.length < 2 -> {
+                                            settingsValidationError = "Workspace name must be at least 2 characters."
+                                        }
+                                        cleanTz.isBlank() -> {
+                                            settingsValidationError = "Timezone is required."
+                                        }
+                                        parsedHours == null || parsedHours !in 1L..168L -> {
+                                            settingsValidationError = "Weekly target hours must be between 1 and 168."
+                                        }
+                                        else -> {
+                                            settingsValidationError = null
+                                            onUpdateTeamSettings(
+                                                team,
+                                                cleanName,
+                                                teamDesc.trim().ifBlank { null },
+                                                cleanTz,
+                                                parsedHours,
+                                                allowSelfRevision
+                                            )
+                                        }
+                                    }
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_workspace_settings_button")
                             ) {
                                 Text("Save Settings")
                             }
@@ -462,6 +577,8 @@ fun ProfileAndSettingsScreen(
         var newName by rememberSaveable { mutableStateOf("") }
         var newDesc by rememberSaveable { mutableStateOf("") }
         var newTarget by rememberSaveable { mutableStateOf("40") }
+        var createError by remember { mutableStateOf<String?>(null) }
+
         AlertDialog(
             onDismissRequest = { showCreateWorkspaceDialog = false },
             title = { Text("Create Workspace", fontWeight = FontWeight.Bold) },
@@ -469,10 +586,12 @@ fun ProfileAndSettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = newName,
-                        onValueChange = { newName = it },
+                        onValueChange = { newName = it; createError = null },
                         label = { Text("Workspace Name *") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_workspace_name_input")
                     )
                     OutlinedTextField(
                         value = newDesc,
@@ -482,32 +601,52 @@ fun ProfileAndSettingsScreen(
                     )
                     OutlinedTextField(
                         value = newTarget,
-                        onValueChange = { newTarget = it },
-                        label = { Text("Weekly Target Hours") },
+                        onValueChange = { newTarget = it; createError = null },
+                        label = { Text("Weekly Target Hours (1-168)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    createError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newName.trim().length >= 2) {
-                            onCreateWorkspace(
-                                newName.trim(),
-                                newDesc.trim().ifBlank { null },
-                                newTarget.toLongOrNull()?.coerceIn(1L, 168L) ?: 40L
-                            )
-                            showCreateWorkspaceDialog = false
+                        val cleanName = newName.trim()
+                        val hours = newTarget.trim().toLongOrNull()
+                        when {
+                            cleanName.length < 2 -> createError = "Enter a workspace name (at least 2 characters)."
+                            hours == null || hours !in 1L..168L -> createError = "Weekly target hours must be between 1 and 168."
+                            else -> {
+                                onCreateWorkspace(
+                                    cleanName,
+                                    newDesc.trim().ifBlank { null },
+                                    hours
+                                )
+                                showCreateWorkspaceDialog = false
+                            }
                         }
-                    }
+                    },
+                    modifier = Modifier.testTag("confirm_create_workspace_button")
                 ) {
                     Text("Create")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateWorkspaceDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showJoinByLinkDialog) {
+        JoinByInviteLinkDialog(
+            onDismiss = { showJoinByLinkDialog = false },
+            onSubmitToken = { token ->
+                showJoinByLinkDialog = false
+                onJoinByToken(token)
             }
         )
     }

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddBusiness
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -75,6 +76,7 @@ import com.example.ui.theme.PureWhite
 
 @Composable
 fun AuthScreen(
+    hasPendingInvite: Boolean = false,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
@@ -152,6 +154,35 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = ForestGreenContainer
                     )
+                }
+            }
+
+            if (hasPendingInvite) {
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = ForestGreenContainer),
+                    border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = ForestGreen)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Workspace Invitation Detected",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = ForestGreen
+                            )
+                            Text(
+                                text = "Sign in with Google using the invited email address to review and join the workspace.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             }
 
@@ -304,6 +335,7 @@ fun WorkspaceOnboardingScreen(
     pendingInvites: List<Team>,
     isBusy: Boolean,
     onAcceptInvite: (Team) -> Unit,
+    onJoinByToken: (String) -> Unit = {},
     onCreateWorkspace: (name: String, description: String?, weeklyTargetHours: Long) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -311,6 +343,7 @@ fun WorkspaceOnboardingScreen(
     var description by rememberSaveable { mutableStateOf("") }
     var targetHours by rememberSaveable { mutableStateOf("40") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showJoinLinkDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -413,6 +446,17 @@ fun WorkspaceOnboardingScreen(
                 }
             }
 
+            OutlinedButton(
+                onClick = { showJoinLinkDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("onboarding_join_via_link_button")
+            ) {
+                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Have an Invitation Link? Join Workspace")
+            }
+
             Card(
                 shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -500,5 +544,15 @@ fun WorkspaceOnboardingScreen(
                 }
             }
         }
+    }
+
+    if (showJoinLinkDialog) {
+        JoinByInviteLinkDialog(
+            onDismiss = { showJoinLinkDialog = false },
+            onSubmitToken = { token ->
+                showJoinLinkDialog = false
+                onJoinByToken(token)
+            }
+        )
     }
 }
