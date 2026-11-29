@@ -3,5 +3,6 @@
     <cache-path name="teamflow_reports" path="reports/" />
     <cache-path name="teamflow_attachments" path="attachments/" />
     <cache-path name="teamflow_camera" path="camera_images/" />
+    <cache-path name="teamflow_updates" path="updates/" />
     <files-path name="teamflow_files" path="." />
 </paths>

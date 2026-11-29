@@ -112,6 +112,7 @@ import com.example.notifications.FcmPayloadParser
 import com.example.notifications.FcmTokenManager
 import com.example.notifications.NotificationNavigationTarget
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.example.ui.components.AppUpdateCoordinator
 import com.example.ui.components.DailyUpdateDialog
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
@@ -210,6 +211,8 @@ fun TeamFlowApp(
             )
         }
     }
+
+    AppUpdateCoordinator()
 
     if (!autoSignInChecked && currentUser == null) {
         Box(
