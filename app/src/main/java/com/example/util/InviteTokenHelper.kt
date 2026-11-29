@@ -14,7 +14,7 @@ object InviteTokenHelper {
     const val APP_PACKAGE_NAME = "com.aistudio.teamflow.kxmpzq"
     const val GMAIL_PACKAGE_NAME = "com.google.android.gm"
     const val DEFAULT_APP_DOWNLOAD_URL =
-        "https://play.google.com/store/apps/details?id=$APP_PACKAGE_NAME"
+        "https://github.com/ameerkasim/Teamflow/releases/tag/v1.0"
     const val DEFAULT_EXPIRY_DAYS = 7L
 
     private val secureRandom = SecureRandom()
@@ -106,21 +106,20 @@ object InviteTokenHelper {
                 appendLine("Invitation Expires: $expiresAtLabel")
             }
             appendLine()
-            appendLine("1) Open directly in the TeamFlow App (if installed):")
+            appendLine("1) Download TeamFlow APK:")
+            appendLine(effectiveDownloadUrl)
+            appendLine()
+            appendLine("2) Join Team (Open directly in the TeamFlow App if installed):")
             appendLine(clickableWebLink)
             if (directAppLink != clickableWebLink) {
                 appendLine("Direct App URI: $directAppLink")
             }
             appendLine()
-            appendLine("2) Don't have the TeamFlow app installed on your phone?")
-            appendLine("Download TeamFlow App here:")
-            appendLine(effectiveDownloadUrl)
-            appendLine()
             if (!cleanToken.isNullOrBlank()) {
-                appendLine("After installing and signing in with Google ($invitedEmail), tap the link above or open TeamFlow -> Join Workspace and paste this link or token:")
+                appendLine("After installing and signing in with Google ($invitedEmail), tap the Join Team link above or open TeamFlow -> Join Workspace and paste this link or token:")
                 append(cleanToken)
             } else {
-                append("After installing and signing in with Google ($invitedEmail), tap the invitation link above to join.")
+                append("After installing and signing in with Google ($invitedEmail), tap the Join Team link above to join.")
             }
         }
     }
@@ -172,16 +171,42 @@ object InviteTokenHelper {
         }.getOrDefault(false)
     }
 
+    fun isTeamFlowInviteUrl(rawInput: String?): Boolean {
+        val trimmed = rawInput?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        if (trimmed.startsWith("intent://$DEEP_LINK_HOST", ignoreCase = true) &&
+            trimmed.contains("scheme=$DEEP_LINK_SCHEME", ignoreCase = true)
+        ) {
+            return true
+        }
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val isCustomScheme = uri.scheme.equals(DEEP_LINK_SCHEME, ignoreCase = true) &&
+                uri.host.equals(DEEP_LINK_HOST, ignoreCase = true)
+            val isHttpsLink = (uri.scheme.equals("https", ignoreCase = true) ||
+                uri.scheme.equals("http", ignoreCase = true)) &&
+                uri.host.equals(WEB_LINK_HOST, ignoreCase = true) &&
+                (uri.path?.startsWith("/$DEEP_LINK_HOST", ignoreCase = true) == true)
+            isCustomScheme || isHttpsLink
+        }.getOrDefault(false)
+    }
+
+    fun extractTokenFromQrCode(rawQrText: String?): String? {
+        val trimmed = rawQrText?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (!isTeamFlowInviteUrl(trimmed)) return null
+        return extractTokenFromInput(trimmed)
+    }
+
     fun extractTokenFromInput(rawInput: String?): String? {
         val trimmed = rawInput?.trim()?.takeIf { it.isNotBlank() } ?: return null
         if (trimmed.contains("://") || trimmed.contains("token=")) {
+            if (!isTeamFlowInviteUrl(trimmed)) return null
             val match = Regex("[?&]token=([A-Za-z0-9_\\-=]+)").find(trimmed)
             val regexToken = match?.groupValues?.getOrNull(1)?.trim()
-            if (!regexToken.isNullOrBlank()) return regexToken
+            if (!regexToken.isNullOrBlank() && regexToken.length in 16..128) return regexToken
 
             return runCatching {
                 extractTokenFromUri(Uri.parse(trimmed))
-            }.getOrNull()
+            }.getOrNull()?.takeIf { it.length in 16..128 }
         }
         return if (trimmed.length in 16..128 && trimmed.matches(Regex("^[A-Za-z0-9_\\-=]+$"))) {
             trimmed

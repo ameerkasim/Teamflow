@@ -142,7 +142,7 @@ service cloud.firestore {
       return isValidId(data.teamId) &&
         isValidString(data.teamName, 2, 80) &&
         isOptString(data, 'workspaceDescription', 400) &&
-        isValidString(data.email, 3, 160) &&
+        isOptString(data, 'email', 160) &&
         isValidString(data.invitedName, 1, 80) &&
         data.role in ['ADMIN', 'MEMBER'] &&
         data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] &&
@@ -160,18 +160,35 @@ service cloud.firestore {
       return isValidId(data.tokenHash) &&
         isValidId(data.teamId) &&
         isValidId(data.invitationId) &&
-        isValidString(data.teamName, 2, 80) &&
+        isValidString(data.teamName, 1, 80) &&
         isOptString(data, 'workspaceDescription', 400) &&
-        isValidString(data.invitedEmail, 3, 160) &&
-        isValidString(data.invitedName, 1, 80) &&
+        isOptString(data, 'invitedEmail', 160) &&
+        isOptString(data, 'invitedName', 80) &&
         data.role in ['ADMIN', 'MEMBER'] &&
-        data.status in ['PENDING', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] &&
+        data.status in ['PENDING', 'ACTIVE', 'ACCEPTED', 'DECLINED', 'REVOKED', 'EXPIRED'] &&
         data.expiresAtMillis is int && data.expiresAtMillis > 0 &&
         isValidId(data.adminUid) &&
         isValidId(data.invitedByUid) &&
         isValidString(data.invitedByName, 1, 80) &&
         isOptString(data, 'acceptedByUid', 128) &&
         (!('acceptedAtMillis' in data) || (data.acceptedAtMillis is int && data.acceptedAtMillis >= 0));
+    }
+
+    function isValidJoinRequest(data) {
+      return isValidId(data.teamId) &&
+        isValidString(data.teamName, 1, 80) &&
+        isValidId(data.applicantUid) &&
+        isValidString(data.applicantName, 1, 80) &&
+        isValidString(data.applicantEmail, 3, 160) &&
+        isOptString(data, 'applicantPhotoUrl', 500) &&
+        data.status in ['PENDING', 'ACCEPTED', 'REJECTED'] &&
+        data.requestedAtMillis is int && data.requestedAtMillis >= 0 &&
+        isValidString(data.requestDate, 1, 60) &&
+        isOptString(data, 'reviewedByUid', 128) &&
+        isOptString(data, 'reviewedByName', 80) &&
+        (!('reviewedAtMillis' in data) || (data.reviewedAtMillis is int && data.reviewedAtMillis >= 0)) &&
+        isOptString(data, 'reviewNote', 500) &&
+        isOptString(data, 'tokenHash', 128);
     }
 
     function isValidTask(data) {
@@ -478,19 +495,27 @@ service cloud.firestore {
     }
 
     // Opaque SHA-256 token lookup index: enumeration (list) is strictly denied.
+    // Unauthenticated visitors can only fetch a single shareable invite document by exact tokenHash
+    // (or verify non-existence) so public preview works without exposing private workspace data or email PII.
     match /invite_links/{tokenHash} {
-      allow get: if isSignedIn() && isValidId(tokenHash);
+      allow get: if isValidId(tokenHash) && (
+        isSignedIn() ||
+        resource == null ||
+        resource.data.isShareable == true ||
+        !('invitedEmail' in resource.data) ||
+        resource.data.invitedEmail == ''
+      );
       allow list: if false;
 
       allow create: if isSignedIn() &&
         isValidId(tokenHash) &&
         isValidInviteLink(incoming()) &&
         incoming().tokenHash == tokenHash &&
-        incoming().status == 'PENDING' &&
+        incoming().status in ['PENDING', 'ACTIVE'] &&
         incoming().invitedByUid == request.auth.uid &&
         incoming().expiresAtMillis > request.time.toMillis() &&
-        incoming().keys().hasAll(['tokenHash', 'teamId', 'invitationId', 'teamName', 'invitedEmail', 'invitedName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['tokenHash', 'teamId', 'invitationId', 'teamName', 'workspaceDescription', 'invitedEmail', 'invitedName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'acceptedByUid', 'acceptedAtMillis', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['tokenHash', 'teamId', 'invitationId', 'teamName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['tokenHash', 'teamId', 'invitationId', 'teamName', 'workspaceDescription', 'invitedEmail', 'invitedName', 'role', 'status', 'expiresAtMillis', 'adminUid', 'invitedByUid', 'invitedByName', 'isShareable', 'acceptedByUid', 'acceptedAtMillis', 'createdAt', 'updatedAt']) &&
         isValidTimestamp(incoming().createdAt) &&
         isValidTimestamp(incoming().updatedAt) &&
         isTeamAdmin(incoming().teamId) &&
@@ -573,7 +598,8 @@ service cloud.firestore {
 
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(teamId) && isValidId(memberUid) && (
-          existing().uid == request.auth.uid ||
+          memberUid == request.auth.uid ||
+          (resource != null && existing().uid == request.auth.uid) ||
           isTeamMember(teamId) ||
           isTeamAdmin(teamId)
         );
@@ -605,7 +631,12 @@ service cloud.firestore {
              (incoming().role == 'MEMBER' ||
               (incoming().role == 'ADMIN' && (
                ('adminUids' in teamDoc(teamId) && request.auth.uid in teamDoc(teamId).adminUids) ||
-               ('pendingAdminEmails' in teamDoc(teamId) && request.auth.token.email.lower() in teamDoc(teamId).pendingAdminEmails)))))
+               ('pendingAdminEmails' in teamDoc(teamId) && request.auth.token.email.lower() in teamDoc(teamId).pendingAdminEmails))))) ||
+            (isTeamAdmin(teamId) &&
+             incoming().teamId == teamId &&
+             incoming().adminUid == teamDoc(teamId).adminUid &&
+             incoming().role == 'MEMBER' &&
+             incoming().accountStatus == 'ACTIVE')
           );
 
         allow update: if isSignedIn() &&
@@ -684,6 +715,67 @@ service cloud.firestore {
           );
 
         allow delete: if isSignedIn() && isValidId(teamId) && isValidId(inviteId) && isTeamAdmin(teamId);
+      }
+
+      match /join_requests/{requestId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(requestId) && (
+          isTeamAdmin(teamId) ||
+          requestId == teamId + '_' + request.auth.uid ||
+          (resource != null && existing().applicantUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isTeamAdmin(teamId) || resource.data.applicantUid == request.auth.uid
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(requestId) &&
+          requestId == teamId + '_' + request.auth.uid &&
+          isValidJoinRequest(incoming()) &&
+          incoming().teamId == teamId &&
+          incoming().applicantUid == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          !(request.auth.uid in teamDoc(teamId).memberUids) &&
+          ('tokenHash' in incoming()) &&
+          incoming().tokenHash is string &&
+          incoming().tokenHash.size() > 0 &&
+          exists(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)) &&
+          get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.teamId == teamId &&
+          get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.status in ['PENDING', 'ACTIVE'] &&
+          get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.expiresAtMillis > request.time.toMillis() &&
+          incoming().keys().hasAll(['teamId', 'teamName', 'applicantUid', 'applicantName', 'applicantEmail', 'status', 'requestedAtMillis', 'requestDate', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'teamName', 'applicantUid', 'applicantName', 'applicantEmail', 'applicantPhotoUrl', 'status', 'requestedAtMillis', 'requestDate', 'tokenHash', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'reviewNote', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(requestId) &&
+          isValidJoinRequest(incoming()) &&
+          incoming().teamId == existing().teamId &&
+          incoming().applicantUid == existing().applicantUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) && (
+            (isTeamAdmin(teamId) &&
+             existing().status == 'PENDING' &&
+             incoming().status in ['ACCEPTED', 'REJECTED'] &&
+             incoming().reviewedByUid == request.auth.uid &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis', 'reviewNote', 'updatedAt'])) ||
+            (existing().applicantUid == request.auth.uid &&
+             existing().status == 'REJECTED' &&
+             incoming().status == 'PENDING' &&
+             !(request.auth.uid in teamDoc(teamId).memberUids) &&
+             ('tokenHash' in incoming()) &&
+             incoming().tokenHash is string &&
+             incoming().tokenHash.size() > 0 &&
+             exists(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)) &&
+             get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.teamId == teamId &&
+             get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.status in ['PENDING', 'ACTIVE'] &&
+             get(/databases/$(database)/documents/invite_links/$(incoming().tokenHash)).data.expiresAtMillis > request.time.toMillis() &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'applicantName', 'applicantEmail', 'applicantPhotoUrl', 'requestedAtMillis', 'requestDate', 'tokenHash', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(teamId) && isValidId(requestId) && isTeamAdmin(teamId);
       }
 
       match /tasks/{taskId} {
@@ -955,7 +1047,10 @@ service cloud.firestore {
           incoming().keys().hasOnly(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          request.auth.uid in teamDoc(teamId).memberUids;
+          (request.auth.uid in teamDoc(teamId).memberUids ||
+           (incoming().type == 'JOIN_REQUEST_SUBMITTED' &&
+            incoming().recipientUid == teamDoc(teamId).adminUid &&
+            exists(/databases/$(database)/documents/teams/$(teamId)/join_requests/$(teamId + '_' + request.auth.uid))));
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&

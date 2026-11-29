@@ -1479,3 +1479,254 @@ test("Personal Workspaces: distinct UIDs create isolated personal_<uid> workspac
   );
   await assertFails(dbTwo.collection("users").doc(MEMBER_A_UID).get());
 });
+
+test("Shareable workspace invite preview & Admin-approved join requests enforce strict security and fix permission errors", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const outsider = testEnv.authenticatedContext(OUTSIDER_UID, {
+    email: "eve@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const unauth = testEnv.unauthenticatedContext().firestore();
+
+  const ts = pastDate(4000);
+  const shareableHash = "shareable_hash_0123456789abcdef0123456789abcdef";
+  const privateInviteHash = "private_hash_0123456789abcdef0123456789abcdef";
+  const expiredHash = "expired_hash_0123456789abcdef0123456789abcdef";
+  const futureMs = Date.now() + 7 * 24 * 60 * 60 * 1000;
+
+  // Admin creates shareable invite link, private email invite link, and an expired/revoked link
+  await assertSucceeds(
+    admin.collection("invite_links").doc(shareableHash).set({
+      tokenHash: shareableHash,
+      teamId: TEAM_ID,
+      invitationId: `shareable_${TEAM_ID}`,
+      teamName: "Core Product Team",
+      workspaceDescription: "Mobile and platform squad",
+      invitedEmail: "",
+      invitedName: "Shareable Workspace Link",
+      role: "MEMBER",
+      status: "PENDING",
+      expiresAtMillis: futureMs,
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      isShareable: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    admin.collection("invite_links").doc(privateInviteHash).set({
+      tokenHash: privateInviteHash,
+      teamId: TEAM_ID,
+      invitationId: "inv_private_1",
+      teamName: "Core Product Team",
+      invitedEmail: "eve@teamflow.app",
+      invitedName: "Eve",
+      role: "MEMBER",
+      status: "PENDING",
+      expiresAtMillis: futureMs,
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      isShareable: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("invite_links").doc(expiredHash).set({
+      tokenHash: expiredHash,
+      teamId: TEAM_ID,
+      invitationId: "inv_expired_1",
+      teamName: "Core Product Team",
+      invitedEmail: "",
+      role: "MEMBER",
+      status: "PENDING",
+      expiresAtMillis: Date.now() - 60_000,
+      adminUid: ADMIN_UID,
+      invitedByUid: ADMIN_UID,
+      invitedByName: "Admin Lead",
+      isShareable: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // 1. Unauthenticated visitor can read ONLY the public shareable invite document (and missing token lookup)
+  await assertSucceeds(unauth.collection("invite_links").doc(shareableHash).get());
+  await assertSucceeds(unauth.collection("invite_links").doc("missing_token_hash_0123").get());
+
+  // Unauthenticated visitor CANNOT enumerate invite_links, read email-targeted private invites, or access workspace collections
+  await assertFails(unauth.collection("invite_links").get());
+  await assertFails(unauth.collection("invite_links").doc(privateInviteHash).get());
+  await assertFails(unauth.collection("teams").doc(TEAM_ID).get());
+  await assertFails(unauth.collection("teams").doc(TEAM_ID).collection("members").doc(ADMIN_UID).get());
+  await assertFails(
+    unauth.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      applicantUid: OUTSIDER_UID,
+      applicantName: "Anon",
+      applicantEmail: "anon@teamflow.app",
+      status: "PENDING",
+      requestedAtMillis: Date.now(),
+      requestDate: "Nov 28, 2026",
+      tokenHash: shareableHash,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. Signed-in non-member can preview invite and check their non-existent join_request doc without PERMISSION_DENIED
+  await assertSucceeds(outsider.collection("invite_links").doc(shareableHash).get());
+  await assertSucceeds(
+    outsider.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).get()
+  );
+
+  // Regular workspace member (Alice) CANNOT list all workspace join requests (must not break workspace listener), CAN read her own
+  await assertFails(alice.collection("teams").doc(TEAM_ID).collection("join_requests").get());
+
+  // 3. Outsider CANNOT create join request with expired link or self-approve (status ACCEPTED)
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      applicantUid: OUTSIDER_UID,
+      applicantName: "Eve",
+      applicantEmail: "eve@teamflow.app",
+      status: "PENDING",
+      requestedAtMillis: Date.now(),
+      requestDate: "Nov 28, 2026",
+      tokenHash: expiredHash,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      applicantUid: OUTSIDER_UID,
+      applicantName: "Eve",
+      applicantEmail: "eve@teamflow.app",
+      status: "ACCEPTED",
+      requestedAtMillis: Date.now(),
+      requestDate: "Nov 28, 2026",
+      tokenHash: shareableHash,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 4. Outsider submits valid PENDING join request for active shareable link
+  const reqRefOutsider = outsider.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`);
+  await assertSucceeds(
+    reqRefOutsider.set({
+      teamId: TEAM_ID,
+      teamName: "Core Product Team",
+      applicantUid: OUTSIDER_UID,
+      applicantName: "Eve",
+      applicantEmail: "eve@teamflow.app",
+      status: "PENDING",
+      requestedAtMillis: Date.now(),
+      requestDate: "Nov 28, 2026",
+      tokenHash: shareableHash,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Outsider CANNOT self-approve or become a team member directly without Admin approval
+  await assertFails(
+    reqRefOutsider.update({
+      status: "ACCEPTED",
+      reviewedByUid: OUTSIDER_UID,
+      reviewedByName: "Eve",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).update({
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID, OUTSIDER_UID],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Non-admin member (Alice) CANNOT approve Eve's join request
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).update({
+      status: "ACCEPTED",
+      reviewedByUid: MEMBER_A_UID,
+      reviewedByName: "Alice",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 5. Authorized Admin rejects, Eve re-submits with active token, then Admin approves & creates MEMBER doc
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).update({
+      status: "REJECTED",
+      reviewedByUid: ADMIN_UID,
+      reviewedByName: "Admin Lead",
+      reviewedAtMillis: Date.now(),
+      reviewNote: "Confirm role",
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  await assertSucceeds(
+    reqRefOutsider.update({
+      status: "PENDING",
+      applicantName: "Eve Updated",
+      applicantEmail: "eve@teamflow.app",
+      requestedAtMillis: Date.now(),
+      requestDate: "Nov 28, 2026",
+      tokenHash: shareableHash,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).update({
+      memberUids: [ADMIN_UID, MEMBER_A_UID, MEMBER_B_UID, OUTSIDER_UID],
+      memberEmails: ["admin@teamflow.app", "alice@teamflow.app", "bob@teamflow.app", "eve@teamflow.app"],
+      updatedAt: pastDate(700),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("members").doc(OUTSIDER_UID).set({
+      teamId: TEAM_ID,
+      uid: OUTSIDER_UID,
+      adminUid: ADMIN_UID,
+      email: "eve@teamflow.app",
+      displayName: "Eve Updated",
+      role: "MEMBER",
+      accountStatus: "ACTIVE",
+      createdAt: pastDate(700),
+      updatedAt: pastDate(700),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("join_requests").doc(`${TEAM_ID}_${OUTSIDER_UID}`).update({
+      status: "ACCEPTED",
+      reviewedByUid: ADMIN_UID,
+      reviewedByName: "Admin Lead",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(600),
+    })
+  );
+});
+

@@ -19,7 +19,10 @@ import com.example.data.model.TeamMember
 import com.example.data.model.TeamNotification
 import com.example.data.model.TeamReport
 import com.example.data.model.UserProfile
+import com.example.data.model.JoinRequestStatus
+import com.example.data.model.WorkspaceJoinRequest
 import com.example.util.InviteTokenHelper
+import com.example.util.IstTime
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -27,9 +30,13 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -46,7 +53,8 @@ data class ResolvedInvitePreview(
     val lookup: InviteLinkLookup,
     val alreadyMember: Boolean,
     val emailMatches: Boolean,
-    val isExpired: Boolean
+    val isExpired: Boolean,
+    val existingRequest: WorkspaceJoinRequest? = null
 )
 
 class TeamRepository(
@@ -472,35 +480,65 @@ class TeamRepository(
         val tokenHash = InviteTokenHelper.hashToken(rawToken)
         val path = "invite_links/$tokenHash"
         return try {
-            requireUserId()
             require(tokenHash.isNotBlank()) { "Invalid invitation link or token." }
             val snap = db.collection("invite_links").document(tokenHash).get().await()
             check(snap.exists()) { "Invitation link was not found or has been permanently removed." }
-            val lookup = snap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val parsed = snap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 ?: throw IllegalStateException("Invitation metadata could not be read.")
+            val lookup = parsed.copy(
+                isShareable = parsed.isShareable || (snap.getBoolean("isShareable") == true)
+            )
 
             val alreadyMember = if (currentUid.isNotBlank() && lookup.teamId.isNotBlank()) {
-                val teamSnap = runCatching {
-                    db.collection("teams").document(lookup.teamId).get().await()
+                val myTeamsSnap = runCatching {
+                    db.collection("teams")
+                        .whereArrayContains("memberUids", currentUid)
+                        .get()
+                        .await()
                 }.getOrNull()
-                val memberUids = (teamSnap?.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
-                currentUid in memberUids
+                myTeamsSnap?.documents?.any { it.id == lookup.teamId } == true
             } else {
                 false
             }
+
+            val emailMatches = lookup.isShareable ||
+                lookup.invitedEmail.isBlank() ||
+                currentUid.isBlank() ||
+                currentEmail.trim().equals(lookup.invitedEmail.trim(), ignoreCase = true)
+
+            val existingRequest = if (currentUid.isNotBlank() && lookup.teamId.isNotBlank()) {
+                val reqSnap = runCatching {
+                    db.collection("teams").document(lookup.teamId)
+                        .collection("join_requests").document("${lookup.teamId}_${currentUid}")
+                        .get().await()
+                }.getOrNull()
+                if (reqSnap != null && reqSnap.exists()) {
+                    reqSnap.toObject(WorkspaceJoinRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else null
+            } else null
 
             Result.success(
                 ResolvedInvitePreview(
                     lookup = lookup,
                     alreadyMember = alreadyMember,
-                    emailMatches = currentEmail.trim().equals(lookup.invitedEmail.trim(), ignoreCase = true),
-                    isExpired = lookup.isExpired()
+                    emailMatches = emailMatches,
+                    isExpired = lookup.isExpired(),
+                    existingRequest = existingRequest
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val unwrapped = unwrapFirestoreError(e)
             handleFirestoreError(e, OperationType.GET, path)
+            if (currentUid.isBlank() &&
+                unwrapped is FirebaseFirestoreException &&
+                unwrapped.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+                return Result.failure(
+                    IllegalStateException("Sign in with Google to verify and view this workspace invitation.")
+                )
+            }
             Result.failure(e)
         }
     }
@@ -1020,6 +1058,482 @@ class TeamRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun generateShareableWorkspaceInviteLink(
+        team: Team,
+        expiresInDays: Long = 30L,
+        actorName: String = ""
+    ): Result<GeneratedInvitationResult> {
+        val path = "teams/${team.id}/invitations"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can generate workspace invitation links." }
+
+            val shareableDocId = "shareable_${team.id}"
+            val shareableInvRef = db.collection("teams").document(team.id)
+                .collection("invitations").document(shareableDocId)
+            val existingInvSnap = runCatching { shareableInvRef.get().await() }.getOrNull()
+            val oldTokenHash = existingInvSnap?.getString("tokenHash").orEmpty()
+            if (oldTokenHash.isNotBlank()) {
+                runCatching {
+                    db.collection("invite_links").document(oldTokenHash).update(
+                        mapOf(
+                            "status" to InvitationStatus.REVOKED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            val rawToken = InviteTokenHelper.generateRawToken()
+            val tokenHash = InviteTokenHelper.hashToken(rawToken)
+            val deepLinkUrl = InviteTokenHelper.buildDeepLinkUrl(rawToken)
+            val webLinkUrl = InviteTokenHelper.buildWebLinkUrl(rawToken)
+            val expiresAtMillis = InviteTokenHelper.computeExpiryMillis(expiresInDays)
+            val actorDisplayName = actorName.ifBlank { team.roleFor(uid).label }.take(80)
+
+            val shareableLookup = InviteLinkLookup(
+                id = tokenHash,
+                tokenHash = tokenHash,
+                teamId = team.id,
+                invitationId = shareableDocId,
+                teamName = team.name,
+                workspaceDescription = team.description,
+                invitedEmail = "",
+                invitedName = "Anyone with link",
+                role = MemberRole.MEMBER.name,
+                status = InvitationStatus.PENDING.name,
+                expiresAtMillis = expiresAtMillis,
+                adminUid = team.adminUid,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName,
+                isShareable = true
+            )
+            db.collection("invite_links").document(tokenHash)
+                .set(shareableLookup.toCreateMap())
+                .await()
+
+            val invitation = TeamInvitation(
+                id = shareableDocId,
+                teamId = team.id,
+                teamName = team.name,
+                workspaceDescription = team.description,
+                email = "",
+                invitedName = "Shareable Workspace Link",
+                role = MemberRole.MEMBER.name,
+                status = InvitationStatus.PENDING.name,
+                adminUid = team.adminUid,
+                invitedByUid = uid,
+                invitedByName = actorDisplayName,
+                tokenHash = tokenHash,
+                inviteLink = webLinkUrl,
+                expiresAtMillis = expiresAtMillis
+            )
+
+            if (existingInvSnap != null && existingInvSnap.exists()) {
+                shareableInvRef.update(
+                    mapOf(
+                        "status" to InvitationStatus.PENDING.name,
+                        "invitedName" to invitation.invitedName,
+                        "tokenHash" to tokenHash,
+                        "inviteLink" to webLinkUrl,
+                        "expiresAtMillis" to expiresAtMillis,
+                        "invitedByUid" to uid,
+                        "invitedByName" to actorDisplayName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                shareableInvRef.set(invitation.toCreateMap()).await()
+            }
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorDisplayName,
+                actorRole = team.roleFor(uid).name,
+                action = "WORKSPACE_INVITE_LINK_GENERATED",
+                targetType = "WORKSPACE_LINK",
+                targetId = tokenHash,
+                targetTitle = team.name,
+                details = "Generated shareable workspace invitation link (valid for $expiresInDays days)"
+            )
+
+            Result.success(
+                GeneratedInvitationResult(
+                    invitation = invitation,
+                    rawToken = rawToken,
+                    deepLinkUrl = deepLinkUrl,
+                    webLinkUrl = webLinkUrl
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeShareableWorkspaceInviteLink(
+        team: Team,
+        tokenHash: String,
+        actorName: String = ""
+    ): Result<Unit> {
+        val path = "invite_links/$tokenHash"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can revoke workspace invitation links." }
+            if (tokenHash.isNotBlank()) {
+                val linkRef = db.collection("invite_links").document(tokenHash)
+                linkRef.update(
+                    mapOf(
+                        "status" to InvitationStatus.REVOKED.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val shareableInvRef = db.collection("teams").document(team.id)
+                .collection("invitations").document("shareable_${team.id}")
+            val invSnap = runCatching { shareableInvRef.get().await() }.getOrNull()
+            if (invSnap != null && invSnap.exists()) {
+                shareableInvRef.update(
+                    mapOf(
+                        "status" to InvitationStatus.REVOKED.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName.ifBlank { "Admin" },
+                actorRole = team.roleFor(uid).name,
+                action = "WORKSPACE_INVITE_LINK_REVOKED",
+                targetType = "WORKSPACE_LINK",
+                targetId = tokenHash,
+                targetTitle = team.name,
+                details = "Revoked shareable workspace invitation link"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitJoinRequest(
+        tokenHash: String,
+        teamId: String,
+        teamName: String,
+        applicantUid: String,
+        applicantName: String,
+        applicantEmail: String,
+        applicantPhotoUrl: String?
+    ): Result<String> {
+        val path = "teams/$teamId/join_requests"
+        return try {
+            val uid = requireUserId()
+            check(uid == applicantUid) { "Unauthorized join request attempt." }
+            val cleanEmail = applicantEmail.trim().lowercase()
+            check(cleanEmail.isNotBlank()) { "Valid email address required." }
+            check(tokenHash.isNotBlank()) { "Valid workspace invitation link is required." }
+
+            val linkSnap = db.collection("invite_links").document(tokenHash).get().await()
+            check(linkSnap.exists()) { "Invitation link is invalid or has been removed." }
+            val parsed = linkSnap.toObject(InviteLinkLookup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: throw IllegalStateException("Invitation metadata could not be read.")
+            val lookup = parsed.copy(
+                isShareable = parsed.isShareable || (linkSnap.getBoolean("isShareable") == true)
+            )
+            check(lookup.teamId == teamId) { "Invitation link does not match this workspace." }
+            check(!lookup.isExpired()) { "This invitation link has expired. Ask a workspace admin for a fresh link." }
+            check(lookup.effectiveStatus() == InvitationStatus.PENDING) {
+                "This invitation link is no longer active (${lookup.effectiveStatus().label})."
+            }
+
+            val resolvedTeamName = lookup.teamName.ifBlank { teamName }
+            val myTeamsSnap = runCatching {
+                db.collection("teams").whereArrayContains("memberUids", uid).get().await()
+            }.getOrNull()
+            if (myTeamsSnap?.documents?.any { it.id == teamId } == true) {
+                return Result.failure(
+                    IllegalStateException("You are already a member of $resolvedTeamName.")
+                )
+            }
+
+            val reqDocId = "${teamId}_${applicantUid}"
+            val reqRef = db.collection("teams").document(teamId)
+                .collection("join_requests").document(reqDocId)
+
+            val existingSnap = runCatching { reqRef.get().await() }.getOrNull()
+            val nowMillis = System.currentTimeMillis()
+            val requestDateStr = IstTime.formatMillisIst(nowMillis)
+            val cleanName = applicantName.ifBlank { "Applicant" }.trim().take(80)
+
+            if (existingSnap != null && existingSnap.exists()) {
+                val existing = existingSnap.toObject(WorkspaceJoinRequest::class.java)
+                if (existing?.parsedStatus == JoinRequestStatus.PENDING) {
+                    return Result.failure(
+                        IllegalStateException("You already have a pending join request for $resolvedTeamName.")
+                    )
+                }
+                if (existing?.parsedStatus == JoinRequestStatus.ACCEPTED) {
+                    return Result.failure(
+                        IllegalStateException("Your join request for $resolvedTeamName has already been approved.")
+                    )
+                }
+                // Re-submit after previous rejection
+                val resubmitUpdates = buildMap<String, Any> {
+                    put("status", JoinRequestStatus.PENDING.name)
+                    put("applicantName", cleanName)
+                    put("applicantEmail", cleanEmail.take(160))
+                    applicantPhotoUrl?.takeIf { it.isNotBlank() }?.let { put("applicantPhotoUrl", it.take(500)) }
+                    put("requestedAtMillis", nowMillis)
+                    put("requestDate", requestDateStr.take(60))
+                    put("tokenHash", tokenHash.take(128))
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                reqRef.update(resubmitUpdates).await()
+            } else {
+                val joinReq = WorkspaceJoinRequest(
+                    id = reqDocId,
+                    teamId = teamId,
+                    teamName = resolvedTeamName,
+                    applicantUid = applicantUid,
+                    applicantName = cleanName,
+                    applicantEmail = cleanEmail,
+                    applicantPhotoUrl = applicantPhotoUrl,
+                    status = JoinRequestStatus.PENDING.name,
+                    requestedAtMillis = nowMillis,
+                    requestDate = requestDateStr,
+                    tokenHash = tokenHash
+                )
+                reqRef.set(joinReq.toCreateMap()).await()
+            }
+
+            // Notify team admin
+            runCatching {
+                createNotificationInternal(
+                    teamId = teamId,
+                    adminUid = lookup.adminUid,
+                    recipientUid = lookup.adminUid,
+                    type = "JOIN_REQUEST_SUBMITTED",
+                    title = "New Join Request",
+                    message = "$cleanName ($cleanEmail) requested to join $resolvedTeamName.",
+                    targetType = "JOIN_REQUEST",
+                    targetId = reqDocId,
+                    actorName = cleanName
+                )
+            }
+
+            Result.success(reqDocId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeJoinRequests(
+        teamId: String,
+        isPrivileged: Boolean = true
+    ): Flow<List<WorkspaceJoinRequest>> = callbackFlow {
+        if (teamId.isBlank() || !isPrivileged) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val registration = db.collection("teams").document(teamId)
+            .collection("join_requests")
+            .orderBy("requestedAtMillis", Query.Direction.DESCENDING)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val list = snapshot.toObjects(WorkspaceJoinRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    trySend(list)
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    fun observeUserJoinRequest(teamId: String, userUid: String): Flow<WorkspaceJoinRequest?> = callbackFlow {
+        if (teamId.isBlank() || userUid.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val registration = db.collection("teams").document(teamId)
+            .collection("join_requests")
+            .document("${teamId}_${userUid}")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null && snapshot.exists()) {
+                    val req = snapshot.toObject(WorkspaceJoinRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    trySend(req)
+                } else {
+                    trySend(null)
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun approveJoinRequest(
+        team: Team,
+        request: WorkspaceJoinRequest,
+        adminUid: String,
+        adminName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}/join_requests/${request.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can approve join requests." }
+            check(request.status == JoinRequestStatus.PENDING.name) { "Only pending join requests can be approved." }
+
+            val cleanEmail = request.applicantEmail.trim().lowercase()
+            val teamRef = db.collection("teams").document(team.id)
+
+            // Update team member arrays
+            val updatedMemberUids = (team.memberUids + request.applicantUid).distinct().take(25)
+            val updatedMemberEmails = (team.memberEmails + cleanEmail).distinct().take(25)
+            val teamUpdates = mapOf(
+                "memberUids" to updatedMemberUids,
+                "memberEmails" to updatedMemberEmails,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            teamRef.update(teamUpdates).await()
+
+            // Create or reactivate team member document
+            val memberRef = teamRef.collection("members").document(request.applicantUid)
+            val existingMemberSnap = runCatching { memberRef.get().await() }.getOrNull()
+            if (existingMemberSnap != null && existingMemberSnap.exists()) {
+                val memberUpdates = buildMap<String, Any> {
+                    put("displayName", request.applicantName.ifBlank { "Team Member" }.take(80))
+                    request.applicantPhotoUrl?.takeIf { it.isNotBlank() }?.let { put("photoUrl", it.take(500)) }
+                    put("accountStatus", AccountStatus.ACTIVE.name)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                memberRef.update(memberUpdates).await()
+            } else {
+                val newMember = TeamMember(
+                    id = request.applicantUid,
+                    teamId = team.id,
+                    uid = request.applicantUid,
+                    adminUid = team.adminUid,
+                    email = cleanEmail,
+                    displayName = request.applicantName.ifBlank { "Team Member" },
+                    photoUrl = request.applicantPhotoUrl,
+                    role = MemberRole.MEMBER.name,
+                    accountStatus = AccountStatus.ACTIVE.name
+                )
+                memberRef.set(newMember.toCreateMap()).await()
+            }
+
+            // Update request status to ACCEPTED
+            val reqRef = teamRef.collection("join_requests").document(request.id)
+            val reqUpdates = mapOf(
+                "status" to JoinRequestStatus.ACCEPTED.name,
+                "reviewedByUid" to uid,
+                "reviewedByName" to adminName.take(80),
+                "reviewedAtMillis" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            reqRef.update(reqUpdates).await()
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = adminName,
+                actorRole = team.roleFor(uid).name,
+                action = "JOIN_REQUEST_APPROVED",
+                targetType = "MEMBER",
+                targetId = request.applicantUid,
+                targetTitle = request.applicantName,
+                details = "Approved join request for ${request.applicantName} ($cleanEmail)"
+            )
+
+            runCatching {
+                createNotificationInternal(
+                    teamId = team.id,
+                    adminUid = team.adminUid,
+                    recipientUid = request.applicantUid,
+                    type = "JOIN_REQUEST_APPROVED",
+                    title = "Welcome to ${team.name}!",
+                    message = "Your request to join ${team.name} was approved by $adminName.",
+                    targetType = "TEAM",
+                    targetId = team.id,
+                    actorName = adminName
+                )
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectJoinRequest(
+        team: Team,
+        request: WorkspaceJoinRequest,
+        adminUid: String,
+        adminName: String,
+        reviewNote: String? = null
+    ): Result<Unit> {
+        val path = "teams/${team.id}/join_requests/${request.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can reject join requests." }
+            check(request.status == JoinRequestStatus.PENDING.name) { "Only pending join requests can be rejected." }
+
+            val teamRef = db.collection("teams").document(team.id)
+            val reqRef = teamRef.collection("join_requests").document(request.id)
+            val reqUpdates = buildMap<String, Any> {
+                put("status", JoinRequestStatus.REJECTED.name)
+                put("reviewedByUid", uid)
+                put("reviewedByName", adminName.take(80))
+                put("reviewedAtMillis", System.currentTimeMillis())
+                reviewNote?.takeIf { it.isNotBlank() }?.let { put("reviewNote", it.take(500)) }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            reqRef.update(reqUpdates).await()
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = adminName,
+                actorRole = team.roleFor(uid).name,
+                action = "JOIN_REQUEST_REJECTED",
+                targetType = "JOIN_REQUEST",
+                targetId = request.id,
+                targetTitle = request.applicantName,
+                details = "Declined join request for ${request.applicantName}"
+            )
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

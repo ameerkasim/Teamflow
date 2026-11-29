@@ -32,6 +32,8 @@ import com.example.data.model.TeamMember
 import com.example.data.model.TeamNotification
 import com.example.data.model.TeamReport
 import com.example.data.model.UserProfile
+import com.example.data.model.JoinRequestStatus
+import com.example.data.model.WorkspaceJoinRequest
 import com.example.data.repository.GeneratedInvitationResult
 import com.example.data.repository.ResolvedInvitePreview
 import com.example.data.repository.TaskRepository
@@ -43,6 +45,7 @@ import com.example.util.MemberPerformanceSnapshot
 import com.example.util.PreparedAttachment
 import com.example.util.TeamAnalyticsSnapshot
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -78,7 +81,8 @@ data class WorkspaceDataBundle(
     val taskAssignments: List<TaskAssignment> = emptyList(),
     val reports: List<TeamReport> = emptyList(),
     val pointTransactions: List<PointTransaction> = emptyList(),
-    val pointAdjustments: List<PointAdjustment> = emptyList()
+    val pointAdjustments: List<PointAdjustment> = emptyList(),
+    val joinRequests: List<WorkspaceJoinRequest> = emptyList()
 ) {
     val analytics: TeamAnalyticsSnapshot
         get() = AnalyticsCalculator.computeTeamAnalytics(members, tasks)
@@ -88,6 +92,9 @@ data class WorkspaceDataBundle(
 
     val unreadNotificationCount: Int
         get() = notifications.count { !it.read }
+
+    val pendingJoinRequestsCount: Int
+        get() = joinRequests.count { it.parsedStatus == JoinRequestStatus.PENDING }
 }
 
 data class TaskDetailBundle(
@@ -261,13 +268,15 @@ class TeamFlowViewModel(
                     taskRepository.observeTeamTaskAssignments(team.id, workspaceAdminUid, isPrivileged, currentUserId),
                     teamRepository.observeReports(team.id, workspaceAdminUid, isPrivileged, currentUserId),
                     taskRepository.observePointTransactions(team.id, workspaceAdminUid, isPrivileged, currentUserId),
-                    taskRepository.observePointAdjustments(team.id, workspaceAdminUid, isPrivileged, currentUserId)
-                ) { assignments, reports, pointTransactions, pointAdjustments ->
+                    taskRepository.observePointAdjustments(team.id, workspaceAdminUid, isPrivileged, currentUserId),
+                    teamRepository.observeJoinRequests(team.id, isPrivileged)
+                ) { assignments, reports, pointTransactions, pointAdjustments, joinRequests ->
                     PartialWorkspaceEnhancements(
                         assignments = assignments,
                         reports = reports,
                         pointTransactions = pointTransactions,
-                        pointAdjustments = pointAdjustments
+                        pointAdjustments = pointAdjustments,
+                        joinRequests = joinRequests
                     )
                 }
 
@@ -289,7 +298,8 @@ class TeamFlowViewModel(
                             taskAssignments = enh.assignments,
                             reports = enh.reports,
                             pointTransactions = enh.pointTransactions,
-                            pointAdjustments = enh.pointAdjustments
+                            pointAdjustments = enh.pointAdjustments,
+                            joinRequests = enh.joinRequests
                         )
                     ) as UiState<WorkspaceDataBundle?>
                 }.catch { error ->
@@ -408,9 +418,15 @@ class TeamFlowViewModel(
                     _pendingInvitePreview.value = UiState.Success(preview)
                 }
                 .onFailure { err ->
-                    _pendingInvitePreview.value = UiState.Error(
+                    val unwrapped = unwrapFirestoreError(err)
+                    val friendlyMsg = if (unwrapped is FirebaseFirestoreException &&
+                        unwrapped.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        "Unable to verify this workspace invitation right now. Please sign in or ask a workspace admin for a fresh shareable link."
+                    } else {
                         err.localizedMessage ?: "Invitation link could not be loaded."
-                    )
+                    }
+                    _pendingInvitePreview.value = UiState.Error(friendlyMsg)
                 }
         }
     }
@@ -457,6 +473,107 @@ class TeamFlowViewModel(
                 onDeclined()
             }.onFailure { err ->
                 _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to decline invitation", isError = true)
+            }
+        }
+    }
+
+    fun submitJoinRequest(rawInput: String, teamId: String, teamName: String) {
+        val token = InviteTokenHelper.extractTokenFromInput(rawInput) ?: ""
+        val tokenHash = if (token.isNotBlank()) InviteTokenHelper.hashToken(token) else ""
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.submitJoinRequest(
+                tokenHash = tokenHash,
+                teamId = teamId,
+                teamName = teamName,
+                applicantUid = currentUserId,
+                applicantName = currentActorName(),
+                applicantEmail = currentUserEmail,
+                applicantPhotoUrl = currentUserPhotoUrl
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _feedback.value = BannerFeedback("Request to join $teamName submitted! Awaiting Admin approval.")
+                if (token.isNotBlank()) {
+                    loadInvitationByToken(token)
+                }
+            }.onFailure { err ->
+                _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to submit join request", isError = true)
+            }
+        }
+    }
+
+    fun approveJoinRequest(team: Team, request: WorkspaceJoinRequest) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.approveJoinRequest(
+                team = team,
+                request = request,
+                adminUid = currentUserId,
+                adminName = currentActorName()
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _feedback.value = BannerFeedback("${request.applicantName} was accepted into ${team.name}")
+            }.onFailure { err ->
+                _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to accept request", isError = true)
+            }
+        }
+    }
+
+    fun rejectJoinRequest(team: Team, request: WorkspaceJoinRequest, note: String? = null) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.rejectJoinRequest(
+                team = team,
+                request = request,
+                adminUid = currentUserId,
+                adminName = currentActorName(),
+                reviewNote = note
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _feedback.value = BannerFeedback("Declined join request for ${request.applicantName}")
+            }.onFailure { err ->
+                _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to decline request", isError = true)
+            }
+        }
+    }
+
+    fun generateShareableWorkspaceInvite(team: Team, expiresInDays: Long = 30L) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.generateShareableWorkspaceInviteLink(
+                team = team,
+                expiresInDays = expiresInDays,
+                actorName = currentActorName()
+            )
+            _isBusy.value = false
+            res.onSuccess { generated ->
+                _latestGeneratedInvite.value = generated
+                _feedback.value = BannerFeedback("Workspace invitation link generated successfully")
+            }.onFailure { err ->
+                _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to generate link", isError = true)
+            }
+        }
+    }
+
+    fun revokeShareableWorkspaceInvite(team: Team, tokenHash: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.revokeShareableWorkspaceInviteLink(
+                team = team,
+                tokenHash = tokenHash,
+                actorName = currentActorName()
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                if (_latestGeneratedInvite.value?.invitation?.tokenHash == tokenHash) {
+                    _latestGeneratedInvite.value = null
+                }
+                _feedback.value = BannerFeedback("Workspace invitation link revoked")
+            }.onFailure { err ->
+                _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to revoke link", isError = true)
             }
         }
     }
@@ -1178,7 +1295,8 @@ class TeamFlowViewModel(
         val assignments: List<TaskAssignment>,
         val reports: List<TeamReport>,
         val pointTransactions: List<PointTransaction>,
-        val pointAdjustments: List<PointAdjustment>
+        val pointAdjustments: List<PointAdjustment>,
+        val joinRequests: List<WorkspaceJoinRequest> = emptyList()
     )
 
     private companion object {

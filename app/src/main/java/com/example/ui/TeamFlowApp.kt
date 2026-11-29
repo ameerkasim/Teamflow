@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Apartment
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Category
@@ -97,16 +98,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.authStateFlow
+import com.example.data.auth.onGoogleSignInClicked
 import com.example.data.auth.signOut
 import com.example.data.firebase.UiState
+import com.example.data.firebase.unwrapFirestoreError
 import com.example.data.local.WorkspacePreferences
 import com.example.data.model.TaskStatus
 import com.example.data.repository.GeneratedInvitationResult
+import com.example.data.repository.ResolvedInvitePreview
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TeamRepository
 import com.example.notifications.FcmPayloadParser
 import com.example.notifications.FcmTokenManager
 import com.example.notifications.NotificationNavigationTarget
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.example.ui.components.DailyUpdateDialog
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.LoadingSkeletonList
@@ -132,6 +137,7 @@ import com.example.ui.screens.TaskDetailScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TeamManagementScreen
 import com.example.ui.screens.WorkspaceOnboardingScreen
+import com.example.ui.screens.WorkspaceScreen
 import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
@@ -160,6 +166,7 @@ enum class AdminNavSection(val label: String, val icon: ImageVector) {
     LEADERBOARD("Leaderboard", Icons.Outlined.EmojiEvents),
     UPDATES("Daily Updates", Icons.Outlined.EditCalendar),
     TEAM("Team", Icons.Outlined.Group),
+    WORKSPACE("Workspace", Icons.Outlined.Apartment),
     REPORTS("Reports", Icons.Outlined.Assessment),
     ANNOUNCEMENTS("Announcements", Icons.Outlined.Campaign),
     NOTIFICATIONS("Notifications", Icons.Outlined.Notifications),
@@ -228,10 +235,19 @@ fun TeamFlowApp(
 
     val signedInUser = currentUser
     if (signedInUser == null) {
-        AuthScreen(
-            hasPendingInvite = !pendingInviteToken.isNullOrBlank(),
-            onAuthSuccess = { autoSignInChecked = true }
-        )
+        if (!pendingInviteToken.isNullOrBlank()) {
+            UnauthenticatedInviteFlow(
+                pendingInviteToken = pendingInviteToken,
+                credentialManager = credentialManager,
+                onAuthSuccess = { autoSignInChecked = true },
+                onClose = onConsumeInviteToken
+            )
+        } else {
+            AuthScreen(
+                hasPendingInvite = false,
+                onAuthSuccess = { autoSignInChecked = true }
+            )
+        }
     } else {
         // Keyed by UID so switching Google accounts resets ViewModel state cleanly
         androidx.compose.runtime.key(signedInUser.uid) {
@@ -252,6 +268,76 @@ fun TeamFlowApp(
             )
         }
     }
+}
+
+@Composable
+private fun UnauthenticatedInviteFlow(
+    pendingInviteToken: String,
+    credentialManager: CredentialManager,
+    onAuthSuccess: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val teamRepository = remember(context) { TeamRepository(context.applicationContext) }
+    var previewState by remember(pendingInviteToken) {
+        mutableStateOf<UiState<ResolvedInvitePreview>>(UiState.Loading)
+    }
+    var retryNonce by remember { mutableIntStateOf(0) }
+    var isSigningIn by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingInviteToken, retryNonce) {
+        previewState = UiState.Loading
+        teamRepository.lookupInvitationByToken(
+            rawToken = pendingInviteToken,
+            currentUid = "",
+            currentEmail = ""
+        ).onSuccess { preview ->
+            previewState = UiState.Success(preview)
+        }.onFailure { err ->
+            val unwrapped = unwrapFirestoreError(err)
+            val msg = if (unwrapped is FirebaseFirestoreException &&
+                unwrapped.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            ) {
+                "Sign in with Google to verify and preview this workspace invitation."
+            } else {
+                err.localizedMessage ?: "Invitation link could not be loaded."
+            }
+            previewState = UiState.Error(msg)
+        }
+    }
+
+    InvitationAcceptScreen(
+        previewState = previewState,
+        currentUserEmail = "",
+        isBusy = isSigningIn,
+        isAuthenticated = false,
+        onSignInToJoin = {
+            isSigningIn = true
+            onGoogleSignInClicked(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    isSigningIn = false
+                    onAuthSuccess()
+                },
+                onAuthError = { msg ->
+                    isSigningIn = false
+                    previewState = UiState.Error(msg)
+                },
+                onAuthCancelled = {
+                    isSigningIn = false
+                },
+                scope = scope
+            )
+        },
+        onRetry = { retryNonce++ },
+        onAccept = {},
+        onDecline = {},
+        onOpenWorkspace = {},
+        onSwitchAccount = {},
+        onClose = onClose
+    )
 }
 
 @Composable
@@ -371,6 +457,9 @@ private fun AuthenticatedTeamFlowShell(
                 viewModel.declineInvitationByToken(pendingInviteToken) {
                     onConsumeInviteToken()
                 }
+            },
+            onSubmitJoinRequest = { teamId, teamName ->
+                viewModel.submitJoinRequest(pendingInviteToken, teamId, teamName)
             },
             onOpenWorkspace = { teamId ->
                 viewModel.selectTeam(teamId)
@@ -513,10 +602,12 @@ private fun WorkspaceMainScaffold(
 
     var selectedTaskId by rememberSaveable(bundle.team.id) { mutableStateOf<String?>(null) }
     var adminSection by rememberSaveable(bundle.team.id) { mutableStateOf(AdminNavSection.DASHBOARD) }
+    var adminTeamTab by rememberSaveable(bundle.team.id) { mutableIntStateOf(0) }
     var memberTab by rememberSaveable(bundle.team.id) { mutableStateOf(MemberNavTab.HOME) }
     var memberAlertsSubTab by rememberSaveable(bundle.team.id) { mutableIntStateOf(0) } // 0 = Notifications, 1 = Announcements
     var memberProfileSubTab by rememberSaveable(bundle.team.id) { mutableIntStateOf(0) } // 0 = Profile & Settings, 1 = Portfolio, 2 = My Reports
     var showMemberLeaderboard by rememberSaveable(bundle.team.id) { mutableStateOf(false) }
+    var showMemberWorkspace by rememberSaveable(bundle.team.id) { mutableStateOf(false) }
 
     var showCreateTaskDialog by remember { mutableStateOf(false) }
     var showQuickDailyUpdateDialog by remember { mutableStateOf(false) }
@@ -570,8 +661,14 @@ private fun WorkspaceMainScaffold(
                 adminSection = AdminNavSection.ANNOUNCEMENTS
             } else {
                 showMemberLeaderboard = false
+                showMemberWorkspace = false
                 memberTab = MemberNavTab.ALERTS
                 memberAlertsSubTab = 1
+            }
+        } else if (target.targetType.equals("JOIN_REQUEST", ignoreCase = true)) {
+            if (bundle.isAdmin) {
+                adminTeamTab = 1
+                adminSection = AdminNavSection.TEAM
             }
         } else if (target.taskId.isNotBlank()) {
             openTaskDetail(target.taskId)
@@ -729,6 +826,8 @@ private fun WorkspaceMainScaffold(
                         val badgeCount = when (section) {
                             AdminNavSection.APPROVALS -> bundle.analytics.pendingApprovalCount
                             AdminNavSection.NOTIFICATIONS -> bundle.unreadNotificationCount
+                            AdminNavSection.TEAM -> bundle.pendingJoinRequestsCount
+                            AdminNavSection.WORKSPACE -> bundle.pendingJoinRequestsCount
                             else -> 0
                         }
                         NavigationDrawerItem(
@@ -877,7 +976,11 @@ private fun WorkspaceMainScaffold(
                                 onOpenTask = openTaskDetail,
                                 onGoToApprovals = { adminSection = AdminNavSection.APPROVALS },
                                 onGoToTasks = { adminSection = AdminNavSection.TASKS },
-                                onGoToAnnouncements = { adminSection = AdminNavSection.ANNOUNCEMENTS }
+                                onGoToAnnouncements = { adminSection = AdminNavSection.ANNOUNCEMENTS },
+                                onGoToJoinRequests = {
+                                    adminTeamTab = 1
+                                    adminSection = AdminNavSection.TEAM
+                                }
                             )
 
                             AdminNavSection.TASKS -> TasksScreen(
@@ -967,6 +1070,8 @@ private fun WorkspaceMainScaffold(
                                 appDownloadUrl = appDownloadUrl,
                                 latestGeneratedInvite = latestGeneratedInvite,
                                 isBusy = isBusy,
+                                selectedTabOverride = adminTeamTab,
+                                onTabSelected = { adminTeamTab = it },
                                 onSaveAppDownloadUrl = { url ->
                                     viewModel.saveAppDownloadUrl(bundle.team.id, url)
                                 },
@@ -974,6 +1079,83 @@ private fun WorkspaceMainScaffold(
                                     viewModel.generateInvitation(bundle.team, email, name, role, days)
                                 },
                                 onClearGeneratedInvite = { viewModel.clearLatestGeneratedInvite() },
+                                onGenerateShareableLink = { days ->
+                                    viewModel.generateShareableWorkspaceInvite(bundle.team, days)
+                                },
+                                onRevokeShareableLink = { tokenHash ->
+                                    viewModel.revokeShareableWorkspaceInvite(bundle.team, tokenHash)
+                                },
+                                onApproveJoinRequest = { req ->
+                                    viewModel.approveJoinRequest(bundle.team, req)
+                                },
+                                onRejectJoinRequest = { req, note ->
+                                    viewModel.rejectJoinRequest(bundle.team, req, note)
+                                },
+                                onResendInvitation = { inv ->
+                                    viewModel.refreshInvitation(bundle.team, inv)
+                                },
+                                onRevokeInvitation = { inv ->
+                                    viewModel.revokeInvitation(bundle.team, inv)
+                                },
+                                onDeleteInvitation = { inv ->
+                                    viewModel.deleteInvitationRecord(bundle.team, inv)
+                                },
+                                onClearInvitationHistory = { invs ->
+                                    viewModel.clearInvitationHistory(bundle.team, invs)
+                                },
+                                onToggleMemberStatus = { member, status ->
+                                    viewModel.setMemberStatus(bundle.team, member.uid, status)
+                                },
+                                onPermanentlyDeleteMember = { member ->
+                                    viewModel.permanentlyDeleteMember(bundle.team, member)
+                                },
+                                onUpdateMemberRole = { member, role ->
+                                    viewModel.updateMemberRole(bundle.team, member, role)
+                                },
+                                onTransferOwnership = { member ->
+                                    viewModel.transferOwnership(bundle.team, member)
+                                },
+                                onNotifyMessage = { msg ->
+                                    viewModel.showFeedback(msg)
+                                }
+                            )
+
+                            AdminNavSection.WORKSPACE -> WorkspaceScreen(
+                                bundle = bundle,
+                                currentUserId = viewModel.currentUserId,
+                                teams = teams,
+                                pendingInvites = pendingInvites,
+                                appDownloadUrl = appDownloadUrl,
+                                latestGeneratedInvite = latestGeneratedInvite,
+                                isBusy = isBusy,
+                                onSelectTeam = { viewModel.selectTeam(it) },
+                                onAcceptInvite = { viewModel.acceptInvitation(it) },
+                                onCreateWorkspace = { name, desc, hrs ->
+                                    viewModel.createWorkspace(name, desc, hrs)
+                                },
+                                onJoinByToken = onJoinByToken,
+                                onUpdateTeamSettings = { teamObj, name, desc, tz, hrs, selfRev ->
+                                    viewModel.updateTeamSettings(teamObj, name, desc, tz, hrs, selfRev)
+                                },
+                                onSaveAppDownloadUrl = { url ->
+                                    viewModel.saveAppDownloadUrl(bundle.team.id, url)
+                                },
+                                onGenerateInvite = { name, email, role, days ->
+                                    viewModel.generateInvitation(bundle.team, email, name, role, days)
+                                },
+                                onClearGeneratedInvite = { viewModel.clearLatestGeneratedInvite() },
+                                onGenerateShareableLink = { days ->
+                                    viewModel.generateShareableWorkspaceInvite(bundle.team, days)
+                                },
+                                onRevokeShareableLink = { tokenHash ->
+                                    viewModel.revokeShareableWorkspaceInvite(bundle.team, tokenHash)
+                                },
+                                onApproveJoinRequest = { req ->
+                                    viewModel.approveJoinRequest(bundle.team, req)
+                                },
+                                onRejectJoinRequest = { req, note ->
+                                    viewModel.rejectJoinRequest(bundle.team, req, note)
+                                },
                                 onResendInvitation = { inv ->
                                     viewModel.refreshInvitation(bundle.team, inv)
                                 },
@@ -1045,10 +1227,13 @@ private fun WorkspaceMainScaffold(
                                 onMarkAllRead = { viewModel.markAllNotificationsRead(bundle.team.id, bundle.notifications) },
                                 onDeleteNotification = { id -> viewModel.deleteNotification(bundle.team.id, id) },
                                 onOpenTarget = { targetType, targetId ->
-                                    if (targetType == "ANNOUNCEMENT") {
-                                        adminSection = AdminNavSection.ANNOUNCEMENTS
-                                    } else {
-                                        openTaskDetail(targetId)
+                                    when (targetType) {
+                                        "ANNOUNCEMENT" -> adminSection = AdminNavSection.ANNOUNCEMENTS
+                                        "JOIN_REQUEST" -> {
+                                            adminTeamTab = 1
+                                            adminSection = AdminNavSection.TEAM
+                                        }
+                                        else -> openTaskDetail(targetId)
                                     }
                                 }
                             )
@@ -1059,22 +1244,10 @@ private fun WorkspaceMainScaffold(
                                 fallbackName = effectiveName,
                                 fallbackEmail = effectiveEmail,
                                 fallbackPhotoUrl = photoUrl,
-                                teams = teams,
-                                pendingInvites = pendingInvites,
                                 bundle = bundle,
                                 onSaveProfile = { name, phone, title, bio, skills, notif ->
                                     viewModel.updateUserProfile(name, phone, title, bio, skills, notif)
                                 },
-                                onSelectTeam = { viewModel.selectTeam(it) },
-                                onAcceptInvite = { viewModel.acceptInvitation(it) },
-                                onCreateWorkspace = { name, desc, hrs ->
-                                    viewModel.createWorkspace(name, desc, hrs)
-                                },
-                                onUpdateTeamSettings = { teamObj, name, desc, tz, hrs, selfRev ->
-                                    viewModel.updateTeamSettings(teamObj, name, desc, tz, hrs, selfRev)
-                                },
-                                onJoinByToken = onJoinByToken,
-                                onOpenTeamManagement = { adminSection = AdminNavSection.TEAM },
                                 onSignOut = onSignOut
                             )
                         }
@@ -1111,7 +1284,9 @@ private fun WorkspaceMainScaffold(
         }
     } else {
         // Member Mobile-First Bottom Navigation Architecture
-        if (showMemberLeaderboard) {
+        if (showMemberWorkspace) {
+            BackHandler { showMemberWorkspace = false }
+        } else if (showMemberLeaderboard) {
             BackHandler { showMemberLeaderboard = false }
         }
         Scaffold(
@@ -1137,10 +1312,15 @@ private fun WorkspaceMainScaffold(
                             actionIconContentColor = PrimaryBlack
                         ),
                         navigationIcon = {
-                            if (showMemberLeaderboard) {
+                            if (showMemberWorkspace || showMemberLeaderboard) {
                                 IconButton(
-                                    onClick = { showMemberLeaderboard = false },
-                                    modifier = Modifier.testTag("member_leaderboard_back")
+                                    onClick = {
+                                        showMemberWorkspace = false
+                                        showMemberLeaderboard = false
+                                    },
+                                    modifier = Modifier.testTag(
+                                        if (showMemberWorkspace) "member_workspace_back" else "member_leaderboard_back"
+                                    )
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                                 }
@@ -1149,7 +1329,11 @@ private fun WorkspaceMainScaffold(
                         title = {
                             Column {
                                 Text(
-                                    text = if (showMemberLeaderboard) "Leaderboard" else memberTab.label,
+                                    text = when {
+                                        showMemberWorkspace -> "Workspace"
+                                        showMemberLeaderboard -> "Leaderboard"
+                                        else -> memberTab.label
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = PrimaryBlack
@@ -1165,13 +1349,26 @@ private fun WorkspaceMainScaffold(
                         },
                         actions = {
                             IconButton(
-                                onClick = { showMemberLeaderboard = !showMemberLeaderboard },
+                                onClick = {
+                                    showMemberLeaderboard = false
+                                    showMemberWorkspace = !showMemberWorkspace
+                                },
+                                modifier = Modifier.testTag("member_workspace_shortcut")
+                            ) {
+                                Icon(Icons.Outlined.Apartment, contentDescription = "Workspace")
+                            }
+                            IconButton(
+                                onClick = {
+                                    showMemberWorkspace = false
+                                    showMemberLeaderboard = !showMemberLeaderboard
+                                },
                                 modifier = Modifier.testTag("member_leaderboard_shortcut")
                             ) {
                                 Icon(Icons.Outlined.EmojiEvents, contentDescription = "Leaderboard")
                             }
                             IconButton(
                                 onClick = {
+                                    showMemberWorkspace = false
                                     showMemberLeaderboard = false
                                     memberTab = MemberNavTab.ALERTS
                                     memberAlertsSubTab = 1
@@ -1182,6 +1379,7 @@ private fun WorkspaceMainScaffold(
                             }
                             IconButton(
                                 onClick = {
+                                    showMemberWorkspace = false
                                     showMemberLeaderboard = false
                                     memberTab = MemberNavTab.PROFILE
                                 },
@@ -1203,10 +1401,11 @@ private fun WorkspaceMainScaffold(
                     HorizontalDivider(color = SoftBorder)
                     NavigationBar(containerColor = PureWhite) {
                         MemberNavTab.entries.forEach { tab ->
-                            val isSelected = !showMemberLeaderboard && memberTab == tab
+                            val isSelected = !showMemberLeaderboard && !showMemberWorkspace && memberTab == tab
                             NavigationBarItem(
                                 selected = isSelected,
                                 onClick = {
+                                    showMemberWorkspace = false
                                     showMemberLeaderboard = false
                                     memberTab = tab
                                 },
@@ -1257,7 +1456,23 @@ private fun WorkspaceMainScaffold(
                     .padding(innerPadding)
             ) {
                 OfflineBanner(isOnline = isOnline)
-                if (showMemberLeaderboard) {
+                if (showMemberWorkspace) {
+                    WorkspaceScreen(
+                        bundle = bundle,
+                        currentUserId = viewModel.currentUserId,
+                        teams = teams,
+                        pendingInvites = pendingInvites,
+                        appDownloadUrl = appDownloadUrl,
+                        isBusy = isBusy,
+                        onSelectTeam = { viewModel.selectTeam(it) },
+                        onAcceptInvite = { viewModel.acceptInvitation(it) },
+                        onCreateWorkspace = { name, desc, hrs ->
+                            viewModel.createWorkspace(name, desc, hrs)
+                        },
+                        onJoinByToken = onJoinByToken,
+                        onNotifyMessage = { msg -> viewModel.showFeedback(msg) }
+                    )
+                } else if (showMemberLeaderboard) {
                     LeaderboardScreen(
                         bundle = bundle,
                         currentUserId = viewModel.currentUserId
@@ -1409,19 +1624,10 @@ private fun WorkspaceMainScaffold(
                                 fallbackName = effectiveName,
                                 fallbackEmail = effectiveEmail,
                                 fallbackPhotoUrl = photoUrl,
-                                teams = teams,
-                                pendingInvites = pendingInvites,
                                 bundle = bundle,
                                 onSaveProfile = { name, phone, title, bio, skills, notif ->
                                     viewModel.updateUserProfile(name, phone, title, bio, skills, notif)
                                 },
-                                onSelectTeam = { viewModel.selectTeam(it) },
-                                onAcceptInvite = { viewModel.acceptInvitation(it) },
-                                onCreateWorkspace = { name, desc, hrs ->
-                                    viewModel.createWorkspace(name, desc, hrs)
-                                },
-                                onUpdateTeamSettings = { _, _, _, _, _, _ -> },
-                                onJoinByToken = onJoinByToken,
                                 onSignOut = onSignOut
                             )
 

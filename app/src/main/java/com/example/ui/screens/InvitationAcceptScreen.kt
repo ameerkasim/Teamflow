@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -27,13 +33,17 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MarkEmailRead
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,21 +57,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.firebase.UiState
 import com.example.data.model.InvitationStatus
+import com.example.data.model.JoinRequestStatus
 import com.example.data.model.MemberRole
 import com.example.data.repository.ResolvedInvitePreview
+import com.example.ui.components.CameraQrScannerDialog
 import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
 import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
+import com.example.util.QrCodeScannerHelper
+import kotlinx.coroutines.launch
 import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
@@ -88,9 +105,12 @@ fun InvitationAcceptScreen(
     onRetry: () -> Unit,
     onAccept: () -> Unit,
     onDecline: () -> Unit,
+    onSubmitJoinRequest: (teamId: String, teamName: String) -> Unit = { _, _ -> },
     onOpenWorkspace: (String) -> Unit,
     onSwitchAccount: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    isAuthenticated: Boolean = true,
+    onSignInToJoin: () -> Unit = {}
 ) {
     BackHandler { onClose() }
 
@@ -193,6 +213,30 @@ fun InvitationAcceptScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = PrimaryBlack
                             )
+                            if (!isAuthenticated) {
+                                Button(
+                                    onClick = onSignInToJoin,
+                                    enabled = !isBusy,
+                                    shape = TeamFlowButtonShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("sign_in_to_request_join_button")
+                                ) {
+                                    if (isBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            color = PureWhite,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Sign in with Google")
+                                    }
+                                }
+                            }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -202,7 +246,7 @@ fun InvitationAcceptScreen(
                                     shape = TeamFlowButtonShape,
                                     border = BorderStroke(1.dp, SoftBorder),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
                                     Text("Retry")
                                 }
@@ -210,7 +254,7 @@ fun InvitationAcceptScreen(
                                     onClick = onClose,
                                     shape = TeamFlowButtonShape,
                                     colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
                                     Text("Close")
                                 }
@@ -328,21 +372,40 @@ fun InvitationAcceptScreen(
                                                 color = PrimaryBlack
                                             )
                                         }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = "Invited Account",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = SecondaryText
-                                            )
-                                            Text(
-                                                text = if (preview.emailMatches) lookup.invitedEmail else InviteTokenHelper.maskEmail(lookup.invitedEmail),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = PrimaryBlack
-                                            )
+                                        if (lookup.isShareable || lookup.invitedEmail.isBlank()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Access Type",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = SecondaryText
+                                                )
+                                                Text(
+                                                    text = "Shareable Link (Admin Approval)",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = PrimaryBlack
+                                                )
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Invited Account",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = SecondaryText
+                                                )
+                                                Text(
+                                                    text = if (preview.emailMatches) lookup.invitedEmail else InviteTokenHelper.maskEmail(lookup.invitedEmail),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = PrimaryBlack
+                                                )
+                                            }
                                         }
                                         if (lookup.expiresAtMillis > 0L) {
                                             Row(
@@ -426,6 +489,229 @@ fun InvitationAcceptScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text("Return to TeamFlow")
+                                        }
+                                    }
+
+                                    !isAuthenticated -> {
+                                        Surface(
+                                            color = SoftLavender.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = if (lookup.isShareable || lookup.invitedEmail.isBlank()) {
+                                                    "Sign in with Google or create a TeamFlow account before submitting a join request to ${lookup.teamName}."
+                                                } else {
+                                                    "Sign in with Google using the invited email address to accept this invitation to ${lookup.teamName}."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = PrimaryBlack,
+                                                modifier = Modifier.padding(12.dp)
+                                            )
+                                        }
+                                        Button(
+                                            onClick = onSignInToJoin,
+                                            enabled = !isBusy,
+                                            shape = TeamFlowButtonShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(50.dp)
+                                                .testTag("sign_in_to_request_join_button")
+                                        ) {
+                                            if (isBusy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    color = PureWhite,
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Sign in with Google to Request Access", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = onClose,
+                                            shape = TeamFlowButtonShape,
+                                            border = BorderStroke(1.dp, SoftBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                        ) {
+                                            Text("Cancel")
+                                        }
+                                    }
+
+                                    lookup.isShareable || lookup.invitedEmail.isBlank() -> {
+                                        val existing = preview.existingRequest
+                                        when {
+                                            existing != null && existing.parsedStatus == JoinRequestStatus.PENDING -> {
+                                                Surface(
+                                                    color = SoftOrangeContainer,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(14.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = SoftOrangeText)
+                                                            Text(
+                                                                text = "Join Request Pending Approval",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = SoftOrangeText
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = "Your request to join ${lookup.teamName} was submitted on ${IstTime.formatMillisIst(existing.createdAtMillis)}. Waiting for workspace Owner or Admin approval.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = SoftOrangeText
+                                                        )
+                                                    }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onClose,
+                                                    shape = TeamFlowButtonShape,
+                                                    border = BorderStroke(1.dp, SoftBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                ) {
+                                                    Text("Return to TeamFlow")
+                                                }
+                                            }
+
+                                            existing != null && existing.parsedStatus == JoinRequestStatus.ACCEPTED -> {
+                                                Surface(
+                                                    color = SoftGreenContainer,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(14.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = SoftGreenText)
+                                                        Text(
+                                                            text = "Your join request has been approved!",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = SoftGreenText,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                                Button(
+                                                    onClick = { onOpenWorkspace(lookup.teamId) },
+                                                    shape = TeamFlowButtonShape,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .testTag("open_joined_workspace_button")
+                                                ) {
+                                                    Text("Open ${lookup.teamName}")
+                                                }
+                                            }
+
+                                            existing != null && existing.parsedStatus == JoinRequestStatus.REJECTED -> {
+                                                Surface(
+                                                    color = SoftRedContainer,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(14.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Join Request Declined",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = SoftRedText
+                                                        )
+                                                        Text(
+                                                            text = if (existing.adminReviewNote.isNotBlank())
+                                                                "Declined note: ${existing.adminReviewNote}"
+                                                            else
+                                                                "Your request to join ${lookup.teamName} was declined by the workspace administrator.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = SoftRedText
+                                                        )
+                                                    }
+                                                }
+                                                Button(
+                                                    onClick = { onSubmitJoinRequest(lookup.teamId, lookup.teamName) },
+                                                    enabled = !isBusy,
+                                                    shape = TeamFlowButtonShape,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(50.dp)
+                                                        .testTag("submit_join_request_button")
+                                                ) {
+                                                    if (isBusy) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(20.dp),
+                                                            color = PureWhite,
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Icon(Icons.Outlined.GroupAdd, contentDescription = null)
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text("Submit New Join Request", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+
+                                            else -> {
+                                                Text(
+                                                    text = "Signed in as $currentUserEmail. Submit a request to join ${lookup.teamName}. A workspace administrator will review and approve your request.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = SecondaryText
+                                                )
+                                                Button(
+                                                    onClick = { onSubmitJoinRequest(lookup.teamId, lookup.teamName) },
+                                                    enabled = !isBusy,
+                                                    shape = TeamFlowButtonShape,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(50.dp)
+                                                        .testTag("submit_join_request_button")
+                                                ) {
+                                                    if (isBusy) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(20.dp),
+                                                            color = PureWhite,
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Icon(Icons.Outlined.GroupAdd, contentDescription = null)
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text("Request to Join Workspace", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onClose,
+                                                    shape = TeamFlowButtonShape,
+                                                    border = BorderStroke(1.dp, SoftBorder),
+                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                ) {
+                                                    Text("Cancel")
+                                                }
+                                            }
                                         }
                                     }
 
@@ -526,8 +812,52 @@ fun JoinByInviteLinkDialog(
     onDismiss: () -> Unit,
     onSubmitToken: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var rawInput by rememberSaveable { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var showCameraScanner by rememberSaveable { mutableStateOf(false) }
+    var isDecodingImage by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            errorText = null
+            showCameraScanner = true
+        } else {
+            errorText = "Camera permission is required to scan QR codes. You can still upload a QR code image or paste an invite link below."
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isDecodingImage = true
+            errorText = null
+            val res = QrCodeScannerHelper.decodeTeamFlowInviteFromUri(context, uri)
+            isDecodingImage = false
+            res.onSuccess { token ->
+                onSubmitToken(token)
+            }.onFailure { err ->
+                errorText = err.localizedMessage
+                    ?: "The selected image does not contain a valid TeamFlow invitation QR code."
+            }
+        }
+    }
+
+    if (showCameraScanner) {
+        CameraQrScannerDialog(
+            onDismiss = { showCameraScanner = false },
+            onInviteTokenDetected = { token ->
+                showCameraScanner = false
+                onSubmitToken(token)
+            }
+        )
+        return
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -538,21 +868,98 @@ fun JoinByInviteLinkDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Outlined.Link, contentDescription = null, tint = PrimaryBlack)
-                Text("Join via Invite Link", fontWeight = FontWeight.Bold, color = PrimaryBlack)
+                Icon(Icons.Outlined.GroupAdd, contentDescription = null, tint = PrimaryBlack)
+                Text("Join Workspace", fontWeight = FontWeight.Bold, color = PrimaryBlack)
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    text = "Paste a TeamFlow invitation link (teamflow://invite?token=... or https://teamflow.app/invite?token=...) or invitation token.",
+                    text = "Scan a workspace invitation QR code, upload a QR image from your gallery, or paste the invitation link.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText
                 )
+
+                Button(
+                    onClick = {
+                        errorText = null
+                        val hasPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPermission) {
+                            showCameraScanner = true
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    enabled = !isDecodingImage,
+                    shape = TeamFlowButtonShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("join_scan_qr_button")
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR Code", fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        errorText = null
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !isDecodingImage,
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("join_upload_qr_button")
+                ) {
+                    if (isDecodingImage) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = PrimaryBlack,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reading QR Code...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Upload QR Code Image", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = SoftBorder)
+                    Text(
+                        text = "or paste link",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SecondaryText
+                    )
+                    HorizontalDivider(modifier = Modifier.weight(1f), color = SoftBorder)
+                }
+
                 OutlinedTextField(
                     value = rawInput,
                     onValueChange = { rawInput = it; errorText = null },
-                    label = { Text("Invitation Link or Token *") },
+                    label = { Text("Invitation Link or Token") },
                     minLines = 2,
                     maxLines = 4,
                     shape = RoundedCornerShape(14.dp),
@@ -567,8 +974,22 @@ fun JoinByInviteLinkDialog(
                         .fillMaxWidth()
                         .testTag("join_invite_link_input")
                 )
-                errorText?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = SoftRedText)
+
+                errorText?.let { msg ->
+                    Surface(
+                        color = SoftRedContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SoftRedText,
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .testTag("join_qr_error_text")
+                        )
+                    }
                 }
             }
         },
@@ -582,15 +1003,22 @@ fun JoinByInviteLinkDialog(
                         onSubmitToken(token)
                     }
                 },
+                enabled = !isDecodingImage,
                 shape = TeamFlowButtonShape,
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
-                modifier = Modifier.testTag("verify_invite_link_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("verify_invite_link_button")
             ) {
                 Text("Review Invite")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) {
+            TextButton(
+                onClick = onDismiss,
+                shape = TeamFlowButtonShape,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Cancel", color = SecondaryText)
             }
         }

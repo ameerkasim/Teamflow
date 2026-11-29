@@ -60,6 +60,8 @@ import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
 import com.example.ui.components.AnnouncementPriorityBadge
+import com.example.ui.components.JoinRequestsActivityLogCard
+import com.example.ui.components.JoinRequestsStatusVisualizerCard
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MemberPerformanceChart
 import com.example.ui.components.OverdueBadge
@@ -118,7 +120,8 @@ fun AdminDashboardScreen(
     onOpenTask: (String) -> Unit,
     onGoToApprovals: () -> Unit,
     onGoToTasks: () -> Unit,
-    onGoToAnnouncements: () -> Unit
+    onGoToAnnouncements: () -> Unit,
+    onGoToJoinRequests: () -> Unit = {}
 ) {
     val analytics = bundle.analytics
     val memberPerf = bundle.memberPerformance
@@ -320,6 +323,31 @@ fun AdminDashboardScreen(
                     }
                 }
             }
+        }
+
+        // Workspace Join Requests Status Visualizer (Pending, Accepted, Rejected color-coded chips)
+        item {
+            JoinRequestsStatusVisualizerCard(
+                joinRequests = bundle.joinRequests,
+                title = "Join Requests Status",
+                onOpenWaitingList = onGoToJoinRequests,
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .testTag("admin_dashboard_join_requests_visualizer")
+            )
+        }
+
+        // Workspace Join Requests Activity Log (Submitted, Accepted, Rejected timestamps & admin attribution)
+        item {
+            JoinRequestsActivityLogCard(
+                joinRequests = bundle.joinRequests,
+                activityLogs = bundle.activityLogs,
+                workspaceName = bundle.team.name,
+                onOpenWaitingList = onGoToJoinRequests,
+                modifier = Modifier
+                    .widthIn(max = 820.dp)
+                    .testTag("admin_dashboard_join_requests_activity_log")
+            )
         }
 
         // Team Productivity (Last 30 Days - Completed vs Pending)

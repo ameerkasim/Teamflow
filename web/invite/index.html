@@ -81,7 +81,7 @@
       If TeamFlow is installed on your phone, you will be redirected automatically. If you don't have the app yet, download it below and open this invitation link again.
     </p>
     <a id="openAppBtn" class="btn btn-primary" href="#">Open in TeamFlow App</a>
-    <a id="downloadAppBtn" class="btn btn-download" href="https://play.google.com/store/apps/details?id=com.aistudio.teamflow.kxmpzq">Download TeamFlow App</a>
+    <a id="downloadAppBtn" class="btn btn-download" href="https://github.com/ameerkasim/Teamflow/releases/tag/v1.0">Download TeamFlow APK</a>
     <div id="tokenContainer" style="display:none;">
       <div class="token-box" id="tokenText"></div>
       <button id="copyTokenBtn" class="btn btn-outline" type="button">Copy Invite Token</button>
@@ -92,7 +92,7 @@
       var params = new URLSearchParams(window.location.search);
       var token = (params.get("token") || "").trim();
       var customDownload = (params.get("dl") || "").trim();
-      var defaultPlayUrl = "https://play.google.com/store/apps/details?id=com.aistudio.teamflow.kxmpzq";
+      var defaultPlayUrl = "https://github.com/ameerkasim/Teamflow/releases/tag/v1.0";
       var downloadUrl = (customDownload.startsWith("https://") || customDownload.startsWith("http://"))
         ? customDownload
         : defaultPlayUrl;

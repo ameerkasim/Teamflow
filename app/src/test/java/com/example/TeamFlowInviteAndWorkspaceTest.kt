@@ -238,6 +238,34 @@ class TeamFlowInviteAndWorkspaceTest {
     }
 
     @Test
+    fun `default apk download url points to github release v1_0`() {
+        assertEquals(
+            "https://github.com/ameerkasim/Teamflow/releases/tag/v1.0",
+            InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL
+        )
+    }
+
+    @Test
+    fun `gmail invite email body contains default github release download and join team link`() {
+        val token = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+        val body = InviteTokenHelper.buildInviteEmailBody(
+            workspaceName = "Engineering",
+            invitedName = "Kasim",
+            invitedEmail = "kasim@gmail.com",
+            roleLabel = "Member",
+            rawToken = token,
+            fallbackInviteLink = InviteTokenHelper.buildDeepLinkUrl(token),
+            expiresAtLabel = "Dec 10, 2026",
+            appDownloadUrl = InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL
+        )
+
+        assertTrue(body.contains("1) Download TeamFlow APK:"))
+        assertTrue(body.contains("https://github.com/ameerkasim/Teamflow/releases/tag/v1.0"))
+        assertTrue(body.contains("2) Join Team (Open directly in the TeamFlow App if installed):"))
+        assertTrue(body.contains("https://teamflow.app/invite?token=$token"))
+    }
+
+    @Test
     fun `workspace preferences persists and resets custom app download url per workspace`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = WorkspacePreferences(context)

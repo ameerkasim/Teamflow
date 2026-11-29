@@ -5,6 +5,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 enum class MemberRole(val label: String) {
@@ -152,6 +153,19 @@ enum class ProofStatus(val label: String) {
         fun fromRaw(raw: String?): ProofStatus =
             entries.firstOrNull { it.name == raw } ?: NONE
     }
+}
+
+enum class JoinRequestStatus(val label: String) {
+    PENDING("Pending"),
+    ACCEPTED("Accepted"),
+    REJECTED("Rejected");
+
+    companion object {
+        fun fromRaw(raw: String?): JoinRequestStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
+    }
+
+    fun matches(raw: String?): Boolean = name.equals(raw, ignoreCase = true)
 }
 
 @Keep
@@ -374,6 +388,9 @@ data class InviteLinkLookup(
     val adminUid: String = "",
     val invitedByUid: String = "",
     val invitedByName: String = "",
+    @get:PropertyName("isShareable")
+    @PropertyName("isShareable")
+    val isShareable: Boolean = false,
     val acceptedByUid: String? = null,
     val acceptedAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -399,14 +416,58 @@ data class InviteLinkLookup(
         put("invitationId", invitationId)
         put("teamName", teamName.take(80))
         workspaceDescription?.takeIf { it.isNotBlank() }?.let { put("workspaceDescription", it.take(400)) }
-        put("invitedEmail", invitedEmail.trim().lowercase().take(160))
-        put("invitedName", invitedName.trim().take(80))
+        if (invitedEmail.isNotBlank()) put("invitedEmail", invitedEmail.trim().lowercase().take(160))
+        if (invitedName.isNotBlank()) put("invitedName", invitedName.trim().take(80))
         put("role", if (role == MemberRole.ADMIN.name) MemberRole.ADMIN.name else MemberRole.MEMBER.name)
-        put("status", InvitationStatus.PENDING.name)
+        put("status", status.ifBlank { InvitationStatus.PENDING.name })
         put("expiresAtMillis", expiresAtMillis)
         put("adminUid", adminUid)
         put("invitedByUid", invitedByUid)
         put("invitedByName", invitedByName.take(80))
+        if (isShareable) put("isShareable", true)
+        acceptedByUid?.takeIf { it.isNotBlank() }?.let { put("acceptedByUid", it) }
+        if (acceptedAtMillis > 0L) put("acceptedAtMillis", acceptedAtMillis)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WorkspaceJoinRequest(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val teamName: String = "",
+    val applicantUid: String = "",
+    val applicantName: String = "",
+    val applicantEmail: String = "",
+    val applicantPhotoUrl: String? = null,
+    val status: String = JoinRequestStatus.PENDING.name,
+    val requestedAtMillis: Long = 0L,
+    val requestDate: String = "",
+    val tokenHash: String? = null,
+    val reviewedByUid: String? = null,
+    val reviewedByName: String? = null,
+    val reviewedAtMillis: Long = 0L,
+    val reviewNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedStatus: JoinRequestStatus get() = JoinRequestStatus.fromRaw(status)
+    val createdAtMillis: Long get() = requestedAtMillis
+    val adminReviewNote: String get() = reviewNote.orEmpty()
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("teamName", teamName.take(80))
+        put("applicantUid", applicantUid)
+        put("applicantName", applicantName.trim().take(80))
+        put("applicantEmail", applicantEmail.trim().lowercase().take(160))
+        applicantPhotoUrl?.takeIf { it.isNotBlank() }?.let { put("applicantPhotoUrl", it.take(500)) }
+        put("status", JoinRequestStatus.PENDING.name)
+        put("requestedAtMillis", if (requestedAtMillis > 0L) requestedAtMillis else System.currentTimeMillis())
+        put("requestDate", requestDate.ifBlank { "Today" }.take(60))
+        tokenHash?.takeIf { it.isNotBlank() }?.let { put("tokenHash", it.take(128)) }
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
