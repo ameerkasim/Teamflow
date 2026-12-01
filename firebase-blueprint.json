@@ -9,6 +9,10 @@
         "displayName": { "type": "string" },
         "email": { "type": "string" },
         "photoUrl": { "type": "string" },
+        "photoStoragePath": { "type": "string" },
+        "photoMimeType": { "type": "string" },
+        "photoSizeBytes": { "type": "integer" },
+        "photoUpdatedAtMillis": { "type": "integer" },
         "phone": { "type": "string" },
         "jobTitle": { "type": "string" },
         "bio": { "type": "string" },
@@ -161,6 +165,7 @@
         "assignedAtMillis": { "type": "integer" },
         "deadlineAtMillis": { "type": "integer" },
         "maxPoints": { "type": "number" },
+        "aiEvaluationConfig": { "type": "object" },
         "blockerReason": { "type": "string" },
         "cancellationReason": { "type": "string" },
         "latestFeedback": { "type": "string" },
@@ -196,6 +201,8 @@
         "submittedAtMillis": { "type": "integer" },
         "autoCalculatedPoints": { "type": "number" },
         "reviewStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "CHANGES_REQUESTED"] },
+        "aiEvaluationStatus": { "type": "string", "enum": ["NONE", "PENDING", "RUNNING", "COMPLETED", "FAILED"] },
+        "aiEvaluationId": { "type": "string" },
         "reviewFeedback": { "type": "string" },
         "reviewedByUid": { "type": "string" },
         "reviewedByName": { "type": "string" },
@@ -286,10 +293,68 @@
         "mimeType": { "type": "string" },
         "sizeBytes": { "type": "integer" },
         "previewBase64": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "isReferenceDoc": { "type": "boolean" },
         "submissionId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["teamId", "taskId", "adminUid", "assigneeUids", "uploaderUid", "uploaderName", "fileName", "mimeType", "sizeBytes", "createdAt"]
+    },
+    "TaskAiEvaluation": {
+      "title": "TaskAiEvaluation",
+      "description": "Server-generated Gemini 2.5 Flash AI evaluation of a submitted task revision plus Admin review overrides.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "memberUid": { "type": "string" },
+        "memberName": { "type": "string" },
+        "assigneeUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "RUNNING", "COMPLETED", "FAILED"] },
+        "overallScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "criterionScores": { "type": "array" },
+        "strengths": { "type": "array" },
+        "missingRequirements": { "type": "array" },
+        "improvementSuggestions": { "type": "array" },
+        "observedEvidence": { "type": "array" },
+        "assumptionsOrUncertainties": { "type": "array" },
+        "inspectedAttachments": { "type": "array" },
+        "skippedAttachments": { "type": "array" },
+        "summary": { "type": "string" },
+        "confidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "model": { "type": "string" },
+        "evaluatedAtMillis": { "type": "integer" },
+        "errorMessage": { "type": "string" },
+        "adminDecision": { "type": "string", "enum": ["PENDING", "ACCEPTED", "OVERRIDDEN", "REJECTED"] },
+        "adminOverrideScore": { "type": "number" },
+        "adminPublicComment": { "type": "string" },
+        "releasedToMember": { "type": "boolean" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "reviewedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "submissionId", "memberUid", "assigneeUids", "status", "overallScore", "maxScore", "summary", "releasedToMember", "createdAt", "updatedAt"]
+    },
+    "AdminAiReviewNote": {
+      "title": "AdminAiReviewNote",
+      "description": "Private Admin-only review notes attached to an AI evaluation; members can never read or list this subcollection.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "evaluationId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "taskId", "evaluationId", "authorUid", "authorName", "note", "createdAt", "updatedAt"]
     },
     "DailyUpdate": {
       "title": "DailyUpdate",
@@ -531,6 +596,14 @@
     "/teams/{teamId}/tasks/{taskId}/attachments/{attachmentId}": {
       "schema": { "$ref": "#/entities/TaskAttachment" },
       "description": "Task and submission attachments."
+    },
+    "/teams/{teamId}/tasks/{taskId}/ai_evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/TaskAiEvaluation" },
+      "description": "Cloud-Function-generated AI evaluations; members can read only their own released evaluations."
+    },
+    "/teams/{teamId}/tasks/{taskId}/ai_evaluations/{evaluationId}/admin_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/AdminAiReviewNote" },
+      "description": "Private Admin-only review notes strictly isolated from workspace members."
     },
     "/teams/{teamId}/task_assignments/{assignmentId}": {
       "schema": { "$ref": "#/entities/TaskAssignment" },

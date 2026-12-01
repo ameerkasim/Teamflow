@@ -1,27 +1,21 @@
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { logger } = require("firebase-functions");
 const { initializeApp } = require("firebase-admin/app");
-const { getFirestore } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
+const {
+  PUSH_ELIGIBLE_TYPES,
+  validateNotificationDispatch,
+  deduplicateTokenDocs,
+  buildFcmMulticastMessage,
+  collectInvalidTokenRefs,
+} = require("./notificationHelpers");
+const { validateEvaluationRequest, buildEvaluationPrompt, normalizeEvaluationResult } = require("./evaluationHelpers");
 
 initializeApp();
 
 const DATABASE_ID = "ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41";
-const PUSH_ELIGIBLE_TYPES = new Set([
-  "TASK_ASSIGNED",
-  "SUBMISSION_APPROVED",
-  "TASK_APPROVED",
-]);
-const INVALID_TOKEN_CODES = new Set([
-  "messaging/registration-token-not-registered",
-  "messaging/invalid-registration-token",
-]);
-
-function channelIdForType(type) {
-  if (type === "TASK_ASSIGNED") return "teamflow_task_assignments";
-  if (type === "SUBMISSION_APPROVED" || type === "TASK_APPROVED") return "teamflow_task_approvals";
-  return "teamflow_alerts";
-}
 
 /**
  * Real-time FCM dispatcher triggered when a TeamFlow task assignment or
@@ -38,25 +32,68 @@ exports.sendTeamFlowPushNotification = onDocumentCreated(
     if (!snap) return;
 
     const notif = snap.data() || {};
-    const type = String(notif.type || "");
+    const type = String(notif.type || "").trim();
     if (!PUSH_ELIGIBLE_TYPES.has(type)) {
       return;
     }
 
-    const recipientUid = String(notif.recipientUid || "").trim();
-    const teamId = String(notif.teamId || event.params.teamId || "").trim();
+    const paramTeamId = String(event.params.teamId || "").trim();
     const notificationId = String(event.params.notificationId || "").trim();
-    if (!recipientUid || !teamId) {
-      logger.warn("Missing recipientUid or teamId on notification", { notificationId });
+    const recipientUid = String(notif.recipientUid || "").trim();
+    const targetType = String(notif.targetType || "TASK").trim().toUpperCase();
+    const taskId = String(notif.targetId || "").trim();
+
+    if (!paramTeamId || !notificationId || !recipientUid) {
+      logger.warn("Missing paramTeamId, notificationId, or recipientUid", {
+        paramTeamId,
+        notificationId,
+      });
       return;
     }
 
     const db = getFirestore(DATABASE_ID);
+    const teamRef = db.collection("teams").doc(paramTeamId);
+    const memberRef = teamRef.collection("members").doc(recipientUid);
+    const taskRef = targetType === "TASK" && taskId ? teamRef.collection("tasks").doc(taskId) : null;
+    const assignRef =
+      type === "TASK_ASSIGNED" && taskId
+        ? teamRef.collection("task_assignments").doc(`${taskId}_${recipientUid}`)
+        : null;
+
+    const [teamSnap, memberSnap, taskSnap, assignSnap] = await Promise.all([
+      teamRef.get(),
+      memberRef.get(),
+      taskRef ? taskRef.get() : Promise.resolve(null),
+      assignRef ? assignRef.get() : Promise.resolve(null),
+    ]);
+
+    const validation = validateNotificationDispatch({
+      paramTeamId,
+      notif,
+      teamData: teamSnap.exists ? teamSnap.data() : null,
+      memberData: memberSnap.exists ? memberSnap.data() : null,
+      taskData: taskSnap && taskSnap.exists ? taskSnap.data() : null,
+      assignmentData: assignSnap && assignSnap.exists ? assignSnap.data() : null,
+    });
+
+    if (!validation.valid) {
+      logger.warn("Rejected FCM dispatch during workspace validation", {
+        paramTeamId,
+        notificationId,
+        recipientUid,
+        type,
+        reason: validation.reason,
+      });
+      return;
+    }
 
     // Respect recipient's global notification preference
     const userSnap = await db.collection("users").doc(recipientUid).get();
     if (userSnap.exists && userSnap.get("notificationsEnabled") === false) {
-      logger.info("Skipping FCM push; user disabled workspace alerts", { recipientUid, notificationId });
+      logger.info("Skipping FCM push; user disabled workspace alerts", {
+        recipientUid,
+        notificationId,
+      });
       return;
     }
 
@@ -67,69 +104,255 @@ exports.sendTeamFlowPushNotification = onDocumentCreated(
       .where("notificationsEnabled", "==", true)
       .get();
 
-    if (tokenSnap.empty) {
-      logger.info("No active FCM device tokens found for recipient", { recipientUid, notificationId });
+    const uniqueTokenEntries = deduplicateTokenDocs(tokenSnap.docs);
+    if (uniqueTokenEntries.length === 0) {
+      logger.info("No active FCM device tokens found for recipient", {
+        recipientUid,
+        notificationId,
+      });
       return;
     }
 
-    const tokenDocs = tokenSnap.docs.filter((d) => {
-      const t = d.get("token");
-      return typeof t === "string" && t.length > 0;
-    });
-    if (tokenDocs.length === 0) return;
-
-    const title = String(notif.title || "TeamFlow Update");
-    const body = String(notif.message || "You have a new workspace update.");
-    const targetType = String(notif.targetType || "TASK");
-    const taskId = String(notif.targetId || "");
-    const actorName = String(notif.actorName || "TeamFlow");
-    const channelId = channelIdForType(type);
-
-    const tokens = tokenDocs.map((d) => String(d.get("token")));
-    const message = {
-      tokens,
-      notification: {
-        title,
-        body,
-      },
-      data: {
+    // Idempotency lock prevents duplicate pushes if Eventarc retries the trigger
+    const dispatchRef = db.collection("_push_dispatches").doc(`${paramTeamId}_${notificationId}`);
+    const claimed = await db.runTransaction(async (tx) => {
+      const existing = await tx.get(dispatchRef);
+      if (existing.exists) {
+        const status = existing.get("status");
+        if (status === "SENT" || status === "PROCESSING") {
+          return false;
+        }
+      }
+      tx.set(dispatchRef, {
+        teamId: paramTeamId,
         notificationId,
+        recipientUid,
+        type,
+        eventId: event.id || "",
+        status: "PROCESSING",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+
+    if (!claimed) {
+      logger.info("Skipping duplicate FCM trigger for already-dispatched notification", {
+        paramTeamId,
+        notificationId,
+        recipientUid,
+      });
+      return;
+    }
+
+    const tokens = uniqueTokenEntries.map((entry) => entry.token);
+    const message = buildFcmMulticastMessage({
+      tokens,
+      notificationId,
+      teamId: paramTeamId,
+      notif,
+    });
+
+    try {
+      const response = await getMessaging().sendEachForMulticast(message);
+      await dispatchRef.set(
+        {
+          status: "SENT",
+          successCount: response.successCount,
+          failureCount: response.failureCount,
+          sentAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      logger.info("Dispatched FCM push notification", {
+        notificationId,
+        type,
+        teamId: paramTeamId,
+        recipientUid,
+        successCount: response.successCount,
+        failureCount: response.failureCount,
+      });
+
+      const invalidRefs = collectInvalidTokenRefs(uniqueTokenEntries, response.responses);
+      if (invalidRefs.length > 0) {
+        await Promise.allSettled(invalidRefs.map((ref) => ref.delete()));
+        logger.info("Removed stale/invalid FCM device tokens", {
+          recipientUid,
+          removedCount: invalidRefs.length,
+        });
+      }
+    } catch (err) {
+      await dispatchRef.delete().catch(() => {});
+      throw err;
+    }
+  }
+);
+
+/**
+ * Secure Server-Side AI Task Evaluation using Gemini 2.5 Flash via Firebase Functions (v2 Callable).
+ * Runs with server secret GEMINI_API_KEY. AI never auto-approves tasks; Admin review remains authoritative.
+ */
+exports.evaluateTaskSubmission = onCall(
+  {
+    database: DATABASE_ID,
+    region: "us-central1",
+    secrets: ["GEMINI_API_KEY"],
+  },
+  async (request) => {
+    const { teamId, taskId, submissionId, uid } = validateEvaluationRequest(request.data, request.auth);
+    const db = getFirestore(DATABASE_ID);
+
+    // 1. Verify team membership
+    const teamRef = db.collection("teams").doc(teamId);
+    const teamSnap = await teamRef.get();
+    if (!teamSnap.exists) {
+      throw new HttpsError("not-found", "Workspace team not found.");
+    }
+    const teamData = teamSnap.data() || {};
+    const memberUids = Array.isArray(teamData.memberUids) ? teamData.memberUids : [];
+    const adminUids = Array.isArray(teamData.adminUids) ? teamData.adminUids : [teamData.adminUid];
+    const isOwnerOrAdmin = adminUids.includes(uid) || teamData.adminUid === uid || teamData.ownerUid === uid;
+
+    if (!memberUids.includes(uid)) {
+      throw new HttpsError("permission-denied", "User is not a member of this workspace.");
+    }
+
+    // 2. Fetch Task and Submission
+    const taskRef = teamRef.collection("tasks").doc(taskId);
+    const subRef = taskRef.collection("submissions").doc(submissionId);
+    const [taskSnap, subSnap] = await Promise.all([taskRef.get(), subRef.get()]);
+
+    if (!taskSnap.exists || !subSnap.exists) {
+      throw new HttpsError("not-found", "Task or work submission record not found.");
+    }
+
+    const task = taskSnap.data() || {};
+    const submission = subSnap.data() || {};
+
+    const assigneeUids = Array.isArray(task.assigneeUids) ? task.assigneeUids : [];
+    if (!isOwnerOrAdmin && submission.memberUid !== uid && !assigneeUids.includes(uid)) {
+      throw new HttpsError("permission-denied", "Unauthorized to trigger evaluation for this submission.");
+    }
+
+    const aiConfig = task.aiEvaluationConfig;
+    if (!aiConfig || aiConfig.enabled !== true) {
+      throw new HttpsError("failed-precondition", "AI evaluation is not enabled for this task.");
+    }
+
+    // 3. Fetch attachments for inspection
+    const attSnap = await taskRef.collection("attachments").where("submissionId", "==", submissionId).get();
+    const attachments = attSnap.docs.map((d) => d.data());
+
+    // 4. Update status to RUNNING
+    const evalRef = taskRef.collection("ai_evaluations").doc(submissionId);
+    await evalRef.set(
+      {
         teamId,
         taskId,
-        type,
-        targetType,
-        title,
-        body,
-        actorName,
+        submissionId,
+        memberUid: submission.memberUid || uid,
+        memberName: submission.memberName || "Member",
+        assigneeUids: assigneeUids.length > 0 ? assigneeUids : [uid],
+        status: "RUNNING",
+        overallScore: 0,
+        maxScore: Number(aiConfig.maxScore) > 0 ? Number(aiConfig.maxScore) : 100,
+        summary: "Evaluating submission against AI criteria...",
+        releasedToMember: false,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
-      android: {
-        priority: "high",
-        notification: {
-          channelId,
-          tag: `teamflow_${notificationId}`,
-          defaultSound: true,
+      { merge: true }
+    );
+    await subRef.update({ aiEvaluationStatus: "RUNNING", aiEvaluationId: submissionId, updatedAt: FieldValue.serverTimestamp() });
+
+    // 5. Check GEMINI_API_KEY secret
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey || !apiKey.trim()) {
+      const errReason = "GEMINI_API_KEY secret is not configured on Firebase Functions.";
+      logger.error(errReason, { teamId, taskId, submissionId });
+      await evalRef.update({
+        status: "FAILED",
+        errorMessage: errReason,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await subRef.update({ aiEvaluationStatus: "FAILED", updatedAt: FieldValue.serverTimestamp() });
+      throw new HttpsError("failed-precondition", errReason);
+    }
+
+    try {
+      const prompt = buildEvaluationPrompt(task, submission, attachments);
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}`;
+      
+      const payload = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.2,
         },
-      },
-    };
+      };
 
-    const response = await getMessaging().sendEachForMulticast(message);
-    logger.info("Dispatched FCM push notification", {
-      notificationId,
-      type,
-      recipientUid,
-      successCount: response.successCount,
-      failureCount: response.failureCount,
-    });
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
 
-    // Clean up expired or unregistered tokens automatically
-    const cleanupPromises = [];
-    response.responses.forEach((res, idx) => {
-      if (!res.success && res.error && INVALID_TOKEN_CODES.has(res.error.code)) {
-        cleanupPromises.push(tokenDocs[idx].ref.delete());
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(`Gemini API HTTP ${res.status}: ${txt}`);
       }
-    });
-    if (cleanupPromises.length > 0) {
-      await Promise.allSettled(cleanupPromises);
+
+      const json = await res.json();
+      const candidateText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!candidateText) {
+        throw new Error("Empty response received from Gemini model.");
+      }
+
+      const parsed = JSON.parse(candidateText);
+      const normalized = normalizeEvaluationResult(parsed, aiConfig.maxScore);
+
+      const evaluationDoc = {
+        teamId,
+        taskId,
+        submissionId,
+        memberUid: submission.memberUid || uid,
+        memberName: submission.memberName || "Member",
+        assigneeUids: assigneeUids.length > 0 ? assigneeUids : [uid],
+        status: "COMPLETED",
+        ...normalized,
+        inspectedAttachments: attachments.map((a) => a.fileName),
+        skippedAttachments: [],
+        adminDecision: "PENDING",
+        adminOverrideScore: null,
+        adminPublicComment: "",
+        releasedToMember: false,
+        reviewedByUid: null,
+        reviewedByName: null,
+        reviewedAtMillis: null,
+        errorMessage: null,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      await evalRef.set(evaluationDoc, { merge: true });
+      await subRef.update({
+        aiEvaluationStatus: "COMPLETED",
+        aiEvaluationId: submissionId,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      logger.info("Successfully evaluated task submission with Gemini", { teamId, taskId, submissionId, score: normalized.overallScore });
+      return { success: true, evaluation: evaluationDoc };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      logger.error("AI Evaluation failed", { teamId, taskId, submissionId, error: errMsg });
+      await evalRef.update({
+        status: "FAILED",
+        errorMessage: errMsg.slice(0, 500),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await subRef.update({ aiEvaluationStatus: "FAILED", updatedAt: FieldValue.serverTimestamp() });
+      throw new HttpsError("internal", `AI Evaluation failed: ${errMsg}`);
     }
   }
 );

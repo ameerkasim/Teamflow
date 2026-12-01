@@ -5,4 +5,11 @@
     <string name="error_generic">Something went wrong. Please try again.</string>
     <string name="offline_banner">You are offline. Changes will sync when connectivity returns.</string>
     <string name="default_notification_channel_id" translatable="false">teamflow_task_assignments</string>
+    <string name="app_updates_title">App Updates</string>
+    <string name="app_updates_subtitle">Check GitHub Releases for newer TeamFlow APK builds</string>
+    <string name="app_updates_check_button">Check for Updates</string>
+    <string name="app_updates_check_again_button">Check Again</string>
+    <string name="app_updates_download_button">Download APK</string>
+    <string name="app_updates_changelog_button">View Changelog</string>
+    <string name="app_updates_all_releases_button">All Releases on GitHub</string>
 </resources>

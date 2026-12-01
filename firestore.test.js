@@ -1730,3 +1730,275 @@ test("Shareable workspace invite preview & Admin-approved join requests enforce 
   );
 });
 
+test("Profile photo metadata and member photoUrl updates are strictly owner-only", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // Alice creates her own profile with valid <= 5MB photo metadata
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).set({
+      userId: MEMBER_A_UID,
+      displayName: "Alice",
+      email: "alice@teamflow.app",
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/avatar.jpg?alt=media",
+      photoStoragePath: `users/${MEMBER_A_UID}/profile_photo/avatar.jpg`,
+      photoMimeType: "image/jpeg",
+      photoSizeBytes: 120_000,
+      photoUpdatedAtMillis: Date.now(),
+      timezone: "Asia/Kolkata",
+      notificationsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Oversized photoSizeBytes (> 5 MB) is rejected
+  await assertFails(
+    alice.collection("users").doc(MEMBER_A_UID).update({
+      photoSizeBytes: 6_000_000,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Alice updates her own member directory photoUrl
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).update({
+      photoUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/avatar_v2.png?alt=media",
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Admin CANNOT overwrite Alice's /users/{uid} profile or Alice's workspace member photoUrl
+  await assertFails(
+    admin.collection("users").doc(MEMBER_A_UID).update({
+      photoUrl: "https://evil.example/avatar.png",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_A_UID).update({
+      photoUrl: "https://evil.example/avatar.png",
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("PDF storage attachments, AI evaluation release gating, and private Admin notes enforce strict access control", async () => {
+  await seedTeamAndMembers();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+
+  // Admin creates a task with AI Evaluation Config
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Architecture Spec PDF Review",
+      category: "Engineering",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-11-29",
+      dueDate: "2026-12-03",
+      dueTime: "18:00",
+      estimatedHours: 4,
+      loggedHours: 0,
+      progressPercent: 0,
+      aiEvaluationConfig: {
+        enabled: true,
+        objective: "Evaluate architecture diagrams and API schema completeness",
+        expectedOutcome: "Complete system architecture PDF",
+        instructions: "Score against criteria strictly based on evidence.",
+        maxScore: 100,
+        criteria: [
+          { id: "c1", title: "API Design", maxMarks: 50 },
+          { id: "c2", title: "Security", maxMarks: 50 },
+        ],
+      },
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Alice attaches a PDF metadata document with storagePath and downloadUrl
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("attachments").doc("att_pdf_1").set({
+        teamId: TEAM_ID,
+        taskId: "task_ai_1",
+        adminUid: ADMIN_UID,
+        assigneeUids: [MEMBER_A_UID],
+        uploaderUid: MEMBER_A_UID,
+        uploaderName: "Alice",
+        fileName: "architecture_spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 245_000,
+        storagePath: `teams/${TEAM_ID}/tasks/task_ai_1/attachments/att_pdf_1.pdf`,
+        downloadUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/att_pdf_1.pdf?alt=media",
+        isReferenceDoc: false,
+        submissionId: "sub_ai_1",
+        createdAt: ts,
+      })
+  );
+
+  // Unassigned Bob cannot read Alice's task PDF attachment
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("attachments").doc("att_pdf_1").get()
+  );
+
+  // Neither Alice nor Admin can forge/create ai_evaluations directly from client
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").set({
+        teamId: TEAM_ID,
+        taskId: "task_ai_1",
+        submissionId: "sub_ai_1",
+        memberUid: MEMBER_A_UID,
+        assigneeUids: [MEMBER_A_UID],
+        status: "COMPLETED",
+        overallScore: 100,
+        maxScore: 100,
+        summary: "Forged score",
+        releasedToMember: true,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Cloud Function (Admin SDK) seeds unreleased AI evaluation
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("teams").doc(TEAM_ID)
+      .collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").set({
+        teamId: TEAM_ID,
+        taskId: "task_ai_1",
+        submissionId: "sub_ai_1",
+        memberUid: MEMBER_A_UID,
+        memberName: "Alice",
+        assigneeUids: [MEMBER_A_UID],
+        status: "COMPLETED",
+        overallScore: 86,
+        maxScore: 100,
+        criterionScores: [{ title: "API Design", awardedMarks: 44, maxMarks: 50, rationale: "Clear endpoints" }],
+        strengths: ["Strong REST conventions"],
+        missingRequirements: ["Missing rate-limiting diagram"],
+        improvementSuggestions: ["Document token bucket limits"],
+        observedEvidence: ["Work summary & architecture_spec.pdf"],
+        assumptionsOrUncertainties: [],
+        summary: "Solid architecture with minor security omission.",
+        confidence: "HIGH",
+        model: "gemini-2.5-flash",
+        evaluatedAtMillis: Date.now(),
+        adminDecision: "PENDING",
+        releasedToMember: false,
+        createdAt: ts,
+        updatedAt: ts,
+      });
+  });
+
+  // Unreleased evaluation: Admin can read; Alice CANNOT read yet; Admin can write private admin note
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").get()
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").get()
+  );
+
+  // Admin writes private admin note
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1")
+      .collection("admin_notes").doc("note_1").set({
+        teamId: TEAM_ID,
+        taskId: "task_ai_1",
+        evaluationId: "sub_ai_1",
+        authorUid: ADMIN_UID,
+        authorName: "Admin Lead",
+        note: "Internal calibration: verify SLA appendix before final approval.",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  // Admin cannot mutate immutable AI score, only admin override/decision/release fields
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").update({
+        overallScore: 99,
+        updatedAt: pastDate(2000),
+      })
+  );
+
+  // Admin overrides score, adds public comment, and releases to member
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").update({
+        adminDecision: "OVERRIDDEN",
+        adminOverrideScore: 90,
+        adminPublicComment: "Great architecture diagram; bumped +4 after review.",
+        releasedToMember: true,
+        reviewedByUid: ADMIN_UID,
+        reviewedByName: "Admin Lead",
+        reviewedAtMillis: Date.now(),
+        updatedAt: pastDate(1500),
+      })
+  );
+
+  // After release: Alice CAN read her own evaluation (using compliant query too), Bob still CANNOT
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").get()
+  );
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations")
+      .where("memberUid", "==", MEMBER_A_UID)
+      .where("releasedToMember", "==", true)
+      .get()
+  );
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1").get()
+  );
+
+  // Even after release, Alice CANNOT read or write private admin_notes
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1")
+      .collection("admin_notes").doc("note_1").get()
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_ai_1")
+      .collection("ai_evaluations").doc("sub_ai_1")
+      .collection("admin_notes").get()
+  );
+});
+
+

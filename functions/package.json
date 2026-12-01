@@ -6,7 +6,8 @@
   },
   "main": "index.js",
   "scripts": {
-    "lint": "node --check index.js"
+    "lint": "node --check index.js && node --check notificationHelpers.js && node --check evaluationHelpers.js",
+    "test": "node --test evaluation.test.js notification.test.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.1",

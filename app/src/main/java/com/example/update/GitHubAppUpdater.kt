@@ -23,8 +23,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.coroutines.coroutineContext
 
 data class InstalledAppVersion(
@@ -105,7 +110,7 @@ object PackageManagerApkVerifier : ApkCompatibilityVerifier {
         }
         if (archive.versionCode < minRequiredVersionCode) {
             error(
-                "Downloaded APK version code (${archive.versionCode}) is older than installed version ($minRequiredVersionCode)."
+                "Downloaded APK version code (${archive.versionCode}) must be at least $minRequiredVersionCode."
             )
         }
         if (installedCertSha256.isNotEmpty()) {
@@ -175,12 +180,23 @@ object GitHubAppUpdater {
 
     const val DEFAULT_LATEST_RELEASE_URL =
         "https://api.github.com/repos/ameerkasim/Teamflow/releases/latest"
+    const val DEFAULT_RELEASES_PAGE_URL =
+        "https://github.com/ameerkasim/Teamflow/releases"
 
     private const val UPDATES_SUBDIR = "updates"
     private const val UPDATE_APK_FILE_NAME = "teamflow_update.apk"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_REDIRECTS = 6
+
+    private sealed interface FetchReleaseResult {
+        data class Success(val body: String) : FetchReleaseResult
+        data class Failure(
+            val message: String,
+            val isOffline: Boolean = false,
+            val isRateLimited: Boolean = false
+        ) : FetchReleaseResult
+    }
 
     fun getInstalledAppVersion(context: Context): InstalledAppVersion {
         val info = runCatching {
@@ -232,19 +248,27 @@ object GitHubAppUpdater {
             }
         }
 
+        val rawHtmlUrl = root.optString("html_url", "").trim()
+        val safeHtmlUrl = if (rawHtmlUrl.startsWith("https://", ignoreCase = true)) rawHtmlUrl else ""
+
         GitHubReleaseInfo(
             tagName = tagName,
             name = root.optString("name", "").trim(),
             body = root.optString("body", "").trim(),
             assets = assets,
             draft = root.optBoolean("draft", false),
-            prerelease = root.optBoolean("prerelease", false)
+            prerelease = root.optBoolean("prerelease", false),
+            publishedAt = root.optString("published_at", "").trim(),
+            htmlUrl = safeHtmlUrl
         )
     }.getOrNull()
 
-    fun selectApkAsset(assets: List<GitHubReleaseAsset>): GitHubReleaseAsset? {
+    fun selectApkAsset(
+        assets: List<GitHubReleaseAsset>,
+        allowLocalhostHttpForTests: Boolean = false
+    ): GitHubReleaseAsset? {
         val candidates = assets.filter { asset ->
-            val urlOk = asset.downloadUrl.startsWith("https://", ignoreCase = true)
+            val urlOk = isAllowedUpdateUrl(asset.downloadUrl, allowLocalhostHttpForTests)
             val nameLower = asset.name.lowercase()
             val isApk = nameLower.endsWith(".apk") ||
                 asset.contentType.equals("application/vnd.android.package-archive", ignoreCase = true)
@@ -260,43 +284,131 @@ object GitHubAppUpdater {
         currentVersionName: String,
         currentVersionCode: Long
     ): AvailableUpdateInfo? {
-        val release = parseLatestReleaseJson(releaseJson) ?: return null
-        if (release.draft || release.prerelease) return null
-        if (!VersionComparator.isNewerVersion(release.tagName, currentVersionName)) return null
-        val apkAsset = selectApkAsset(release.assets) ?: return null
-        return AvailableUpdateInfo(
+        val detailed = evaluateReleaseDetailed(
+            releaseJson = releaseJson,
+            currentVersionName = currentVersionName,
+            currentVersionCode = currentVersionCode
+        )
+        return (detailed as? ManualUpdateCheckResult.UpdateAvailable)?.info
+    }
+
+    fun evaluateReleaseDetailed(
+        releaseJson: String,
+        currentVersionName: String,
+        currentVersionCode: Long,
+        allowLocalhostHttpForTests: Boolean = false
+    ): ManualUpdateCheckResult {
+        val release = parseLatestReleaseJson(releaseJson)
+            ?: return ManualUpdateCheckResult.Error(
+                message = "Unable to read release metadata from GitHub."
+            )
+        if (release.draft || release.prerelease) {
+            return ManualUpdateCheckResult.Error(
+                message = "The latest GitHub release is marked as a draft or pre-release."
+            )
+        }
+        if (!VersionComparator.isNewerVersion(release.tagName, currentVersionName)) {
+            return ManualUpdateCheckResult.UpToDate(
+                currentVersion = VersionComparator.formatDisplayVersion(currentVersionName),
+                currentVersionCode = currentVersionCode,
+                latestRelease = release
+            )
+        }
+        val apkAsset = selectApkAsset(release.assets, allowLocalhostHttpForTests = allowLocalhostHttpForTests)
+            ?: return ManualUpdateCheckResult.MissingApkAsset(
+                currentVersion = VersionComparator.formatDisplayVersion(currentVersionName),
+                currentVersionCode = currentVersionCode,
+                latestRelease = release
+            )
+
+        val info = AvailableUpdateInfo(
             currentVersion = VersionComparator.formatDisplayVersion(currentVersionName),
             currentVersionCode = currentVersionCode,
             latestVersion = VersionComparator.formatDisplayVersion(release.tagName),
             downloadUrl = apkAsset.downloadUrl,
             assetName = apkAsset.name,
             assetSizeBytes = apkAsset.sizeBytes,
-            releaseNotes = release.body
+            releaseNotes = release.body,
+            publishedAt = release.publishedAt,
+            htmlUrl = release.htmlUrl
         )
+        return ManualUpdateCheckResult.UpdateAvailable(info = info, release = release)
     }
 
     suspend fun checkForUpdate(
         context: Context,
         apiUrl: String = DEFAULT_LATEST_RELEASE_URL,
         installedVersionOverride: InstalledAppVersion? = null
-    ): AvailableUpdateInfo? = withContext(Dispatchers.IO) {
-        if (!isNetworkAvailable(context)) return@withContext null
-        val installed = installedVersionOverride ?: getInstalledAppVersion(context)
-        val jsonBody = fetchReleaseJson(apiUrl, installed.versionName) ?: return@withContext null
-        evaluateReleaseForUpdate(
-            releaseJson = jsonBody,
-            currentVersionName = installed.versionName,
-            currentVersionCode = installed.versionCode
+    ): AvailableUpdateInfo? = when (
+        val result = checkForUpdateDetailed(
+            context = context,
+            apiUrl = apiUrl,
+            installedVersionOverride = installedVersionOverride
         )
+    ) {
+        is ManualUpdateCheckResult.UpdateAvailable -> result.info
+        else -> null
+    }
+
+    suspend fun checkForUpdateDetailed(
+        context: Context,
+        apiUrl: String = DEFAULT_LATEST_RELEASE_URL,
+        installedVersionOverride: InstalledAppVersion? = null,
+        allowLocalhostHttpForTests: Boolean = false
+    ): ManualUpdateCheckResult = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable(context)) {
+            return@withContext ManualUpdateCheckResult.Error(
+                message = "No internet connection. Connect to Wi-Fi or mobile data and try again.",
+                isOffline = true
+            )
+        }
+        val installed = installedVersionOverride ?: getInstalledAppVersion(context)
+        when (
+            val fetch = fetchReleaseJsonDetailed(
+                apiUrl = apiUrl,
+                currentVersion = installed.versionName,
+                allowLocalhostHttpForTests = allowLocalhostHttpForTests
+            )
+        ) {
+            is FetchReleaseResult.Failure -> ManualUpdateCheckResult.Error(
+                message = fetch.message,
+                isOffline = fetch.isOffline,
+                isRateLimited = fetch.isRateLimited
+            )
+
+            is FetchReleaseResult.Success -> evaluateReleaseDetailed(
+                releaseJson = fetch.body,
+                currentVersionName = installed.versionName,
+                currentVersionCode = installed.versionCode,
+                allowLocalhostHttpForTests = allowLocalhostHttpForTests
+            )
+        }
     }
 
     suspend fun downloadAndVerifyApk(
         context: Context,
         info: AvailableUpdateInfo,
         verifier: ApkCompatibilityVerifier = PackageManagerApkVerifier,
+        onVerifying: () -> Unit = {},
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
+    ): Result<File> = downloadAndVerifyApkInternal(
+        context = context,
+        info = info,
+        verifier = verifier,
+        allowLocalhostHttpForTests = false,
+        onVerifying = onVerifying,
+        onProgress = onProgress
+    )
+
+    internal suspend fun downloadAndVerifyApkInternal(
+        context: Context,
+        info: AvailableUpdateInfo,
+        verifier: ApkCompatibilityVerifier = PackageManagerApkVerifier,
+        allowLocalhostHttpForTests: Boolean = false,
+        onVerifying: () -> Unit = {},
         onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        if (!info.downloadUrl.startsWith("https://", ignoreCase = true)) {
+        if (!isAllowedUpdateUrl(info.downloadUrl, allowLocalhostHttpForTests)) {
             return@withContext Result.failure(
                 IllegalArgumentException("Update download URL must use HTTPS.")
             )
@@ -313,10 +425,11 @@ object GitHubAppUpdater {
 
         var connection: HttpURLConnection? = null
         try {
-            connection = openHttpsConnectionWithRedirects(
+            connection = openConnectionWithRedirects(
                 initialUrl = info.downloadUrl,
                 acceptHeader = "application/octet-stream",
-                userAgent = "TeamFlow-Android/${VersionComparator.normalizeTag(info.currentVersion)}"
+                userAgent = "TeamFlow-Android/${VersionComparator.normalizeTag(info.currentVersion)}",
+                allowLocalhostHttpForTests = allowLocalhostHttpForTests
             )
             val responseCode = connection.responseCode
             if (responseCode !in 200..299) {
@@ -370,7 +483,13 @@ object GitHubAppUpdater {
                 partialFile.delete()
             }
 
-            val verifyResult = verifier.verify(context, finalFile, info.currentVersionCode)
+            onVerifying()
+            val minUpgradeVersionCode = if (info.currentVersionCode > 0L) {
+                info.currentVersionCode + 1L
+            } else {
+                1L
+            }
+            val verifyResult = verifier.verify(context, finalFile, minUpgradeVersionCode)
             if (verifyResult.isFailure) {
                 finalFile.delete()
                 return@withContext Result.failure(
@@ -427,33 +546,117 @@ object GitHubAppUpdater {
         }
     }
 
-    private fun fetchReleaseJson(apiUrl: String, currentVersion: String): String? {
+    fun createOpenBrowserIntent(url: String): Intent? {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        return Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun formatReleaseDate(isoTimestamp: String): String {
+        val trimmed = isoTimestamp.trim()
+        if (trimmed.isEmpty()) return "Release date unavailable"
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd"
+        )
+        val outFormat = SimpleDateFormat("dd MMM yyyy", Locale.US)
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(trimmed)
+            }.getOrNull()
+            if (parsed != null) {
+                return outFormat.format(parsed)
+            }
+        }
+        return trimmed.substringBefore("T").ifBlank { "Release date unavailable" }
+    }
+
+    fun formatByteSize(bytes: Long): String {
+        if (bytes < 0L) return "Unknown size"
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+        val mb = kb / 1024.0
+        return String.format(Locale.US, "%.1f MB", mb)
+    }
+
+    private fun fetchReleaseJsonDetailed(
+        apiUrl: String,
+        currentVersion: String,
+        allowLocalhostHttpForTests: Boolean
+    ): FetchReleaseResult {
         var connection: HttpURLConnection? = null
         return try {
-            if (!apiUrl.startsWith("https://", ignoreCase = true)) return null
-            connection = openHttpsConnectionWithRedirects(
+            if (!isAllowedUpdateUrl(apiUrl, allowLocalhostHttpForTests)) {
+                return FetchReleaseResult.Failure("Update API URL must use HTTPS.")
+            }
+            connection = openConnectionWithRedirects(
                 initialUrl = apiUrl,
                 acceptHeader = "application/vnd.github+json",
-                userAgent = "TeamFlow-Android/${VersionComparator.normalizeTag(currentVersion)}"
+                userAgent = "TeamFlow-Android/${VersionComparator.normalizeTag(currentVersion)}",
+                allowLocalhostHttpForTests = allowLocalhostHttpForTests
             )
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } catch (_: Exception) {
-            null
+            val statusCode = connection.responseCode
+            if (statusCode in 200..299) {
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                FetchReleaseResult.Success(body)
+            } else {
+                val errBody = runCatching {
+                    connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                val rateRemaining = connection.getHeaderField("X-RateLimit-Remaining")?.trim()
+                val isRateLimited = statusCode == 429 ||
+                    (statusCode == 403 && (rateRemaining == "0" || errBody.contains("rate limit", ignoreCase = true)))
+
+                when {
+                    isRateLimited -> FetchReleaseResult.Failure(
+                        message = "GitHub API rate limit reached. Please try again shortly or open All Releases on GitHub.",
+                        isRateLimited = true
+                    )
+
+                    statusCode == 404 -> FetchReleaseResult.Failure(
+                        message = "No published stable release found yet on GitHub."
+                    )
+
+                    else -> FetchReleaseResult.Failure(
+                        message = "GitHub Releases returned status $statusCode. Please try again later."
+                    )
+                }
+            }
+        } catch (_: UnknownHostException) {
+            FetchReleaseResult.Failure(
+                message = "Unable to reach GitHub. Check your internet connection and retry.",
+                isOffline = true
+            )
+        } catch (_: SocketTimeoutException) {
+            FetchReleaseResult.Failure(
+                message = "GitHub request timed out. Please try again."
+            )
+        } catch (e: Exception) {
+            FetchReleaseResult.Failure(
+                message = e.message ?: "Unable to check GitHub Releases right now. Please retry."
+            )
         } finally {
             connection?.disconnect()
         }
     }
 
-    private fun openHttpsConnectionWithRedirects(
+    private fun openConnectionWithRedirects(
         initialUrl: String,
         acceptHeader: String,
-        userAgent: String
+        userAgent: String,
+        allowLocalhostHttpForTests: Boolean
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             val url = URL(currentUrl)
-            require(url.protocol.equals("https", ignoreCase = true)) {
+            require(isAllowedUpdateUrl(currentUrl, allowLocalhostHttpForTests)) {
                 "Only HTTPS connections are permitted for app updates."
             }
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -472,7 +675,7 @@ object GitHubAppUpdater {
                     error("Redirect response missing Location header.")
                 }
                 val resolved = URL(url, location).toString()
-                if (!resolved.startsWith("https://", ignoreCase = true)) {
+                if (!isAllowedUpdateUrl(resolved, allowLocalhostHttpForTests)) {
                     error("Blocked insecure redirect to $resolved.")
                 }
                 currentUrl = resolved
@@ -481,5 +684,17 @@ object GitHubAppUpdater {
             }
         }
         error("Too many redirects while contacting update server.")
+    }
+
+    private fun isAllowedUpdateUrl(urlString: String, allowLocalhostHttpForTests: Boolean): Boolean {
+        val url = runCatching { URL(urlString) }.getOrNull() ?: return false
+        if (url.protocol.equals("https", ignoreCase = true)) return true
+        if (allowLocalhostHttpForTests &&
+            url.protocol.equals("http", ignoreCase = true) &&
+            (url.host.equals("127.0.0.1", ignoreCase = true) || url.host.equals("localhost", ignoreCase = true))
+        ) {
+            return true
+        }
+        return false
     }
 }

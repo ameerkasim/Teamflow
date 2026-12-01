@@ -425,12 +425,15 @@ private fun AuthenticatedTeamFlowShell(
 
     LaunchedEffect(user.uid, profile?.notificationsEnabled) {
         val enabled = profile?.notificationsEnabled ?: true
+        val prefs = WorkspacePreferences(context)
+        val alreadyPrompted = notificationPrompted || prefs.hasPromptedNotificationPermission(user.uid)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !notificationPrompted &&
+            !alreadyPrompted &&
             enabled &&
             !LocalNotificationHelper.hasNotificationPermission(context)
         ) {
             notificationPrompted = true
+            prefs.markNotificationPermissionPrompted(user.uid)
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         FcmTokenManager.syncCurrentToken(context, enabled)
@@ -649,17 +652,22 @@ private fun WorkspaceMainScaffold(
 
     LaunchedEffect(pendingNotificationTarget, bundle.team.id, teams) {
         val target = pendingNotificationTarget ?: return@LaunchedEffect
-        if (target.teamId.isNotBlank() &&
-            target.teamId != bundle.team.id &&
-            teams.any { it.id == target.teamId }
-        ) {
-            viewModel.selectTeam(target.teamId)
-            return@LaunchedEffect
+        if (target.teamId.isNotBlank() && target.teamId != bundle.team.id) {
+            if (teams.any { it.id == target.teamId }) {
+                viewModel.selectTeam(target.teamId)
+                return@LaunchedEffect
+            } else {
+                viewModel.showFeedback("You no longer have access to that workspace.", isError = true)
+                onConsumeNotificationTarget()
+                return@LaunchedEffect
+            }
         }
         if (target.notificationId.isNotBlank()) {
             viewModel.markNotificationRead(bundle.team.id, target.notificationId)
         }
         if (target.targetType.equals("ANNOUNCEMENT", ignoreCase = true)) {
+            selectedTaskId = null
+            viewModel.selectTask(null)
             if (bundle.isAdmin) {
                 adminSection = AdminNavSection.ANNOUNCEMENTS
             } else {
@@ -669,6 +677,8 @@ private fun WorkspaceMainScaffold(
                 memberAlertsSubTab = 1
             }
         } else if (target.targetType.equals("JOIN_REQUEST", ignoreCase = true)) {
+            selectedTaskId = null
+            viewModel.selectTask(null)
             if (bundle.isAdmin) {
                 adminTeamTab = 1
                 adminSection = AdminNavSection.TEAM

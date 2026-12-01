@@ -89,7 +89,11 @@ service cloud.firestore {
         isValidString(data.email, 3, 160) &&
         isValidString(data.timezone, 2, 60) &&
         data.notificationsEnabled is bool &&
-        isOptString(data, 'photoUrl', 500) &&
+        isOptString(data, 'photoUrl', 1000) &&
+        isOptString(data, 'photoStoragePath', 400) &&
+        isOptString(data, 'photoMimeType', 80) &&
+        (!('photoSizeBytes' in data) || (data.photoSizeBytes is int && data.photoSizeBytes >= 0 && data.photoSizeBytes <= 5242880)) &&
+        (!('photoUpdatedAtMillis' in data) || (data.photoUpdatedAtMillis is int && data.photoUpdatedAtMillis >= 0)) &&
         isOptString(data, 'phone', 40) &&
         isOptString(data, 'jobTitle', 80) &&
         isOptString(data, 'bio', 400) &&
@@ -129,7 +133,7 @@ service cloud.firestore {
         isValidString(data.displayName, 1, 80) &&
         data.role in ['OWNER', 'ADMIN', 'MEMBER'] &&
         data.accountStatus in ['ACTIVE', 'DEACTIVATED'] &&
-        isOptString(data, 'photoUrl', 500) &&
+        isOptString(data, 'photoUrl', 1000) &&
         isOptString(data, 'jobTitle', 80) &&
         isOptString(data, 'bio', 500) &&
         (!('skills' in data) || isValidStringList(data.skills, 15)) &&
@@ -180,7 +184,7 @@ service cloud.firestore {
         isValidId(data.applicantUid) &&
         isValidString(data.applicantName, 1, 80) &&
         isValidString(data.applicantEmail, 3, 160) &&
-        isOptString(data, 'applicantPhotoUrl', 500) &&
+        isOptString(data, 'applicantPhotoUrl', 1000) &&
         data.status in ['PENDING', 'ACCEPTED', 'REJECTED'] &&
         data.requestedAtMillis is int && data.requestedAtMillis >= 0 &&
         isValidString(data.requestDate, 1, 60) &&
@@ -189,6 +193,20 @@ service cloud.firestore {
         (!('reviewedAtMillis' in data) || (data.reviewedAtMillis is int && data.reviewedAtMillis >= 0)) &&
         isOptString(data, 'reviewNote', 500) &&
         isOptString(data, 'tokenHash', 128);
+    }
+
+    function isValidAiEvaluationConfig(cfg) {
+      return cfg is map &&
+        cfg.enabled is bool &&
+        isOptString(cfg, 'objective', 2000) &&
+        isOptString(cfg, 'expectedOutcome', 2000) &&
+        isOptString(cfg, 'instructions', 3000) &&
+        isOptString(cfg, 'importantNotes', 2000) &&
+        (!('maxScore' in cfg) || (cfg.maxScore is number && cfg.maxScore >= 0 && cfg.maxScore <= 10000)) &&
+        (!('requiredDeliverables' in cfg) || isValidStringList(cfg.requiredDeliverables, 20)) &&
+        (!('criteria' in cfg) || (cfg.criteria is list && cfg.criteria.size() <= 20)) &&
+        (!('referenceDocs' in cfg) || (cfg.referenceDocs is list && cfg.referenceDocs.size() <= 10)) &&
+        (!('referenceDocUrls' in cfg) || isValidImageUrlList(cfg.referenceDocUrls, 10));
     }
 
     function isValidTask(data) {
@@ -219,6 +237,7 @@ service cloud.firestore {
         (!('assignedAtMillis' in data) || (data.assignedAtMillis is int && data.assignedAtMillis >= 0)) &&
         (!('deadlineAtMillis' in data) || (data.deadlineAtMillis is int && data.deadlineAtMillis >= 0)) &&
         (!('maxPoints' in data) || (data.maxPoints is number && data.maxPoints >= 0 && data.maxPoints <= 10000)) &&
+        (!('aiEvaluationConfig' in data) || isValidAiEvaluationConfig(data.aiEvaluationConfig)) &&
         data.archived is bool &&
         (!('approvedAt' in data) || isValidTimestamp(data.approvedAt)) &&
         isOptString(data, 'approvedByUid', 128) &&
@@ -243,6 +262,8 @@ service cloud.firestore {
         (!('submittedAtMillis' in data) || (data.submittedAtMillis is int && data.submittedAtMillis >= 0)) &&
         (!('autoCalculatedPoints' in data) || (data.autoCalculatedPoints is number && data.autoCalculatedPoints >= 0 && data.autoCalculatedPoints <= 10000)) &&
         data.reviewStatus in ['PENDING', 'APPROVED', 'REJECTED', 'CHANGES_REQUESTED'] &&
+        (!('aiEvaluationStatus' in data) || data.aiEvaluationStatus in ['NONE', 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED']) &&
+        isOptString(data, 'aiEvaluationId', 128) &&
         isOptString(data, 'reviewFeedback', 1000) &&
         isOptString(data, 'reviewedByUid', 128) &&
         isOptString(data, 'reviewedByName', 80) &&
@@ -349,7 +370,39 @@ service cloud.firestore {
         isValidString(data.mimeType, 3, 120) &&
         data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 10485760 &&
         isOptString(data, 'previewBase64', 450000) &&
+        isOptString(data, 'storagePath', 500) &&
+        isOptString(data, 'downloadUrl', 1200) &&
+        (!('isReferenceDoc' in data) || data.isReferenceDoc is bool) &&
         isOptString(data, 'submissionId', 128);
+    }
+
+    function isValidAiEvaluationAdminUpdate(next, prev) {
+      return next.teamId == prev.teamId &&
+        next.taskId == prev.taskId &&
+        next.submissionId == prev.submissionId &&
+        next.memberUid == prev.memberUid &&
+        next.status == prev.status &&
+        next.overallScore == prev.overallScore &&
+        next.maxScore == prev.maxScore &&
+        next.summary == prev.summary &&
+        (!('releasedToMember' in next) || next.releasedToMember is bool) &&
+        (!('adminDecision' in next) || next.adminDecision in ['PENDING', 'ACCEPTED', 'OVERRIDDEN', 'REJECTED']) &&
+        (!('adminOverrideScore' in next) || (next.adminOverrideScore is number && next.adminOverrideScore >= 0 && next.adminOverrideScore <= 10000)) &&
+        isOptString(next, 'adminPublicComment', 1500) &&
+        isOptString(next, 'reviewedByUid', 128) &&
+        isOptString(next, 'reviewedByName', 80) &&
+        (!('reviewedAtMillis' in next) || (next.reviewedAtMillis is int && next.reviewedAtMillis >= 0)) &&
+        isValidTimestamp(next.updatedAt) &&
+        next.diff(prev).affectedKeys().hasOnly([
+          'adminDecision',
+          'adminOverrideScore',
+          'adminPublicComment',
+          'releasedToMember',
+          'reviewedByUid',
+          'reviewedByName',
+          'reviewedAtMillis',
+          'updatedAt'
+        ]);
     }
 
     function isValidDailyUpdate(data) {
@@ -450,7 +503,7 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'email', 'timezone', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'photoStoragePath', 'photoMimeType', 'photoSizeBytes', 'photoUpdatedAtMillis', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
         isValidTimestamp(incoming().createdAt) &&
         isValidTimestamp(incoming().updatedAt);
 
@@ -461,7 +514,7 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'photoStoragePath', 'photoMimeType', 'photoSizeBytes', 'photoUpdatedAtMillis', 'phone', 'jobTitle', 'bio', 'skills', 'activeTeamId', 'timezone', 'notificationsEnabled', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -649,13 +702,13 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           isValidTimestamp(incoming().updatedAt) && (
             (isTeamOwner(teamId) &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'photoUrl', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
+             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
             (isTeamAdmin(teamId) &&
              incoming().role == existing().role &&
              existing().role != 'OWNER' &&
              !isTeamDataOwner(teamDoc(teamId)) &&
              (!('ownerUid' in teamDoc(teamId)) ? existing().uid != teamDoc(teamId).adminUid : existing().uid != teamDoc(teamId).ownerUid) &&
-             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
+             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'accountStatus', 'jobTitle', 'bio', 'skills', 'achievements', 'workSamples', 'totalFinalizedPoints', 'updatedAt'])) ||
             (existing().uid == request.auth.uid &&
              incoming().role == existing().role &&
              existing().accountStatus == 'ACTIVE' &&
@@ -797,7 +850,7 @@ service cloud.firestore {
           incoming().createdByUid == request.auth.uid &&
           incoming().status == 'ASSIGNED' &&
           incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'category', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'archived', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['teamId', 'adminUid', 'title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'createdByUid', 'createdByName', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'aiEvaluationConfig', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
           isTeamAdmin(teamId);
@@ -823,7 +876,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'loggedHours', 'blockerReason', 'latestSubmissionSummary', 'updatedAt']) &&
               isValidTask(incoming())) ||
              (isTeamAdmin(teamId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'descriptionImageUrls', 'instructions', 'category', 'tags', 'priority', 'status', 'assigneeUids', 'assigneeNames', 'startDate', 'dueDate', 'dueTime', 'estimatedHours', 'loggedHours', 'progressPercent', 'assignedAtMillis', 'deadlineAtMillis', 'maxPoints', 'aiEvaluationConfig', 'blockerReason', 'cancellationReason', 'latestFeedback', 'latestSubmissionSummary', 'archived', 'approvedAt', 'approvedByUid', 'approvedByName', 'updatedAt']) &&
               isValidTask(incoming())))
           );
 
@@ -851,7 +904,7 @@ service cloud.firestore {
             incoming().memberUid == request.auth.uid &&
             incoming().reviewStatus == 'PENDING' &&
             incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'memberUid', 'memberName', 'assigneeUids', 'revisionNumber', 'workCompleted', 'progressPercent', 'hoursSpent', 'reviewStatus', 'createdAt', 'updatedAt']) &&
-            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'memberUid', 'memberName', 'assigneeUids', 'revisionNumber', 'workCompleted', 'progressPercent', 'explanation', 'challenges', 'blockers', 'nextAction', 'hoursSpent', 'submittedAtMillis', 'autoCalculatedPoints', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'memberUid', 'memberName', 'assigneeUids', 'revisionNumber', 'workCompleted', 'progressPercent', 'explanation', 'challenges', 'blockers', 'nextAction', 'hoursSpent', 'submittedAtMillis', 'autoCalculatedPoints', 'aiEvaluationStatus', 'aiEvaluationId', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'createdAt', 'updatedAt']) &&
             isValidTimestamp(incoming().createdAt) &&
             isValidTimestamp(incoming().updatedAt) &&
             request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids &&
@@ -870,7 +923,7 @@ service cloud.firestore {
             incoming().memberUid == existing().memberUid &&
             incoming().createdAt == existing().createdAt &&
             isValidTimestamp(incoming().updatedAt) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['autoCalculatedPoints', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt']);
+            incoming().diff(existing()).affectedKeys().hasOnly(['autoCalculatedPoints', 'aiEvaluationStatus', 'aiEvaluationId', 'reviewStatus', 'reviewFeedback', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'updatedAt']);
 
           allow delete: if false;
         }
@@ -918,7 +971,7 @@ service cloud.firestore {
             incoming().taskId == taskId &&
             incoming().uploaderUid == request.auth.uid &&
             incoming().keys().hasAll(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'createdAt']) &&
-            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'previewBase64', 'submissionId', 'createdAt']) &&
+            incoming().keys().hasOnly(['teamId', 'taskId', 'adminUid', 'assigneeUids', 'uploaderUid', 'uploaderName', 'fileName', 'mimeType', 'sizeBytes', 'previewBase64', 'storagePath', 'downloadUrl', 'isReferenceDoc', 'submissionId', 'createdAt']) &&
             isValidTimestamp(incoming().createdAt) && (
               isTeamAdmin(teamId) ||
               request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(taskId)).data.assigneeUids
@@ -928,6 +981,74 @@ service cloud.firestore {
           allow delete: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(attachmentId) && (
             isTeamAdmin(teamId) || existing().uploaderUid == request.auth.uid
           );
+        }
+
+        // AI Evaluation results: written strictly by Firebase Cloud Functions (Admin SDK).
+        // Members may read ONLY their own evaluation AFTER Admin marks releasedToMember == true.
+        match /ai_evaluations/{evaluationId} {
+          allow get: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(evaluationId) && (
+            isTeamAdmin(teamId) || (
+              existing().releasedToMember == true &&
+              existing().memberUid == request.auth.uid &&
+              request.auth.uid in existing().assigneeUids
+            )
+          );
+          allow list: if isSignedIn() && (
+            isTeamAdmin(teamId) || (
+              resource.data.releasedToMember == true &&
+              resource.data.memberUid == request.auth.uid &&
+              request.auth.uid in resource.data.assigneeUids
+            )
+          );
+          allow create, delete: if false;
+          allow update: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(taskId) &&
+            isValidId(evaluationId) &&
+            isTeamAdmin(teamId) &&
+            isValidAiEvaluationAdminUpdate(incoming(), existing());
+
+          // Private Admin-only notes: strictly inaccessible to workspace members.
+          match /admin_notes/{noteId} {
+            allow get, list: if isSignedIn() && isValidId(teamId) && isValidId(taskId) && isValidId(evaluationId) && isTeamAdmin(teamId);
+            allow create: if isSignedIn() &&
+              isValidId(teamId) &&
+              isValidId(taskId) &&
+              isValidId(evaluationId) &&
+              isValidId(noteId) &&
+              isTeamAdmin(teamId) &&
+              incoming().teamId == teamId &&
+              incoming().taskId == taskId &&
+              incoming().evaluationId == evaluationId &&
+              incoming().authorUid == request.auth.uid &&
+              isValidString(incoming().authorName, 1, 80) &&
+              isValidString(incoming().note, 1, 3000) &&
+              incoming().keys().hasAll(['teamId', 'taskId', 'evaluationId', 'authorUid', 'authorName', 'note', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['teamId', 'taskId', 'evaluationId', 'authorUid', 'authorName', 'note', 'createdAt', 'updatedAt']) &&
+              isValidTimestamp(incoming().createdAt) &&
+              isValidTimestamp(incoming().updatedAt);
+            allow update: if isSignedIn() &&
+              isValidId(teamId) &&
+              isValidId(taskId) &&
+              isValidId(evaluationId) &&
+              isValidId(noteId) &&
+              isTeamAdmin(teamId) &&
+              incoming().teamId == existing().teamId &&
+              incoming().taskId == existing().taskId &&
+              incoming().evaluationId == existing().evaluationId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().authorUid == request.auth.uid &&
+              isValidString(incoming().authorName, 1, 80) &&
+              isValidString(incoming().note, 1, 3000) &&
+              isValidTimestamp(incoming().updatedAt) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'note', 'updatedAt']);
+            allow delete: if isSignedIn() &&
+              isValidId(teamId) &&
+              isValidId(taskId) &&
+              isValidId(evaluationId) &&
+              isValidId(noteId) &&
+              isTeamAdmin(teamId);
+          }
         }
       }
 

@@ -1,12 +1,60 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    // Profile photos: strictly owner-only write/overwrite/delete; max 5 MB; JPG/JPEG/PNG/WebP
+    match /users/{userId}/profile_photo/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+      allow delete: if request.auth != null
+        && request.auth.uid == userId;
+    }
+
+    // Task description inline images (max 10 MB)
     match /teams/{teamId}/tasks/{taskId}/description_images/{imageFile} {
       allow read: if request.auth != null;
-      allow write: if request.auth != null
+      allow create, update: if request.auth != null
         && request.resource != null
+        && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
+      allow delete: if request.auth != null;
+    }
+
+    // Task proof attachments & PDFs (max 10 MB)
+    match /teams/{teamId}/tasks/{taskId}/attachments/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|audio/.*|video/mp4|application/msword|application/vnd\\.openxmlformats-officedocument\\..*|application/vnd\\.ms-excel|application/zip|application/octet-stream)');
+      allow delete: if request.auth != null;
+    }
+
+    // Admin reference documents for tasks & AI evaluation (max 10 MB)
+    match /teams/{teamId}/tasks/{taskId}/reference_docs/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp)|text/plain|text/markdown|application/msword|application/vnd\\.openxmlformats-officedocument\\..*|application/octet-stream)');
+      allow delete: if request.auth != null;
+    }
+
+    // Voice memo attachments on tasks (max 10 MB)
+    match /teams/{teamId}/tasks/{taskId}/voice_memos/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('audio/.*');
       allow delete: if request.auth != null;
     }
 

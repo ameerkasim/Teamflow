@@ -126,6 +126,9 @@ fun AppUpdateCoordinator() {
                 val downloadResult = GitHubAppUpdater.downloadAndVerifyApk(
                     context = context,
                     info = info,
+                    onVerifying = {
+                        updateStateFlow.value = AppUpdateUiState.Verifying(info = info)
+                    },
                     onProgress = { downloaded, total ->
                         val current = updateStateFlow.value
                         if (current is AppUpdateUiState.Downloading) {

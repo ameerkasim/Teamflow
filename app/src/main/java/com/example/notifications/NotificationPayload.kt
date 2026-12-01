@@ -30,18 +30,25 @@ object FcmPayloadParser {
     const val TYPE_TASK_ASSIGNED = "TASK_ASSIGNED"
     const val TYPE_SUBMISSION_APPROVED = "SUBMISSION_APPROVED"
     const val TYPE_TASK_APPROVED = "TASK_APPROVED"
+    const val TYPE_SUBMISSION_RECEIVED = "SUBMISSION_RECEIVED"
+    const val TYPE_TASK_SUBMITTED = "TASK_SUBMITTED"
 
     const val EXTRA_TEAM_ID = "teamId"
+    const val EXTRA_WORKSPACE_ID = "workspaceId"
     const val EXTRA_TASK_ID = "taskId"
     const val EXTRA_TARGET_ID = "targetId"
     const val EXTRA_TYPE = "type"
+    const val EXTRA_NOTIFICATION_TYPE = "notificationType"
     const val EXTRA_TARGET_TYPE = "targetType"
     const val EXTRA_NOTIFICATION_ID = "notificationId"
 
     fun channelIdForType(type: String?): String {
         return when (type?.trim()?.uppercase()) {
             TYPE_TASK_ASSIGNED -> CHANNEL_ID_ASSIGNMENTS
-            TYPE_SUBMISSION_APPROVED, TYPE_TASK_APPROVED -> CHANNEL_ID_APPROVALS
+            TYPE_SUBMISSION_APPROVED,
+            TYPE_TASK_APPROVED,
+            TYPE_SUBMISSION_RECEIVED,
+            TYPE_TASK_SUBMITTED -> CHANNEL_ID_APPROVALS
             else -> CHANNEL_ID_ALERTS
         }
     }
@@ -51,8 +58,8 @@ object FcmPayloadParser {
         fallbackTitle: String? = null,
         fallbackBody: String? = null
     ): PushNotificationPayload? {
-        val type = data[EXTRA_TYPE]?.trim().orEmpty()
-        val teamId = data[EXTRA_TEAM_ID]?.trim().orEmpty()
+        val type = (data[EXTRA_TYPE] ?: data[EXTRA_NOTIFICATION_TYPE])?.trim().orEmpty()
+        val teamId = (data[EXTRA_TEAM_ID] ?: data[EXTRA_WORKSPACE_ID])?.trim().orEmpty()
         val taskId = (data[EXTRA_TASK_ID] ?: data[EXTRA_TARGET_ID])?.trim().orEmpty()
         val targetType = data[EXTRA_TARGET_TYPE]?.trim().orEmpty().ifBlank { "TASK" }
         val notificationId = data[EXTRA_NOTIFICATION_ID]?.trim().orEmpty()
@@ -88,11 +95,15 @@ object FcmPayloadParser {
     fun extractNavigationTarget(intent: Intent?): NotificationNavigationTarget? {
         if (intent == null) return null
         val extras = intent.extras ?: return null
-        val teamId = extras.getString(EXTRA_TEAM_ID)?.trim().orEmpty()
+        val teamId = (extras.getString(EXTRA_TEAM_ID) ?: extras.getString(EXTRA_WORKSPACE_ID))
+            ?.trim()
+            .orEmpty()
         val taskId = (extras.getString(EXTRA_TASK_ID) ?: extras.getString(EXTRA_TARGET_ID))
             ?.trim()
             .orEmpty()
-        val type = extras.getString(EXTRA_TYPE)?.trim().orEmpty()
+        val type = (extras.getString(EXTRA_TYPE) ?: extras.getString(EXTRA_NOTIFICATION_TYPE))
+            ?.trim()
+            .orEmpty()
         val targetType = extras.getString(EXTRA_TARGET_TYPE)?.trim().orEmpty()
             .ifBlank { if (taskId.isNotBlank()) "TASK" else "" }
         val notificationId = extras.getString(EXTRA_NOTIFICATION_ID)?.trim().orEmpty()

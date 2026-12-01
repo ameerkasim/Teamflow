@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.MemberRole
 import com.example.data.model.UserProfile
 import com.example.data.repository.TeamRepository
+import com.example.ui.components.AppUpdatesSectionCard
 import com.example.ui.components.ConfirmationDialog
 import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.PastelHeroBrush
@@ -320,6 +321,11 @@ fun ProfileAndSettingsScreen(
                     }
                 }
             }
+        }
+
+        // App Updates (GitHub Releases APK Management)
+        item {
+            AppUpdatesSectionCard()
         }
 
         // Sign Out

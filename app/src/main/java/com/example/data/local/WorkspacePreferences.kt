@@ -21,6 +21,7 @@ class WorkspacePreferences(private val context: Context) {
     private fun activeTeamKey(uid: String) = stringPreferencesKey("active_team_id_$uid")
     private fun appDownloadUrlKey(teamId: String) = stringPreferencesKey("app_download_url_$teamId")
     private fun notificationsEnabledKey(uid: String) = booleanPreferencesKey("notifications_enabled_$uid")
+    private fun notifPermissionPromptedKey(uid: String) = booleanPreferencesKey("notif_permission_prompted_$uid")
     private fun lastFcmTokenHashKey(uid: String) = stringPreferencesKey("last_fcm_token_hash_$uid")
 
     fun observeActiveTeamId(uid: String): Flow<String?> {
@@ -83,6 +84,20 @@ class WorkspacePreferences(private val context: Context) {
         val key = notificationsEnabledKey(uid)
         appContext.teamFlowDataStore.edit { prefs ->
             prefs[key] = enabled
+        }
+    }
+
+    suspend fun hasPromptedNotificationPermission(uid: String): Boolean {
+        if (uid.isBlank()) return true
+        val key = notifPermissionPromptedKey(uid)
+        return appContext.teamFlowDataStore.data.firstOrNull()?.get(key) ?: false
+    }
+
+    suspend fun markNotificationPermissionPrompted(uid: String) {
+        if (uid.isBlank()) return
+        val key = notifPermissionPromptedKey(uid)
+        appContext.teamFlowDataStore.edit { prefs ->
+            prefs[key] = true
         }
     }
 
