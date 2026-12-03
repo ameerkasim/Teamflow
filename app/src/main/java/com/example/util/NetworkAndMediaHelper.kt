@@ -98,7 +98,7 @@ object LocalNotificationHelper {
                 },
                 NotificationChannel(
                     CHANNEL_ID,
-                    "TeamFlow Workspace Alerts",
+                    "ISSAC TEAM TASK MANAGEMENT Workspace Alerts",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "Task updates, deadlines, and team announcements"
@@ -178,7 +178,7 @@ object LocalNotificationHelper {
         }
 
         val notification = NotificationCompat.Builder(context, resolvedChannel)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_ttm)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
@@ -237,14 +237,19 @@ object AttachmentHelper {
                 }
             }
 
+            require(sizeBytes <= MAX_UPLOAD_BYTES) {
+                "File exceeds 10 MB limit (${formatSize(sizeBytes)})."
+            }
+
             val sanitizedName = displayName
                 .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
                 .trim()
                 .ifBlank { "file_${System.currentTimeMillis()}" }
                 .take(200)
 
-            val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return Result.failure(IllegalStateException("Could not read selected file."))
+            val rawBytes = resolver.openInputStream(uri)?.use { input ->
+                readStreamBounded(input, MAX_UPLOAD_BYTES)
+            } ?: return Result.failure(IllegalStateException("Could not read selected file."))
             val actualSize = if (sizeBytes > 0L) sizeBytes else rawBytes.size.toLong()
             require(actualSize <= MAX_UPLOAD_BYTES) {
                 "File exceeds 10 MB limit (${formatSize(actualSize)})."
@@ -275,33 +280,68 @@ object AttachmentHelper {
         }
     }
 
+    private fun readStreamBounded(input: java.io.InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            require(total <= maxBytes) {
+                "File exceeds 10 MB limit (${formatSize(total)})."
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun compressImageToBase64(bytes: ByteArray): String? {
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        val maxDim = 900f
-        val scale = minOf(1f, maxDim / maxOf(decoded.width, decoded.height).toFloat())
+        val maxDim = 900
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sampleSize = 1
+        while (
+            bounds.outWidth > 0 && bounds.outHeight > 0 &&
+            ((bounds.outWidth / sampleSize) > maxDim * 2 || (bounds.outHeight / sampleSize) > maxDim * 2)
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val scale = minOf(1f, maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
         val target = if (scale < 1f) {
             Bitmap.createScaledBitmap(
                 decoded,
                 (decoded.width * scale).toInt().coerceAtLeast(1),
                 (decoded.height * scale).toInt().coerceAtLeast(1),
                 true
-            )
+            ).also {
+                if (it !== decoded) decoded.recycle()
+            }
         } else {
             decoded
         }
-        val out = ByteArrayOutputStream()
-        var quality = 78
-        target.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        while (out.size() > 260_000 && quality > 30) {
-            out.reset()
-            quality -= 12
+        return try {
+            val out = ByteArrayOutputStream()
+            var quality = 78
             target.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            while (out.size() > 260_000 && quality > 30) {
+                out.reset()
+                quality -= 12
+                target.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            }
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            target.recycle()
         }
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 
     fun decodeBase64Bitmap(base64: String?): Bitmap? {
         if (base64.isNullOrBlank()) return null
+        if (base64.startsWith("http://", ignoreCase = true) || base64.startsWith("https://", ignoreCase = true)) {
+            return null
+        }
         return try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -324,7 +364,9 @@ object AttachmentHelper {
         if (localCandidate.exists() && localCandidate.length() > 0L) {
             return localCandidate
         }
-        val b64 = attachment.previewBase64 ?: return null
+        val b64 = attachment.previewBase64?.takeIf {
+            !it.startsWith("http://", ignoreCase = true) && !it.startsWith("https://", ignoreCase = true)
+        } ?: return null
         return try {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val cacheDir = File(context.cacheDir, "attachments").apply { mkdirs() }
@@ -339,9 +381,37 @@ object AttachmentHelper {
 
     fun openOrShareAttachment(context: Context, attachment: TaskAttachment, shareOnly: Boolean = false): Result<Unit> {
         val file = resolveAttachmentFile(context, attachment)
-            ?: return Result.failure(
+        if (file == null) {
+            val remoteUrl = attachment.previewBase64?.takeIf {
+                it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+            }
+            if (remoteUrl != null) {
+                return try {
+                    if (shareOnly) {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, attachment.fileName)
+                            putExtra(Intent.EXTRA_TEXT, "${attachment.fileName}\n$remoteUrl")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(share, "Share ${attachment.fileName}").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } else {
+                        val view = Intent(Intent.ACTION_VIEW, Uri.parse(remoteUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(view)
+                    }
+                    Result.success(Unit)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            return Result.failure(
                 IllegalStateException("Full binary for '${attachment.fileName}' exceeds inline storage cache and was uploaded from another device.")
             )
+        }
         return try {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             if (shareOnly) {

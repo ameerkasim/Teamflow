@@ -68,6 +68,7 @@ import com.example.ui.theme.SoftRedContainer
 import com.example.ui.theme.SoftRedText
 import com.example.util.TeamFlowQrFrameAnalyzer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun CameraQrScannerDialog(
@@ -95,11 +96,17 @@ fun CameraQrScannerDialog(
     DisposableEffect(lifecycleOwner) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var boundProvider: ProcessCameraProvider? = null
+        val isDisposed = AtomicBoolean(false)
 
         providerFuture.addListener(
             {
+                if (isDisposed.get() || analysisExecutor.isShutdown) return@addListener
                 try {
                     val cameraProvider = providerFuture.get()
+                    if (isDisposed.get() || analysisExecutor.isShutdown) {
+                        runCatching { cameraProvider.unbindAll() }
+                        return@addListener
+                    }
                     boundProvider = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
@@ -121,10 +128,14 @@ fun CameraQrScannerDialog(
                                 analysisExecutor,
                                 TeamFlowQrFrameAnalyzer(
                                     onValidInviteToken = { token ->
-                                        mainExecutor.execute { onInviteTokenDetected(token) }
+                                        if (!isDisposed.get()) {
+                                            mainExecutor.execute { onInviteTokenDetected(token) }
+                                        }
                                     },
                                     onInvalidQrScanned = { msg ->
-                                        mainExecutor.execute { scannerError = msg }
+                                        if (!isDisposed.get()) {
+                                            mainExecutor.execute { scannerError = msg }
+                                        }
                                     }
                                 )
                             )
@@ -142,19 +153,29 @@ fun CameraQrScannerDialog(
                         preview,
                         imageAnalysis
                     )
+                    if (isDisposed.get()) {
+                        runCatching { camera.cameraControl.enableTorch(false) }
+                        runCatching { cameraProvider.unbindAll() }
+                        return@addListener
+                    }
                     cameraRef = camera
                     hasFlash = camera.cameraInfo.hasFlashUnit()
                 } catch (e: Exception) {
-                    cameraUnavailable = true
-                    scannerError = e.localizedMessage
-                        ?: "Camera scanner is unavailable on this device. Try uploading a QR code image instead."
+                    if (!isDisposed.get()) {
+                        cameraUnavailable = true
+                        scannerError = e.localizedMessage
+                            ?: "Camera scanner is unavailable on this device. Try uploading a QR code image instead."
+                    }
                 }
             },
             mainExecutor
         )
 
         onDispose {
+            isDisposed.set(true)
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            cameraRef = null
+            torchEnabled = false
             runCatching { boundProvider?.unbindAll() }
             analysisExecutor.shutdown()
         }
@@ -233,7 +254,7 @@ fun CameraQrScannerDialog(
                 }
 
                 Text(
-                    text = "Point your camera at a TeamFlow workspace invitation QR code.",
+                    text = "Point your camera at an ISSAC TEAM TASK MANAGEMENT workspace invitation QR code.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText
                 )

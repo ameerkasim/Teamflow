@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,11 +63,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.data.firebase.UiState
 import com.example.data.model.InvitationStatus
 import com.example.data.model.JoinRequestStatus
@@ -133,30 +138,39 @@ fun InvitationAcceptScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("invite_accept_back_button")
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("invite_accept_back_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = PrimaryBlack)
-                    }
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = PrimaryBlack)
+                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                    contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .testTag("invite_brand_logo")
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = "Workspace Invitation",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = PrimaryBlack
                     )
+                    PillBadge(
+                        text = "ISSAC TEAM TASK MANAGEMENT",
+                        containerColor = SoftLavender,
+                        contentColor = SoftLavenderText
+                    )
                 }
-                PillBadge(
-                    text = "TeamFlow",
-                    containerColor = SoftLavender,
-                    contentColor = SoftLavenderText
-                )
             }
 
             when (previewState) {
@@ -488,7 +502,7 @@ fun InvitationAcceptScreen(
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text("Return to TeamFlow")
+                                            Text("Return to ISSAC TEAM TASK MANAGEMENT")
                                         }
                                     }
 
@@ -500,7 +514,7 @@ fun InvitationAcceptScreen(
                                         ) {
                                             Text(
                                                 text = if (lookup.isShareable || lookup.invitedEmail.isBlank()) {
-                                                    "Sign in with Google or create a TeamFlow account before submitting a join request to ${lookup.teamName}."
+                                                    "Sign in with Google or create an ISSAC TEAM TASK MANAGEMENT account before submitting a join request to ${lookup.teamName}."
                                                 } else {
                                                     "Sign in with Google using the invited email address to accept this invitation to ${lookup.teamName}."
                                                 },
@@ -585,7 +599,7 @@ fun InvitationAcceptScreen(
                                                         .fillMaxWidth()
                                                         .height(48.dp)
                                                 ) {
-                                                    Text("Return to TeamFlow")
+                                                    Text("Return to ISSAC TEAM TASK MANAGEMENT")
                                                 }
                                             }
 
@@ -843,7 +857,7 @@ fun JoinByInviteLinkDialog(
                 onSubmitToken(token)
             }.onFailure { err ->
                 errorText = err.localizedMessage
-                    ?: "The selected image does not contain a valid TeamFlow invitation QR code."
+                    ?: "The selected image does not contain a valid ISSAC TEAM TASK MANAGEMENT invitation QR code."
             }
         }
     }
@@ -998,7 +1012,7 @@ fun JoinByInviteLinkDialog(
                 onClick = {
                     val token = InviteTokenHelper.extractTokenFromInput(rawInput)
                     if (token.isNullOrBlank()) {
-                        errorText = "Enter a valid TeamFlow invitation link or token."
+                        errorText = "Enter a valid ISSAC TEAM TASK MANAGEMENT invitation link or token."
                     } else {
                         onSubmitToken(token)
                     }

@@ -447,7 +447,7 @@ fun AppUpdatesSectionCard(
                                 color = PrimaryBlack
                             )
                             Text(
-                                text = "Checking GitHub Releases for the latest TeamFlow APK...",
+                                text = "Checking GitHub Releases for the latest ISSAC TEAM TASK MANAGEMENT APK...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = PrimaryBlack,
                                 modifier = Modifier.testTag("settings_update_checking_text")
@@ -481,7 +481,7 @@ fun AppUpdatesSectionCard(
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "TeamFlow is up to date",
+                                    text = "ISSAC TEAM TASK MANAGEMENT is up to date",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = SoftGreenText
@@ -690,7 +690,7 @@ fun AppUpdatesSectionCard(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = "APK downloaded and verified. Allow TeamFlow to install app updates in Android Settings to continue.",
+                                text = "APK downloaded and verified. Allow ISSAC TEAM TASK MANAGEMENT to install app updates in Android Settings to continue.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SoftOrangeText
                             )
@@ -740,7 +740,7 @@ fun AppUpdatesSectionCard(
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = "APK verified (${current.info.assetName}). Tap Install Update to upgrade TeamFlow without losing workspace data.",
+                                text = "APK verified (${current.info.assetName}). Tap Install Update to upgrade ISSAC TEAM TASK MANAGEMENT without losing workspace data.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SoftGreenText
                             )
@@ -981,7 +981,7 @@ private fun LatestUpdateReleaseDetailsPanel(
     info: AvailableUpdateInfo,
     release: GitHubReleaseInfo
 ) {
-    val releaseTitle = release.name.ifBlank { "TeamFlow ${info.latestVersion}" }
+    val releaseTitle = release.name.ifBlank { "ISSAC TEAM TASK MANAGEMENT ${info.latestVersion}" }
     val formattedDate = GitHubAppUpdater.formatReleaseDate(release.publishedAt)
     val sizeText = GitHubAppUpdater.formatByteSize(info.assetSizeBytes)
     val notesPreview = info.releaseNotes.trim()
@@ -1046,7 +1046,7 @@ fun AppReleaseChangelogDialog(
     onDismiss: () -> Unit
 ) {
     val formattedVersion = VersionComparator.formatDisplayVersion(release.tagName)
-    val releaseTitle = release.name.ifBlank { "TeamFlow $formattedVersion" }
+    val releaseTitle = release.name.ifBlank { "ISSAC TEAM TASK MANAGEMENT $formattedVersion" }
     val formattedDate = GitHubAppUpdater.formatReleaseDate(release.publishedAt)
     val notes = release.body.trim().ifBlank {
         "No detailed release notes were provided for $formattedVersion."

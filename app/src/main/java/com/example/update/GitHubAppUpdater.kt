@@ -118,7 +118,7 @@ object PackageManagerApkVerifier : ApkCompatibilityVerifier {
                 error("Downloaded APK is unsigned or missing signing certificate information.")
             }
             if (archive.signingCertSha256.none { it in installedCertSha256 }) {
-                error("Downloaded APK signature does not match the installed TeamFlow app key.")
+                error("Downloaded APK signature does not match the installed ISSAC TEAM TASK MANAGEMENT app key.")
             }
         }
         archive

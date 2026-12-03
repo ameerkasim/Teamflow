@@ -72,7 +72,7 @@ object InviteTokenHelper {
     }
 
     fun buildInviteEmailSubject(workspaceName: String): String =
-        "TeamFlow Invitation: Join ${workspaceName.ifBlank { "Workspace" }}"
+        "ISSAC TEAM TASK MANAGEMENT Invitation: Join ${workspaceName.ifBlank { "Workspace" }}"
 
     fun buildInviteEmailBody(
         workspaceName: String,
@@ -100,23 +100,23 @@ object InviteTokenHelper {
         return buildString {
             appendLine("Hi ${invitedName.ifBlank { "there" }},")
             appendLine()
-            appendLine("You have been invited to join \"${workspaceName.ifBlank { "TeamFlow Workspace" }}\" on TeamFlow as $roleLabel.")
+            appendLine("You have been invited to join \"${workspaceName.ifBlank { "ISSAC TEAM TASK MANAGEMENT Workspace" }}\" on ISSAC TEAM TASK MANAGEMENT as $roleLabel.")
             appendLine("Invited Google Account: $invitedEmail")
             if (!expiresAtLabel.isNullOrBlank()) {
                 appendLine("Invitation Expires: $expiresAtLabel")
             }
             appendLine()
-            appendLine("1) Download TeamFlow APK:")
+            appendLine("1) Download ISSAC TEAM TASK MANAGEMENT APK:")
             appendLine(effectiveDownloadUrl)
             appendLine()
-            appendLine("2) Join Team (Open directly in the TeamFlow App if installed):")
+            appendLine("2) Join Team (Open directly in the ISSAC TEAM TASK MANAGEMENT App if installed):")
             appendLine(clickableWebLink)
             if (directAppLink != clickableWebLink) {
                 appendLine("Direct App URI: $directAppLink")
             }
             appendLine()
             if (!cleanToken.isNullOrBlank()) {
-                appendLine("After installing and signing in with Google ($invitedEmail), tap the Join Team link above or open TeamFlow -> Join Workspace and paste this link or token:")
+                appendLine("After installing and signing in with Google ($invitedEmail), tap the Join Team link above or open ISSAC TEAM TASK MANAGEMENT -> Join Workspace and paste this link or token:")
                 append(cleanToken)
             } else {
                 append("After installing and signing in with Google ($invitedEmail), tap the Join Team link above to join.")

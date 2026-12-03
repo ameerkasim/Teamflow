@@ -85,7 +85,7 @@ class TaskRepository(
         }
         val taskDao = localDb?.cachedTaskDao()
         val cached = runCatching {
-            taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+            taskDao?.observeTasksForTeamAndUser(teamId, currentUid)?.firstOrNull()?.map { it.toTaskItem() }
         }.getOrNull()
         if (!cached.isNullOrEmpty()) {
             emit(cached)
@@ -102,16 +102,23 @@ class TaskRepository(
                 .map { snapshot ->
                     val tasks = snapshot.toObjects(TaskItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
-                    runCatching {
-                        kotlinx.coroutines.runBlocking {
-                            taskDao?.insertTasks(tasks.map { CachedTaskEntity.fromTaskItem(it) })
-                        }
+                    try {
+                        taskDao?.replaceTasksForTeamAndUser(
+                            teamId = teamId,
+                            cachedForUid = currentUid,
+                            tasks = tasks.map { CachedTaskEntity.fromTaskItem(it, cachedForUid = currentUid) }
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
                     }
                     tasks
                 }
                 .catch { error ->
                     val unwrapped = unwrapFirestoreError(error)
-                    val fallback = taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+                    val fallback = runCatching {
+                        taskDao?.observeTasksForTeamAndUser(teamId, currentUid)?.firstOrNull()?.map { it.toTaskItem() }
+                    }.getOrNull()
                     if (!fallback.isNullOrEmpty()) {
                         emit(fallback)
                     } else {
@@ -122,8 +129,12 @@ class TaskRepository(
                     }
                 }
                 .collect { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            val fallback = taskDao?.observeTasksForTeam(teamId)?.firstOrNull()?.map { it.toTaskItem() }
+            val fallback = runCatching {
+                taskDao?.observeTasksForTeamAndUser(teamId, currentUid)?.firstOrNull()?.map { it.toTaskItem() }
+            }.getOrNull()
             if (!fallback.isNullOrEmpty()) {
                 emit(fallback)
             } else {
@@ -374,8 +385,10 @@ class TaskRepository(
             val updates = buildMap<String, Any> {
                 put("title", cleanTitle)
                 description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(2000)) }
+                    ?: put("description", FieldValue.delete())
                 put("descriptionImageUrls", finalDescriptionImages)
                 instructions?.trim()?.takeIf { it.isNotBlank() }?.let { put("instructions", it.take(2000)) }
+                    ?: put("instructions", FieldValue.delete())
                 put("category", category.trim().ifBlank { "General" }.take(50))
                 put("tags", tags.map { it.trim() }.filter { it.isNotBlank() }.take(10))
                 put("priority", priority.name)
@@ -1813,13 +1826,19 @@ class TaskRepository(
                 val updates = buildMap<String, Any> {
                     put("completedToday", cleanCompleted.take(2000))
                     workInProgress?.trim()?.takeIf { it.isNotBlank() }?.let { put("workInProgress", it.take(2000)) }
+                        ?: put("workInProgress", FieldValue.delete())
                     pendingTasks?.trim()?.takeIf { it.isNotBlank() }?.let { put("pendingTasks", it.take(2000)) }
+                        ?: put("pendingTasks", FieldValue.delete())
                     challenges?.trim()?.takeIf { it.isNotBlank() }?.let { put("challenges", it.take(1000)) }
+                        ?: put("challenges", FieldValue.delete())
                     blockers?.trim()?.takeIf { it.isNotBlank() }?.let { put("blockers", it.take(1000)) }
+                        ?: put("blockers", FieldValue.delete())
                     tomorrowPlan?.trim()?.takeIf { it.isNotBlank() }?.let { put("tomorrowPlan", it.take(1500)) }
+                        ?: put("tomorrowPlan", FieldValue.delete())
                     put("hoursWorked", hoursWorked.coerceIn(0.0, 24.0))
                     put("revisionCount", nextRevision)
                     attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+                        ?: put("attachmentName", FieldValue.delete())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
                 updateRef.update(updates).await()
@@ -1996,6 +2015,14 @@ class TaskRepository(
     ): Result<String> {
         return try {
             val ctx = appContext ?: error("Application context required.")
+            val audioSizeBytes = runCatching {
+                if (localAudioUri.scheme == "file" && !localAudioUri.path.isNullOrBlank()) {
+                    java.io.File(localAudioUri.path!!).length()
+                } else {
+                    ctx.contentResolver.openAssetFileDescriptor(localAudioUri, "r")?.use { it.length } ?: 0L
+                }
+            }.getOrDefault(0L).coerceIn(0L, 10_485_760L)
+
             val downloadUrl = FirebaseStorageHelper.uploadTaskVoiceMemo(
                 context = ctx,
                 teamId = task.teamId,
@@ -2009,7 +2036,7 @@ class TaskRepository(
                 uploaderName = uploaderName,
                 fileName = fileName,
                 mimeType = "audio/3gpp",
-                sizeBytes = 0L,
+                sizeBytes = audioSizeBytes,
                 previewBase64 = downloadUrl
             ).map { downloadUrl }
         } catch (e: CancellationException) {

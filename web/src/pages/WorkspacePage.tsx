@@ -361,7 +361,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               <input
                 type="text"
                 readOnly
-                value={activeShareableInvite.inviteLink}
+                value={(() => {
+                  const raw = extractTokenFromInput(activeShareableInvite.inviteLink);
+                  return raw ? buildWebLinkUrl(raw) : activeShareableInvite.inviteLink;
+                })()}
                 className="w-full rounded-xl border border-[#EBE7E5] bg-white px-3 py-2 text-xs font-mono text-[#171717]"
               />
               <div className="flex flex-wrap items-center gap-2">
@@ -475,7 +478,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               <h3 className="text-sm font-bold text-[#171717]">Workspace Configuration</h3>
               <p className="text-xs text-[#777777]">
                 {isPrivileged
-                  ? 'Changes sync immediately with TeamFlow Android & Web'
+                  ? 'Changes sync immediately with ISSAC TEAM TASK MANAGEMENT Android & Web'
                   : 'Read-only view — Owner/Admin manages workspace settings'}
               </p>
             </div>

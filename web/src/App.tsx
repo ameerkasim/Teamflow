@@ -339,11 +339,13 @@ export function App() {
     return (
       <div className="min-h-screen bg-[#F7F4F3] flex flex-col items-center justify-center gap-3 p-6">
         <img
-          src="/assets/ic_teamflow_emblem.jpg"
-          alt="TeamFlow"
+          src="/assets/issac-ttm-logo.png"
+          alt="ISSAC TEAM TASK MANAGEMENT"
           className="h-14 w-14 rounded-3xl object-cover border border-[#EBE7E5] shadow-sm animate-pulse"
         />
-        <p className="text-sm font-bold text-[#171717]">Connecting to TeamFlow Workspace...</p>
+        <p className="text-sm font-bold text-[#171717]">
+          Connecting to ISSAC TEAM TASK MANAGEMENT Workspace...
+        </p>
       </div>
     );
   }

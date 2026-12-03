@@ -1,5 +1,5 @@
 {
-  "name": "TeamFlow",
+  "name": "ISSAC TTM",
   "description": "Private team management, task assignment, daily progress tracking, approval workflows, and reporting platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

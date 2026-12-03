@@ -76,31 +76,34 @@ export const AuthAndOnboardingPage: React.FC<AuthAndOnboardingPageProps> = ({
           <div className="lg:col-span-6 relative bg-[#171717] text-white p-8 sm:p-10 flex flex-col justify-between min-h-[340px]">
             <img
               src="/assets/img_teamflow_hero.jpg"
-              alt="TeamFlow Workspace"
+              alt="ISSAC TEAM TASK MANAGEMENT Workspace"
               className="absolute inset-0 h-full w-full object-cover opacity-35"
             />
             <div className="relative z-10 flex items-center gap-3">
               <img
-                src="/assets/ic_teamflow_emblem.jpg"
-                alt="TeamFlow"
-                className="h-11 w-11 rounded-2xl object-cover border border-white/20 shadow-md"
+                src="/assets/issac-ttm-logo.png"
+                alt="ISSAC TEAM TASK MANAGEMENT"
+                className="h-11 w-11 shrink-0 rounded-2xl object-cover border border-white/20 shadow-md"
               />
-              <div>
-                <h1 className="text-xl font-extrabold tracking-tight">TeamFlow</h1>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight leading-snug">
+                  ISSAC TEAM TASK MANAGEMENT
+                </h1>
                 <p className="text-xs text-zinc-300">Real-Time Team &amp; Task Workspace</p>
               </div>
             </div>
 
             <div className="relative z-10 space-y-4 my-8">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 backdrop-blur-md px-3 py-1 text-xs font-semibold text-[#C8DE75]">
-                <Sparkles className="h-3.5 w-3.5" /> Synced Live with TeamFlow Android
+                <Sparkles className="h-3.5 w-3.5" /> Synced Live with ISSAC TEAM TASK MANAGEMENT Android
               </span>
               <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight">
                 Manage tasks, reviews, standups, and points across laptop and mobile.
               </h2>
               <p className="text-sm text-zinc-300 leading-relaxed">
-                Sign in with the same Google account you use on the TeamFlow Android app. All
-                workspaces, tasks, approvals, points, and reports update in real time.
+                Sign in with the same Google account you use on the ISSAC TEAM TASK MANAGEMENT
+                Android app. All workspaces, tasks, approvals, points, and reports update in real
+                time.
               </p>
             </div>
 
@@ -127,14 +130,14 @@ export const AuthAndOnboardingPage: React.FC<AuthAndOnboardingPageProps> = ({
           <div className="lg:col-span-6 p-8 sm:p-12 flex flex-col justify-center space-y-6">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-[#3478E8]">
-                TeamFlow Web Portal
+                ISSAC TEAM TASK MANAGEMENT Web Portal
               </p>
               <h3 className="text-2xl font-extrabold text-[#171717] mt-1">
                 Sign in to your workspace
               </h3>
               <p className="text-sm text-[#777777] mt-1.5">
-                Use your Google account to open your existing TeamFlow workspace or create a new
-                one.
+                Use your Google account to open your existing ISSAC TEAM TASK MANAGEMENT workspace
+                or create a new one.
               </p>
             </div>
 
@@ -205,8 +208,8 @@ export const AuthAndOnboardingPage: React.FC<AuthAndOnboardingPageProps> = ({
         <div className="flex items-center justify-between gap-4 border-b border-[#EBE7E5] pb-4">
           <div className="flex items-center gap-3">
             <img
-              src="/assets/ic_teamflow_emblem.jpg"
-              alt="TeamFlow"
+              src="/assets/issac-ttm-logo.png"
+              alt="ISSAC TEAM TASK MANAGEMENT"
               className="h-11 w-11 rounded-2xl object-cover border border-[#EBE7E5]"
             />
             <div>

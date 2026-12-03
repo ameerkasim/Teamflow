@@ -129,7 +129,8 @@ fun TaskCategoryScreen(
         totalHours: Double,
         fileName: String
     ) -> Unit,
-    onShowMessage: (String, Boolean) -> Unit
+    onShowMessage: (String, Boolean) -> Unit,
+    onSystemBackToDashboard: () -> Unit = {}
 ) {
     if (!bundle.isAdmin) {
         TeamFlowEmptyState(
@@ -196,6 +197,10 @@ fun TaskCategoryScreen(
             submissions = taskEvidenceSubmissions[selectedSummary.task.id].orEmpty(),
             attachments = taskEvidenceAttachments[selectedSummary.task.id].orEmpty(),
             onBack = { selectedTaskId = null },
+            onSystemBack = {
+                selectedTaskId = null
+                onSystemBackToDashboard()
+            },
             onReviewSubmission = onReviewSubmission,
             onAdjustMemberPoints = onAdjustMemberPoints,
             onSaveTaskReport = onSaveTaskReport,
@@ -465,9 +470,10 @@ private fun TaskCategoryDetailView(
         totalHours: Double,
         fileName: String
     ) -> Unit,
-    onShowMessage: (String, Boolean) -> Unit
+    onShowMessage: (String, Boolean) -> Unit,
+    onSystemBack: () -> Unit = onBack
 ) {
-    BackHandler { onBack() }
+    BackHandler { onSystemBack() }
 
     val context = LocalContext.current
     val task = summary.task

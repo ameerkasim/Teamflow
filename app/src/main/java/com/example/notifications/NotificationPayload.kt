@@ -63,19 +63,19 @@ object FcmPayloadParser {
         val taskId = (data[EXTRA_TASK_ID] ?: data[EXTRA_TARGET_ID])?.trim().orEmpty()
         val targetType = data[EXTRA_TARGET_TYPE]?.trim().orEmpty().ifBlank { "TASK" }
         val notificationId = data[EXTRA_NOTIFICATION_ID]?.trim().orEmpty()
-        val actorName = data["actorName"]?.trim().orEmpty().ifBlank { "TeamFlow" }
+        val actorName = data["actorName"]?.trim().orEmpty().ifBlank { "ISSAC TEAM TASK MANAGEMENT" }
 
         val defaultTitle = when (type.uppercase()) {
             TYPE_TASK_ASSIGNED -> "New Task Assigned"
             TYPE_SUBMISSION_APPROVED, TYPE_TASK_APPROVED -> "Task Approved"
-            else -> "TeamFlow Update"
+            else -> "ISSAC TEAM TASK MANAGEMENT Update"
         }
         val title = data["title"]?.trim().orEmpty()
             .ifBlank { fallbackTitle?.trim().orEmpty() }
             .ifBlank { defaultTitle }
         val body = (data["body"] ?: data["message"])?.trim().orEmpty()
             .ifBlank { fallbackBody?.trim().orEmpty() }
-            .ifBlank { "Open TeamFlow to view task details." }
+            .ifBlank { "Open ISSAC TEAM TASK MANAGEMENT to view task details." }
 
         if (title.isBlank() && body.isBlank()) return null
 

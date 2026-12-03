@@ -107,7 +107,11 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
   );
   doc.setFontSize(8.5);
   doc.setTextColor(185, 195, 210);
-  doc.text(`Prepared by ${input.generatedByName || 'TeamFlow Admin'}`, margin + 16, y + 58);
+  doc.text(
+    `Prepared by ${input.generatedByName || 'ISSAC TEAM TASK MANAGEMENT Admin'}`,
+    margin + 16,
+    y + 58
+  );
   y += 86;
 
   // Task-specific Category Report vs Standard Workspace Report
@@ -301,7 +305,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     doc.setFontSize(8);
     doc.setTextColor(140, 140, 140);
     doc.text(
-      `TeamFlow Workspace Report • ${input.team.name} • Page ${i} of ${pageCount}`,
+      `ISSAC TEAM TASK MANAGEMENT Workspace Report • ${input.team.name} • Page ${i} of ${pageCount}`,
       margin,
       pageHeight - 20
     );
@@ -312,7 +316,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '')
     .slice(0, 48);
-  const fileName = `teamflow_${safeSlug || 'report'}_${Date.now()}.pdf`;
+  const fileName = `issac_ttm_${safeSlug || 'report'}_${Date.now()}.pdf`;
   doc.save(fileName);
 
   // Also include reference to timestampToMillis so helper isn't orphaned

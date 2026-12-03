@@ -302,7 +302,7 @@ class GitHubAppUpdaterTest {
         composeRule.onNodeWithTag("update_dialog_message")
             .assertIsDisplayed()
             .assertTextContains(
-                "A new version of TeamFlow is available. Update now to get the latest features, improvements and bug fixes."
+                "A new version of ISSAC TEAM TASK MANAGEMENT is available. Update now to get the latest features, improvements and bug fixes."
             )
         composeRule.onNodeWithTag("update_current_version_text").assertTextContains("v1.0")
         composeRule.onNodeWithTag("update_latest_version_text").assertTextContains("v1.1.0")

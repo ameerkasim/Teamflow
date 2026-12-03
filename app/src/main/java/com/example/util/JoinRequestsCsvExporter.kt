@@ -52,7 +52,7 @@ object JoinRequestsCsvExporter {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).apply {
             timeZone = IstTime.timeZone
         }.format(Date(nowMillis))
-        return "teamflow_join_requests_${slug}_$stamp.csv"
+        return "issac_ttm_join_requests_${slug}_$stamp.csv"
     }
 
     fun buildCsvContent(

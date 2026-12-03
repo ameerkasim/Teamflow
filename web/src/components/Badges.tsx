@@ -174,13 +174,13 @@ export const MemberAvatarBadge: React.FC<{
     );
   }
 
-  const palette = AVATAR_PALETTE[colorIndexFor(name || 'TeamFlow')];
+  const palette = AVATAR_PALETTE[colorIndexFor(name || 'Issac TTM')];
   return (
     <div
       className={`${sizeClass} ${palette} rounded-full flex items-center justify-center font-bold tracking-tight border border-white/80 shadow-xs shrink-0 ${className}`}
       title={name}
     >
-      {avatarInitials(name || 'TeamFlow')}
+      {avatarInitials(name || 'Issac TTM')}
     </div>
   );
 };

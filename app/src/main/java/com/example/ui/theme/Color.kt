@@ -15,6 +15,7 @@ val AccentBlue = Color(0xFF3478E8)
 val AccentPurple = Color(0xFFA66BE8)
 val SoftOrange = Color(0xFFF5C99C)
 val SoftBorder = Color(0xFFEBE7E5)
+val MetricCardBorder = Color(0xFFCFC6C1)
 
 // Surface Tints & Derived Text Tokens (High-Contrast Accessible Pairings)
 val SoftSurfaceMuted = Color(0xFFF2EEEC)

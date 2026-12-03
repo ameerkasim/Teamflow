@@ -74,6 +74,8 @@ export interface ResolvedInvitePreview {
 }
 
 const GENERIC_PLACEHOLDER_NAMES = new Set([
+  'issac ttm user',
+  'issac ttm member',
   'teamflow user',
   'teamflow member',
   'member',
@@ -92,7 +94,7 @@ export function resolveAuthenticatedDisplayName(
   if (cleanAuth) return cleanAuth.slice(0, 80);
   const emailPrefix = email?.split('@')[0]?.trim();
   if (emailPrefix) return emailPrefix.slice(0, 80);
-  return 'TeamFlow Member';
+  return 'Issac TTM Member';
 }
 
 export function isGenericOrPlaceholderName(
@@ -116,7 +118,10 @@ export function buildPersonalWorkspaceName(
   email?: string | null
 ): string {
   const resolved = resolveAuthenticatedDisplayName(displayName, email).trim();
-  if (resolved.toLowerCase() === 'teamflow member') {
+  if (
+    resolved.toLowerCase() === 'issac ttm member' ||
+    resolved.toLowerCase() === 'teamflow member'
+  ) {
     return 'Personal Workspace';
   }
   const suffix = resolved.toLowerCase().endsWith('s') ? "' Workspace" : "'s Workspace";
@@ -296,7 +301,7 @@ export async function createNotificationInternal(params: {
     targetType: params.targetType.slice(0, 40),
     targetId: params.targetId.slice(0, 128),
     read: false,
-    actorName: (params.actorName.trim() || 'TeamFlow').slice(0, 80),
+    actorName: (params.actorName.trim() || 'Issac TTM').slice(0, 80),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -438,7 +443,7 @@ export async function ensureUserProfileAndPersonalWorkspace(
       targetType: 'TEAM',
       targetId: personalTeamId,
       targetTitle: personalWorkspaceName,
-      details: `Initialized personal TeamFlow workspace ${personalWorkspaceName}`,
+      details: `Initialized personal Issac TTM workspace ${personalWorkspaceName}`,
     });
   } catch {
     // Non-fatal
@@ -895,7 +900,7 @@ export async function createWorkspace(params: {
     targetType: 'TEAM',
     targetId: teamId,
     targetTitle: cleanName,
-    details: `Created TeamFlow workspace ${cleanName}`,
+    details: `Created Issac TTM workspace ${cleanName}`,
   });
 
   await updateDoc(doc(db, 'users', uid), {
@@ -1451,7 +1456,7 @@ export async function generateShareableWorkspaceInviteLink(params: {
       status: 'PENDING',
       invitedName: 'Shareable Workspace Link',
       tokenHash,
-      inviteLink: webLinkUrl.slice(0, 400),
+      inviteLink: deepLinkUrl.slice(0, 400),
       expiresAtMillis,
       invitedByUid: uid,
       invitedByName: actorName,
@@ -1469,7 +1474,7 @@ export async function generateShareableWorkspaceInviteLink(params: {
       invitedByUid: uid,
       invitedByName: actorName,
       tokenHash,
-      inviteLink: webLinkUrl.slice(0, 400),
+      inviteLink: deepLinkUrl.slice(0, 400),
       expiresAtMillis,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1504,7 +1509,7 @@ export async function generateShareableWorkspaceInviteLink(params: {
     invitedByUid: uid,
     invitedByName: actorName,
     tokenHash,
-    inviteLink: webLinkUrl,
+    inviteLink: deepLinkUrl,
     expiresAtMillis,
   };
 
@@ -2678,7 +2683,7 @@ export async function uploadUserProfilePhoto(
   } else {
     // Initialize user profile if missing
     const email = auth.currentUser?.email || '';
-    const name = auth.currentUser?.displayName || 'TeamFlow User';
+    const name = auth.currentUser?.displayName || 'Issac TTM User';
     await setDoc(userRef, {
       userId,
       displayName: name,

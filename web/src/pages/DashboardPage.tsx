@@ -193,7 +193,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('tasks')}
-            className="rounded-3xl bg-[#F3D9D2] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#F3D9D2] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-[#7C2D12]">
@@ -210,7 +210,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('approvals')}
-            className="rounded-3xl bg-[#F1DCE8] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#F1DCE8] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-[#701A75]">
@@ -227,7 +227,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('daily_updates')}
-            className="rounded-3xl bg-[#E6D9F5] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#E6D9F5] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-[#4C1D95]">
@@ -246,7 +246,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('team')}
-            className="rounded-3xl bg-[#ECF7D4] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#ECF7D4] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider text-[#3F6212]">
@@ -267,7 +267,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('tasks')}
-            className="rounded-3xl bg-[#F3D9D2] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#F3D9D2] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <span className="text-xs font-bold uppercase tracking-wider text-[#7C2D12]">
               Active Tasks
@@ -279,7 +279,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('tasks')}
-            className="rounded-3xl bg-[#ECF7D4] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#ECF7D4] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <span className="text-xs font-bold uppercase tracking-wider text-[#3F6212]">
               Approved
@@ -291,7 +291,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('leaderboard')}
-            className="rounded-3xl bg-[#E6D9F5] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#E6D9F5] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <span className="text-xs font-bold uppercase tracking-wider text-[#4C1D95]">
               My Points
@@ -307,7 +307,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             type="button"
             onClick={onOpenDailyUpdate}
-            className="rounded-3xl bg-[#F1DCE8] p-5 text-left hover:brightness-97 transition"
+            className="rounded-3xl bg-[#F1DCE8] border border-[#C9C0BA] hover:border-[#A89E97] p-5 text-left hover:brightness-97 transition"
           >
             <span className="text-xs font-bold uppercase tracking-wider text-[#701A75]">
               Today&apos;s Standup

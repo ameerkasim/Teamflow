@@ -36,7 +36,7 @@ export function getWebBaseUrl(): string {
 }
 
 export function buildDeepLinkUrl(rawToken: string): string {
-  return `teamflow://invite?token=${encodeURIComponent(rawToken)}`;
+  return `teamflow://invite?token=${encodeURIComponent(rawToken.trim())}`;
 }
 
 export function buildWebLinkUrl(
@@ -46,7 +46,7 @@ export function buildWebLinkUrl(
 ): string {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const trimmedDl = downloadUrl.trim();
-  const base = `${cleanBase}/invite?token=${encodeURIComponent(rawToken)}`;
+  const base = `${cleanBase}/invite?token=${encodeURIComponent(rawToken.trim())}`;
   if (trimmedDl && trimmedDl !== DEFAULT_APP_DOWNLOAD_URL) {
     return `${base}&dl=${encodeURIComponent(trimmedDl)}`;
   }
@@ -59,10 +59,12 @@ export function extractTokenFromInput(input?: string | null): string | null {
 
   try {
     if (trimmed.includes('://')) {
-      // Handle both teamflow://invite?token=... and https://.../invite?token=...
+      // Handle teamflow://invite?token=..., https://.../invite?token=..., and intent://invite?token=...#Intent...
       const normalized = trimmed.startsWith('teamflow://')
         ? trimmed.replace('teamflow://', 'https://teamflow.local/')
-        : trimmed;
+        : trimmed.startsWith('intent://')
+          ? trimmed.replace('intent://', 'https://teamflow.local/')
+          : trimmed;
       const parsed = new URL(normalized);
       const tokenParam = parsed.searchParams.get('token');
       if (tokenParam && tokenParam.trim()) return tokenParam.trim();
@@ -75,7 +77,7 @@ export function extractTokenFromInput(input?: string | null): string | null {
   if (tokenIdx >= 0) {
     const extracted = trimmed
       .slice(tokenIdx + 'token='.length)
-      .split(/[&\s]/)[0]
+      .split(/[&\s#]/)[0]
       .trim();
     if (extracted) {
       try {
@@ -86,7 +88,19 @@ export function extractTokenFromInput(input?: string | null): string | null {
     }
   }
 
-  return /^[A-Za-z0-9\-_]{16,128}$/.test(trimmed) ? trimmed : null;
+  return /^[A-Za-z0-9\-_=]{16,128}$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Generates an Android-compatible TeamFlow QR payload (`teamflow://invite?token=...`).
+ * Both Android's QrCodeScannerHelper/InviteTokenHelper and Android camera deep-link intent filters
+ * accept `teamflow://invite?token=...`, whereas custom Firebase Hosting `.web.app` URLs are rejected
+ * by Android's InviteTokenHelper host allowlist.
+ */
+export function buildQrInvitePayload(input?: string | null): string | null {
+  const token = extractTokenFromInput(input);
+  if (!token) return null;
+  return buildDeepLinkUrl(token);
 }
 
 export function maskEmail(email: string): string {

@@ -579,7 +579,7 @@ fun TeamManagementScreen(
     confirmingPermanentDelete?.let { member ->
         ConfirmationDialog(
             title = "Permanently Delete Team Member?",
-            message = "This action permanently removes ${member.displayName}'s TeamFlow workspace membership and associated eligible team-specific access. Their global Google authentication account will not be deleted. This action cannot be undone.",
+            message = "This action permanently removes ${member.displayName}'s ISSAC TEAM TASK MANAGEMENT workspace membership and associated eligible team-specific access. Their global Google authentication account will not be deleted. This action cannot be undone.",
             confirmLabel = "Permanently Delete",
             isDestructive = true,
             onConfirm = {

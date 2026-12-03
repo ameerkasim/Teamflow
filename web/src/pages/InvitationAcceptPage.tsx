@@ -153,8 +153,8 @@ export const InvitationAcceptPage: React.FC<InvitationAcceptPageProps> = ({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <img
-              src="/assets/ic_teamflow_emblem.jpg"
-              alt="TeamFlow"
+              src="/assets/issac-ttm-logo.png"
+              alt="ISSAC TEAM TASK MANAGEMENT"
               className="h-10 w-10 rounded-2xl object-cover border border-[#EBE7E5]"
             />
             <div>
@@ -162,7 +162,7 @@ export const InvitationAcceptPage: React.FC<InvitationAcceptPageProps> = ({
                 Workspace Invitation
               </p>
               <h1 className="text-lg font-extrabold text-[#171717]">
-                {lookup?.teamName || 'TeamFlow Workspace'}
+                {lookup?.teamName || 'ISSAC TEAM TASK MANAGEMENT Workspace'}
               </h1>
             </div>
           </div>

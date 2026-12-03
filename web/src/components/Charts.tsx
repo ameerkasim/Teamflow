@@ -175,7 +175,7 @@ export const TaskStatusDistributionChart: React.FC<{
 
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
         {rows.map((r) => (
-          <div key={r.label} className="rounded-xl bg-[#F7F4F3] px-3 py-2">
+          <div key={r.label} className="rounded-xl bg-[#F7F4F3] border border-[#CFC6C1] px-3 py-2">
             <div className="flex items-center gap-1.5 text-[11px] text-[#777777] font-medium">
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: r.color }} />
               {r.label}

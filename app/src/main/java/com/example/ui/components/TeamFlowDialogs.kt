@@ -111,6 +111,55 @@ import com.example.util.IstTime
 import com.example.util.PointsCalculator
 import com.example.util.PreparedAttachment
 
+internal data class TaskEditorValidationResult(
+    val error: String? = null,
+    val cleanTitle: String = "",
+    val parsedHours: Double = 0.0,
+    val cleanStartDate: String = "",
+    val cleanDueDate: String = "",
+    val cleanDueTime: String = "18:00",
+    val cleanTags: List<String> = emptyList()
+)
+
+internal fun validateTaskEditorInput(
+    title: String,
+    selectedAssigneeCount: Int,
+    startDate: String,
+    dueDate: String,
+    dueTime: String,
+    estimatedHoursText: String,
+    tagsText: String
+): TaskEditorValidationResult {
+    val cleanTitle = title.trim()
+    val cleanStart = startDate.trim()
+    val cleanDue = dueDate.trim()
+    val cleanTime = dueTime.trim().ifBlank { "18:00" }
+    val rawHoursText = estimatedHoursText.trim()
+    val parsedHours = if (rawHoursText.isBlank()) 0.0 else rawHoursText.toDoubleOrNull()
+    val cleanTags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }
+
+    val error = when {
+        cleanTitle.length !in 2..120 -> "Task title must be 2 to 120 characters."
+        selectedAssigneeCount <= 0 -> "Select at least one active team member."
+        cleanStart.length !in 8..20 -> "Enter a valid start date (YYYY-MM-DD, 8-20 chars)."
+        cleanDue.length !in 8..20 -> "Enter a valid due date (YYYY-MM-DD, 8-20 chars)."
+        cleanTime.length !in 3..12 -> "Enter a valid due time (3-12 chars, e.g. 18:00)."
+        parsedHours == null || parsedHours.isNaN() || parsedHours < 0.0 || parsedHours > 500.0 ->
+            "Estimated hours must be between 0 and 500."
+        cleanTags.size > 10 -> "Enter at most 10 tags."
+        else -> null
+    }
+    return TaskEditorValidationResult(
+        error = error,
+        cleanTitle = cleanTitle,
+        parsedHours = (parsedHours ?: 0.0).coerceIn(0.0, 500.0),
+        cleanStartDate = cleanStart,
+        cleanDueDate = cleanDue,
+        cleanDueTime = cleanTime,
+        cleanTags = cleanTags.take(10)
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskEditorDialog(
@@ -147,18 +196,19 @@ fun TaskEditorDialog(
     var existingImageUrls by rememberSaveable {
         mutableStateOf(initialTask?.descriptionImageUrls ?: emptyList())
     }
-    var capturedPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var capturedPhotoUriStrings by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val capturedPhotoUris = remember(capturedPhotoUriStrings) { capturedPhotoUriStrings.map { Uri.parse(it) } }
+    var pendingCaptureUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val uri = pendingCaptureUri
-        pendingCaptureUri = null
+        val uri = pendingCaptureUriString?.let { Uri.parse(it) }
+        pendingCaptureUriString = null
         if (success && uri != null) {
-            if (existingImageUrls.size + capturedPhotoUris.size < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES) {
-                capturedPhotoUris = capturedPhotoUris + uri
+            if (existingImageUrls.size + capturedPhotoUriStrings.size < FirebaseStorageHelper.MAX_DESCRIPTION_IMAGES) {
+                capturedPhotoUriStrings = capturedPhotoUriStrings + uri.toString()
                 cameraError = null
             }
         }
@@ -167,7 +217,7 @@ fun TaskEditorDialog(
     val launchCameraCapture = {
         FirebaseStorageHelper.createCameraTempImageUri(context)
             .onSuccess { uri ->
-                pendingCaptureUri = uri
+                pendingCaptureUriString = uri.toString()
                 cameraError = null
                 takePictureLauncher.launch(uri)
             }
@@ -353,7 +403,7 @@ fun TaskEditorDialog(
                                                 .clip(CircleShape)
                                                 .background(PrimaryBlack.copy(alpha = 0.78f))
                                                 .clickable {
-                                                    capturedPhotoUris = capturedPhotoUris.filterIndexed { i, _ -> i != idx }
+                                                    capturedPhotoUriStrings = capturedPhotoUriStrings.filterIndexed { i, _ -> i != idx }
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -544,25 +594,31 @@ fun TaskEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cleanTitle = title.trim()
                     val selectedMembers = activeMembers.filter { it.uid in selectedUids }.distinctBy { it.uid }
-                    val est = estimatedHoursText.toDoubleOrNull() ?: 2.0
-                    when {
-                        cleanTitle.length < 2 -> validationError = "Enter a task title (min 2 chars)."
-                        selectedMembers.isEmpty() -> validationError = "Select at least one active team member."
-                        dueDate.trim().length < 8 -> validationError = "Enter a valid due date (YYYY-MM-DD)."
-                        else -> onSave(
-                            cleanTitle,
+                    val validation = validateTaskEditorInput(
+                        title = title,
+                        selectedAssigneeCount = selectedMembers.size,
+                        startDate = startDate,
+                        dueDate = dueDate,
+                        dueTime = dueTime,
+                        estimatedHoursText = estimatedHoursText,
+                        tagsText = tagsText
+                    )
+                    if (validation.error != null) {
+                        validationError = validation.error
+                    } else {
+                        onSave(
+                            validation.cleanTitle,
                             description.ifBlank { null },
                             instructions.ifBlank { null },
-                            category.ifBlank { "General" },
-                            tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                            category.trim().ifBlank { "General" }.take(50),
+                            validation.cleanTags,
                             priority,
                             selectedMembers,
-                            startDate.trim(),
-                            dueDate.trim(),
-                            dueTime.trim().ifBlank { "18:00" },
-                            est,
+                            validation.cleanStartDate,
+                            validation.cleanDueDate,
+                            validation.cleanDueTime,
+                            validation.parsedHours,
                             existingImageUrls,
                             capturedPhotoUris
                         )
@@ -1395,7 +1451,7 @@ fun InviteMemberDialog(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 clipboard?.setPrimaryClip(
-                                    ClipData.newPlainText("TeamFlow Workspace Invitation Link", activeLinkUrl)
+                                    ClipData.newPlainText("ISSAC TEAM TASK MANAGEMENT Workspace Invitation Link", activeLinkUrl)
                                 )
                                 copiedFeedback = true
                             },
@@ -1411,10 +1467,10 @@ fun InviteMemberDialog(
                         }
                         OutlinedButton(
                             onClick = {
-                                val shareText = "Join $workspaceName on TeamFlow! Open this link to request access:\n$activeLinkUrl"
+                                val shareText = "Join $workspaceName on ISSAC TEAM TASK MANAGEMENT! Open this link to request access:\n$activeLinkUrl"
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on TeamFlow")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on ISSAC TEAM TASK MANAGEMENT")
                                     putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
                                 context.startActivity(

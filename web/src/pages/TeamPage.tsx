@@ -43,7 +43,7 @@ import {
 } from '../services/teamService';
 import { buildJoinRequestActivityEvents, buildJoinRequestsCsv } from '../utils/joinRequestActivity';
 import { triggerTextDownload } from '../utils/attachments';
-import { buildDeepLinkUrl, buildWebLinkUrl } from '../utils/inviteTokens';
+import { buildDeepLinkUrl, buildWebLinkUrl, extractTokenFromInput } from '../utils/inviteTokens';
 import { formatMillisIst } from '../utils/istTime';
 import {
   AccountStatusBadge,
@@ -194,7 +194,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
 
   const handleExportCsv = () => {
     const csv = buildJoinRequestsCsv(joinRequests, team.name);
-    triggerTextDownload(`teamflow_${team.id}_join_requests.csv`, csv);
+    triggerTextDownload(`issac_ttm_${team.id}_join_requests.csv`, csv);
     onShowToast('Join requests CSV downloaded.', 'success');
   };
 
@@ -495,9 +495,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const raw = inv.inviteLink.includes('token=')
-                                ? decodeURIComponent(inv.inviteLink.split('token=')[1].split('&')[0])
-                                : '';
+                              const raw = extractTokenFromInput(inv.inviteLink) || '';
                               setQrState({
                                 title: `Invite QR: ${inv.invitedName}`,
                                 webLink: raw ? buildWebLinkUrl(raw) : inv.inviteLink,

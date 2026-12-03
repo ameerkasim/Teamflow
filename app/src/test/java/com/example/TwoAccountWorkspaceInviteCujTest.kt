@@ -1090,4 +1090,30 @@ class TwoAccountWorkspaceInviteCujTest {
         composeRule.waitForIdle()
         assertEquals(1, signInClicks)
     }
+
+    @Test
+    fun `web generated teamflow deep link qr payload with base64url token decodes cleanly on android and hashes identically`() {
+        val webBase64UrlToken = "aB3_dEf9-XyZ1234567890_AbCdEfGhI"
+        val webQrPayload = "teamflow://invite?token=$webBase64UrlToken"
+
+        assertTrue(InviteTokenHelper.isTeamFlowInviteUrl(webQrPayload))
+        assertEquals(webBase64UrlToken, InviteTokenHelper.extractTokenFromQrCode(webQrPayload))
+
+        val webQrBitmap = QrCodeGenerator.generateQrBitmap(webQrPayload, sizePx = 420)
+        assertNotNull(webQrBitmap)
+        val decoded = QrCodeScannerHelper.decodeTeamFlowInviteFromBitmap(webQrBitmap!!)
+        assertTrue(decoded.isSuccess)
+        assertEquals(webBase64UrlToken, decoded.getOrNull())
+
+        val androidHash = InviteTokenHelper.hashToken(decoded.getOrThrow())
+        assertEquals(64, androidHash.length)
+        assertTrue(androidHash.all { it in '0'..'9' || it in 'a'..'f' })
+
+        // Verify Android's strict QR host validation remains unchanged (does not accept arbitrary URLs)
+        assertFalse(
+            InviteTokenHelper.isTeamFlowInviteUrl(
+                "https://gen-lang-client-0654512471.web.app/invite?token=$webBase64UrlToken"
+            )
+        )
+    }
 }

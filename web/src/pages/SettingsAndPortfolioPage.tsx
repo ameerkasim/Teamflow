@@ -247,7 +247,7 @@ export const SettingsProfilePage: React.FC<SettingsProfilePageProps> = ({
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#3478E8] hover:underline"
             >
-              <Smartphone className="h-4 w-4" /> TeamFlow Android Releases
+              <Smartphone className="h-4 w-4" /> ISSAC TEAM TASK MANAGEMENT Android Releases
             </a>
             <button
               type="submit"

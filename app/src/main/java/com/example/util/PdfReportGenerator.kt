@@ -54,7 +54,7 @@ object PdfReportGenerator {
             }
             val titlePaint = Paint().apply {
                 color = Color.WHITE
-                textSize = 18f
+                textSize = 14f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val subHeaderPaint = Paint().apply {
@@ -79,7 +79,7 @@ object PdfReportGenerator {
                 // Branded Top Banner
                 c.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 76f, headerBgPaint)
                 c.drawRect(0f, 76f, PAGE_WIDTH.toFloat(), 79f, goldAccentPaint)
-                c.drawText("TEAMFLOW  •  ${reportType.label.uppercase()}", MARGIN, 30f, titlePaint)
+                c.drawText("ISSAC TEAM TASK MANAGEMENT  •  ${reportType.label.uppercase()}", MARGIN, 30f, titlePaint)
                 c.drawText(
                     "Workspace: ${team.name}  |  Range: $dateRangeLabel",
                     MARGIN,
@@ -95,7 +95,7 @@ object PdfReportGenerator {
 
                 // Footer
                 c.drawLine(MARGIN, PAGE_HEIGHT - 36f, PAGE_WIDTH - MARGIN, PAGE_HEIGHT - 36f, borderPaint)
-                c.drawText("TeamFlow Workspace Report (${team.timezone})", MARGIN, PAGE_HEIGHT - 20f, mutedPaint)
+                c.drawText("ISSAC TEAM TASK MANAGEMENT Workspace Report (${team.timezone})", MARGIN, PAGE_HEIGHT - 20f, mutedPaint)
                 c.drawText("Page $pNum", PAGE_WIDTH - MARGIN - 40f, PAGE_HEIGHT - 20f, mutedPaint)
             }
 
@@ -253,7 +253,7 @@ object PdfReportGenerator {
             putExtra(Intent.EXTRA_SUBJECT, title)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share TeamFlow PDF Report"))
+        context.startActivity(Intent.createChooser(intent, "Share ISSAC TEAM TASK MANAGEMENT PDF Report"))
     }
 
     fun openPdf(context: Context, uri: Uri): Boolean {
@@ -265,7 +265,7 @@ object PdfReportGenerator {
             context.startActivity(intent)
             true
         } catch (_: Exception) {
-            sharePdf(context, uri, "TeamFlow Report")
+            sharePdf(context, uri, "ISSAC TEAM TASK MANAGEMENT Report")
             false
         }
     }
@@ -391,7 +391,7 @@ object PdfReportGenerator {
             }
             val titlePaint = Paint().apply {
                 color = Color.WHITE
-                textSize = 17f
+                textSize = 13.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             val subHeaderPaint = Paint().apply {
@@ -415,7 +415,7 @@ object PdfReportGenerator {
             fun drawHeaderFooter(c: Canvas, pNum: Int) {
                 c.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 76f, headerBgPaint)
                 c.drawRect(0f, 76f, PAGE_WIDTH.toFloat(), 79f, goldAccentPaint)
-                c.drawText("TEAMFLOW  •  TASK CATEGORY REPORT", MARGIN, 29f, titlePaint)
+                c.drawText("ISSAC TEAM TASK MANAGEMENT  •  TASK CATEGORY REPORT", MARGIN, 29f, titlePaint)
                 c.drawText(
                     "Task: ${payload.taskTitle.take(52)}  |  Category: ${payload.category}",
                     MARGIN,
@@ -429,7 +429,7 @@ object PdfReportGenerator {
                     subHeaderPaint
                 )
                 c.drawLine(MARGIN, PAGE_HEIGHT - 36f, PAGE_WIDTH - MARGIN, PAGE_HEIGHT - 36f, borderPaint)
-                c.drawText("TeamFlow Task Report (${team.timezone})", MARGIN, PAGE_HEIGHT - 20f, mutedPaint)
+                c.drawText("ISSAC TEAM TASK MANAGEMENT Task Report (${team.timezone})", MARGIN, PAGE_HEIGHT - 20f, mutedPaint)
                 c.drawText("Page $pNum", PAGE_WIDTH - MARGIN - 40f, PAGE_HEIGHT - 20f, mutedPaint)
             }
 

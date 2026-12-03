@@ -76,7 +76,7 @@ object QrCodeScannerHelper {
         val token = InviteTokenHelper.extractTokenFromQrCode(rawText)
             ?: return Result.failure(
                 IllegalArgumentException(
-                    "This QR code does not contain a valid TeamFlow workspace invitation link."
+                    "This QR code does not contain a valid ISSAC TEAM TASK MANAGEMENT workspace invitation link."
                 )
             )
         return Result.success(token)
@@ -235,7 +235,7 @@ class TeamFlowQrFrameAnalyzer(
                 }
             } else if (nowMs - lastInvalidFeedbackMs >= INVALID_FEEDBACK_THROTTLE_MS) {
                 lastInvalidFeedbackMs = nowMs
-                onInvalidQrScanned("This QR code is not a valid TeamFlow workspace invitation link.")
+                onInvalidQrScanned("This QR code is not a valid ISSAC TEAM TASK MANAGEMENT workspace invitation link.")
             }
         } catch (_: Exception) {
             // Skip malformed camera frames gracefully

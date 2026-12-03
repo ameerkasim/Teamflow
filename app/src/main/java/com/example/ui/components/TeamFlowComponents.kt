@@ -56,6 +56,7 @@ import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentPurple
 import com.example.ui.theme.LimeGreen
 import com.example.ui.theme.LimeGreenText
+import com.example.ui.theme.MetricCardBorder
 import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
@@ -244,9 +245,11 @@ fun KpiMetricCard(
             containerColor = PureWhite,
             disabledContainerColor = PureWhite
         ),
-        border = BorderStroke(1.dp, SoftBorder),
+        border = BorderStroke(1.25.dp, MetricCardBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = modifier.heightIn(min = 104.dp)
+        modifier = modifier
+            .heightIn(min = 104.dp)
+            .testTag("kpi_card_${title.lowercase().replace(' ', '_')}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

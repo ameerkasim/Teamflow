@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { Copy, Download, Link2, Share2, X, Check } from 'lucide-react';
 import { formatMillisIst } from '../utils/istTime';
+import {
+  buildDeepLinkUrl,
+  buildQrInvitePayload,
+  buildWebLinkUrl,
+  extractTokenFromInput,
+} from '../utils/inviteTokens';
 
 interface WorkspaceQrModalProps {
   open: boolean;
@@ -27,19 +33,55 @@ export const WorkspaceQrModal: React.FC<WorkspaceQrModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedWeb, setCopiedWeb] = useState(false);
 
+  const extractedToken = useMemo(
+    () => extractTokenFromInput(deepLink) || extractTokenFromInput(webLink),
+    [deepLink, webLink]
+  );
+
+  const qrPayload = useMemo(
+    () =>
+      (extractedToken ? buildDeepLinkUrl(extractedToken) : null) ||
+      buildQrInvitePayload(deepLink || webLink) ||
+      deepLink ||
+      webLink,
+    [extractedToken, deepLink, webLink]
+  );
+
+  const displayWebLink = useMemo(() => {
+    if (webLink && /^https?:\/\//i.test(webLink)) return webLink;
+    return extractedToken ? buildWebLinkUrl(extractedToken) : webLink;
+  }, [webLink, extractedToken]);
+
+  const effectiveDeepLink = useMemo(
+    () => deepLink || (extractedToken ? buildDeepLinkUrl(extractedToken) : undefined),
+    [deepLink, extractedToken]
+  );
+
   useEffect(() => {
-    if (!open || !webLink) return;
-    QRCode.toDataURL(webLink, {
+    if (!open || !qrPayload) {
+      setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(qrPayload, {
       width: 320,
       margin: 2,
+      errorCorrectionLevel: 'M',
       color: {
         dark: '#171717',
         light: '#FFFFFF',
       },
     })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
-  }, [open, webLink]);
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, qrPayload]);
 
   if (!open) return null;
 
@@ -59,7 +101,7 @@ export const WorkspaceQrModal: React.FC<WorkspaceQrModalProps> = ({
     const a = document.createElement('a');
     a.href = qrDataUrl;
     const slug = workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'workspace';
-    a.download = `teamflow_${slug}_invite_qr.png`;
+    a.download = `issac_ttm_${slug}_invite_qr.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -70,16 +112,16 @@ export const WorkspaceQrModal: React.FC<WorkspaceQrModalProps> = ({
     if (navigator.share) {
       try {
         await navigator.share({
-          title: `Join ${workspaceName} on TeamFlow`,
-          text: `You're invited to join the "${workspaceName}" workspace on TeamFlow:`,
-          url: webLink,
+          title: `Join ${workspaceName} on ISSAC TEAM TASK MANAGEMENT`,
+          text: `You're invited to join the "${workspaceName}" workspace on ISSAC TEAM TASK MANAGEMENT:`,
+          url: displayWebLink,
         });
         return;
       } catch {
         // Fallback to copy
       }
     }
-    await copyText(webLink, 'Invitation link copied to share!');
+    await copyText(displayWebLink, 'Invitation link copied to share!');
   };
 
   return (
@@ -116,7 +158,7 @@ export const WorkspaceQrModal: React.FC<WorkspaceQrModalProps> = ({
             </div>
           )}
           <p className="text-[11px] text-[#777777] mt-3 text-center">
-            Scan with Android camera or TeamFlow App •{' '}
+            Scan with Android camera or ISSAC TEAM TASK MANAGEMENT App •{' '}
             {expiresAtMillis && expiresAtMillis > 0
               ? `Expires ${formatMillisIst(expiresAtMillis)}`
               : 'Shareable workspace link'}
@@ -132,22 +174,22 @@ export const WorkspaceQrModal: React.FC<WorkspaceQrModalProps> = ({
             <input
               type="text"
               readOnly
-              value={webLink}
+              value={displayWebLink}
               className="flex-1 rounded-xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717] font-mono select-all"
             />
             <button
               type="button"
-              onClick={() => copyText(webLink, 'Invitation link copied!')}
+              onClick={() => copyText(displayWebLink, 'Invitation link copied!')}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#171717] text-white px-3.5 py-2 text-xs font-semibold hover:bg-black transition"
             >
               {copiedWeb ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedWeb ? 'Copied' : 'Copy'}
             </button>
           </div>
-          {deepLink && (
+          {effectiveDeepLink && (
             <button
               type="button"
-              onClick={() => copyText(deepLink, 'Android app deep link copied!')}
+              onClick={() => copyText(effectiveDeepLink, 'Android app deep link copied!')}
               className="text-[11px] text-[#3478E8] hover:underline font-medium"
             >
               Copy Android deep link (teamflow://)

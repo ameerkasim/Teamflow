@@ -151,15 +151,17 @@ export const Layout: React.FC<LayoutProps> = ({
   const renderNavList = () => (
     <div className="flex flex-col h-full bg-white border-r border-[#EBE7E5]">
       {/* Brand Header */}
-      <div className="p-5 border-b border-[#EBE7E5] flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <div className="p-5 border-b border-[#EBE7E5] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
           <img
-            src="/assets/ic_teamflow_emblem.jpg"
-            alt="TeamFlow logo"
-            className="h-10 w-10 rounded-2xl object-cover border border-[#EBE7E5] shadow-xs"
+            src="/assets/issac-ttm-logo.png"
+            alt="ISSAC TEAM TASK MANAGEMENT logo"
+            className="h-10 w-10 shrink-0 rounded-2xl object-cover border border-[#EBE7E5] shadow-xs"
           />
-          <div>
-            <h1 className="text-base font-extrabold tracking-tight text-[#171717]">TeamFlow</h1>
+          <div className="min-w-0">
+            <h1 className="text-[13px] leading-snug font-extrabold tracking-tight text-[#171717]">
+              ISSAC TEAM TASK MANAGEMENT
+            </h1>
             <p className="text-[11px] font-medium text-[#777777]">Workspace Sync Web</p>
           </div>
         </div>
@@ -280,7 +282,7 @@ export const Layout: React.FC<LayoutProps> = ({
           className="flex items-center gap-2.5 rounded-2xl bg-[#F7F4F3] hover:bg-[#EBE7E5] px-3 py-2 text-xs font-semibold text-[#525252] transition"
         >
           <Smartphone className="h-4 w-4 text-[#3478E8] shrink-0" />
-          <span className="truncate">Get TeamFlow Android APK</span>
+          <span className="truncate">Get ISSAC TEAM TASK MANAGEMENT Android APK</span>
         </a>
 
         <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#F7F4F3] p-2.5">
@@ -312,7 +314,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
   const activeTitle =
     navItems.find((i) => i.id === activeSection)?.label ||
-    (activeSection === 'portfolio' ? 'Member Portfolio' : 'TeamFlow');
+    (activeSection === 'portfolio' ? 'Member Portfolio' : 'ISSAC TEAM TASK MANAGEMENT');
 
   return (
     <div className="min-h-screen bg-[#F7F4F3] text-[#171717] flex">
@@ -342,12 +344,17 @@ export const Layout: React.FC<LayoutProps> = ({
             >
               <Menu className="h-5 w-5" />
             </button>
+            <img
+              src="/assets/issac-ttm-logo.png"
+              alt="ISSAC TEAM TASK MANAGEMENT"
+              className="h-9 w-9 shrink-0 rounded-xl object-cover border border-[#EBE7E5] shadow-2xs"
+            />
             <div className="min-w-0">
               <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#171717] truncate">
                 {activeTitle}
               </h2>
               <p className="text-xs text-[#777777] truncate">
-                {activeTeam ? activeTeam.name : 'TeamFlow'} • {currentUserEmail}
+                {activeTeam ? activeTeam.name : 'ISSAC TEAM TASK MANAGEMENT'} • {currentUserEmail}
               </p>
             </div>
           </div>

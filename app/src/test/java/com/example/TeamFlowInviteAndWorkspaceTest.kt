@@ -201,7 +201,7 @@ class TeamFlowInviteAndWorkspaceTest {
         val customDownload = "https://releases.teamflow.example.com/teamflow.apk"
 
         val subject = InviteTokenHelper.buildInviteEmailSubject("Product Studio")
-        assertEquals("TeamFlow Invitation: Join Product Studio", subject)
+        assertEquals("ISSAC TEAM TASK MANAGEMENT Invitation: Join Product Studio", subject)
 
         val body = InviteTokenHelper.buildInviteEmailBody(
             workspaceName = "Product Studio",
@@ -259,9 +259,9 @@ class TeamFlowInviteAndWorkspaceTest {
             appDownloadUrl = InviteTokenHelper.DEFAULT_APP_DOWNLOAD_URL
         )
 
-        assertTrue(body.contains("1) Download TeamFlow APK:"))
+        assertTrue(body.contains("1) Download ISSAC TEAM TASK MANAGEMENT APK:"))
         assertTrue(body.contains("https://github.com/ameerkasim/Teamflow/releases/tag/v1.0"))
-        assertTrue(body.contains("2) Join Team (Open directly in the TeamFlow App if installed):"))
+        assertTrue(body.contains("2) Join Team (Open directly in the ISSAC TEAM TASK MANAGEMENT App if installed):"))
         assertTrue(body.contains("https://teamflow.app/invite?token=$token"))
     }
 
@@ -297,11 +297,15 @@ class TeamFlowInviteAndWorkspaceTest {
             TeamRepository.resolveAuthenticatedDisplayName("   ", "marcus.chen@example.com")
         )
         assertEquals(
-            "TeamFlow Member",
+            "Issac TTM Member",
             TeamRepository.resolveAuthenticatedDisplayName(null, null)
         )
 
         // Placeholder profile names yield to authenticated Google displayName, while custom user edits stay intact
+        assertEquals(
+            "Amina Rahman",
+            TeamRepository.resolveEffectiveDisplayName("Issac TTM User", "Amina Rahman", "amina@example.com")
+        )
         assertEquals(
             "Amina Rahman",
             TeamRepository.resolveEffectiveDisplayName("TeamFlow User", "Amina Rahman", "amina@example.com")

@@ -1,0 +1,259 @@
+package com.example
+
+import android.app.Activity
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.view.ContextThemeWrapper
+import androidx.core.content.ContextCompat
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.auth.findActivity
+import com.example.data.local.CachedTaskEntity
+import com.example.data.local.TeamFlowLocalDatabase
+import com.example.data.model.TaskAttachment
+import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.TaskStatus
+import com.example.ui.components.validateTaskEditorInput
+import com.example.util.AttachmentHelper
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AuditBugFixesRegressionTest {
+
+    @Test
+    fun `cached task dao isolates cache by user and prunes deleted tasks`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TeamFlowLocalDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.cachedTaskDao()
+            val task1 = TaskItem(id = "t1", teamId = "team_1", title = "Audit Task 1", status = TaskStatus.ASSIGNED.name)
+            val task2 = TaskItem(id = "t2", teamId = "team_1", title = "Audit Task 2", status = TaskStatus.IN_PROGRESS.name)
+
+            dao.replaceTasksForTeamAndUser(
+                teamId = "team_1",
+                cachedForUid = "uid_admin",
+                tasks = listOf(
+                    CachedTaskEntity.fromTaskItem(task1, cachedForUid = "uid_admin"),
+                    CachedTaskEntity.fromTaskItem(task2, cachedForUid = "uid_admin")
+                )
+            )
+
+            assertEquals(2, dao.getTasksForTeamAndUser("team_1", "uid_admin").size)
+            assertTrue(dao.getTasksForTeamAndUser("team_1", "uid_other_member").isEmpty())
+
+            // Simulate task2 deletion in Firestore
+            dao.replaceTasksForTeamAndUser(
+                teamId = "team_1",
+                cachedForUid = "uid_admin",
+                tasks = listOf(CachedTaskEntity.fromTaskItem(task1, cachedForUid = "uid_admin"))
+            )
+            val remaining = dao.getTasksForTeamAndUser("team_1", "uid_admin")
+            assertEquals(1, remaining.size)
+            assertEquals("t1", remaining.first().id)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `cached task entity preserves multiple description image urls containing commas`() {
+        val url1 = "https://firebasestorage.googleapis.com/v0/b/app/o/a%2Cb.jpg?alt=media&token=abc,123"
+        val url2 = "https://firebasestorage.googleapis.com/v0/b/app/o/second.png?alt=media&token=xyz"
+        val original = TaskItem(
+            id = "t_multi_url",
+            teamId = "team_1",
+            title = "Multi Photo Task",
+            priority = TaskPriority.MEDIUM.name,
+            status = TaskStatus.ASSIGNED.name,
+            descriptionImageUrls = listOf(url1, url2)
+        )
+
+        val restored = CachedTaskEntity.fromTaskItem(original, cachedForUid = "u1").toTaskItem()
+        assertEquals(listOf(url1, url2), restored.descriptionImageUrls)
+    }
+
+    @Test
+    fun `attachment helper handles remote voice memo urls without base64 crash`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val voiceUrl = "https://firebasestorage.googleapis.com/v0/b/app/o/memo.3gp?alt=media"
+        val attachment = TaskAttachment(
+            id = "att_voice_1",
+            taskId = "task_1",
+            teamId = "team_1",
+            fileName = "voice_memo_1.3gp",
+            mimeType = "audio/3gpp",
+            sizeBytes = 2048L,
+            previewBase64 = voiceUrl
+        )
+
+        assertNull(AttachmentHelper.decodeBase64Bitmap(voiceUrl))
+        assertNull(AttachmentHelper.resolveAttachmentFile(context, attachment))
+
+        val viewResult = AttachmentHelper.openOrShareAttachment(context, attachment, shareOnly = false)
+        assertTrue(viewResult.isSuccess)
+        val appShadow = shadowOf(context as Application)
+        val viewIntent = appShadow.nextStartedActivity
+        assertNotNull(viewIntent)
+        assertEquals(Intent.ACTION_VIEW, viewIntent.action)
+        assertEquals(Uri.parse(voiceUrl), viewIntent.data)
+
+        val shareResult = AttachmentHelper.openOrShareAttachment(context, attachment, shareOnly = true)
+        assertTrue(shareResult.isSuccess)
+        val shareChooser = appShadow.nextStartedActivity
+        assertNotNull(shareChooser)
+        assertEquals(Intent.ACTION_CHOOSER, shareChooser.action)
+    }
+
+    @Test
+    fun `attachment helper rejects streams over 10MB limit before exhausting memory`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val authority = "com.example.test.oversize"
+        Robolectric.buildContentProvider(OversizeFakeProvider::class.java).create(authority)
+
+        val uri = Uri.parse("content://$authority/huge.pdf")
+        val result = AttachmentHelper.prepareFromUri(context, uri)
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()?.message.orEmpty()
+        assertTrue(message.contains("10 MB"))
+    }
+
+    @Test
+    fun `validateTaskEditorInput enforces firestore task schema constraints`() {
+        val valid = validateTaskEditorInput(
+            title = "  Ship Release Build  ",
+            selectedAssigneeCount = 2,
+            startDate = "2026-12-01",
+            dueDate = "2026-12-05",
+            dueTime = "",
+            estimatedHoursText = "8.5",
+            tagsText = "android, release, qa"
+        )
+        assertNull(valid.error)
+        assertEquals("Ship Release Build", valid.cleanTitle)
+        assertEquals("18:00", valid.cleanDueTime)
+        assertEquals(8.5, valid.parsedHours, 0.001)
+        assertEquals(listOf("android", "release", "qa"), valid.cleanTags)
+
+        assertNotNull(
+            validateTaskEditorInput("A", 1, "2026-12-01", "2026-12-05", "18:00", "2", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 0, "2026-12-01", "2026-12-05", "18:00", "2", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026", "2026-12-05", "18:00", "2", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026-12-01", "2026-12", "18:00", "2", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026-12-01", "2026-12-05", "9", "2", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026-12-01", "2026-12-05", "18:00", "-1", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026-12-01", "2026-12-05", "18:00", "501", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput("Valid", 1, "2026-12-01", "2026-12-05", "18:00", "abc", "").error
+        )
+        assertNotNull(
+            validateTaskEditorInput(
+                "Valid",
+                1,
+                "2026-12-01",
+                "2026-12-05",
+                "18:00",
+                "2",
+                "1,2,3,4,5,6,7,8,9,10,11"
+            ).error
+        )
+    }
+
+    @Test
+    fun `findActivity unwraps nested ContextWrapper and returns null for application context`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+        val themed = ContextThemeWrapper(activity, android.R.style.Theme_Material_Light)
+        val nested = ContextWrapper(themed)
+
+        assertSame(activity, nested.findActivity())
+        assertNull(ApplicationProvider.getApplicationContext<Context>().findActivity())
+    }
+
+    @Test
+    fun `manifest default notification icon uses monochrome vector drawable`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_notification_ttm))
+
+        val appInfo = context.packageManager.getApplicationInfo(
+            context.packageName,
+            PackageManager.GET_META_DATA
+        )
+        val iconRes = appInfo.metaData.getInt("com.google.firebase.messaging.default_notification_icon")
+        assertEquals(R.drawable.ic_notification_ttm, iconRes)
+    }
+
+    class OversizeFakeProvider : ContentProvider() {
+        override fun onCreate(): Boolean = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
+                addRow(arrayOf<Any>("huge.pdf", 11L * 1024L * 1024L))
+            }
+        }
+
+        override fun getType(uri: Uri): String = "application/pdf"
+
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+
+        override fun update(
+            uri: Uri,
+            values: ContentValues?,
+            selection: String?,
+            selectionArgs: Array<out String>?
+        ): Int = 0
+
+        override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor? {
+            return null
+        }
+
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+            return null
+        }
+    }
+}

@@ -279,7 +279,7 @@ fun WorkspaceScreen(
                 adminMembers = adminMembers,
                 onCopyWorkspaceId = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("TeamFlow Workspace ID", team.id))
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("ISSAC TEAM TASK MANAGEMENT Workspace ID", team.id))
                     onNotifyMessage("Workspace ID copied")
                 },
                 onOpenInviteModal = if (bundle.isAdmin) ({ showInviteDialog = true }) else null
@@ -617,7 +617,7 @@ fun WorkspaceScreen(
     confirmingPermanentDelete?.let { member ->
         ConfirmationDialog(
             title = "Permanently Delete Team Member?",
-            message = "This action permanently removes ${member.displayName}'s TeamFlow workspace membership and associated eligible team-specific access. Their global Google authentication account will not be deleted. This action cannot be undone.",
+            message = "This action permanently removes ${member.displayName}'s ISSAC TEAM TASK MANAGEMENT workspace membership and associated eligible team-specific access. Their global Google authentication account will not be deleted. This action cannot be undone.",
             confirmLabel = "Permanently Delete",
             isDestructive = true,
             onConfirm = {
@@ -791,7 +791,7 @@ private fun WorkspaceHeroOverviewCard(
                             )
                             Text(
                                 text = team.description?.takeIf { it.isNotBlank() }
-                                    ?: "Private TeamFlow workspace & accountability hub",
+                                    ?: "Private ISSAC TEAM TASK MANAGEMENT workspace & accountability hub",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = PrimaryBlack.copy(alpha = 0.78f),
                                 maxLines = 2,

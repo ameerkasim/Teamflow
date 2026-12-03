@@ -62,7 +62,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.auth.onGoogleSignInClicked
@@ -121,7 +124,7 @@ fun AuthScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_teamflow_hero),
-                    contentDescription = "TeamFlow workspace banner",
+                    contentDescription = "ISSAC TEAM TASK MANAGEMENT workspace banner",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -141,24 +144,44 @@ fun AuthScreen(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        color = LimeGreen,
-                        shape = RoundedCornerShape(50)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "PRIVATE WORKSPACE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = LimeGreenText,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                            contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .testTag("auth_brand_logo")
                         )
+                        Surface(
+                            color = LimeGreen,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "PRIVATE WORKSPACE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = LimeGreenText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                     Text(
-                        text = "TeamFlow",
-                        style = MaterialTheme.typography.displayLarge,
-                        color = PureWhite
+                        text = "ISSAC TEAM TASK MANAGEMENT",
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 21.sp,
+                            lineHeight = 26.sp
+                        ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = PureWhite,
+                        modifier = Modifier.testTag("auth_brand_title")
                     )
                     Text(
                         text = "Tasks, daily updates, approvals, and PDF reports for focused small teams.",
@@ -409,18 +432,33 @@ fun WorkspaceOnboardingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Welcome, $userName",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = PrimaryBlack
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                                contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .testTag("onboarding_brand_logo")
                             )
-                            Text(
-                                text = userEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PrimaryBlack.copy(alpha = 0.76f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Welcome, $userName",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PrimaryBlack
+                                )
+                                Text(
+                                    text = userEmail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = PrimaryBlack.copy(alpha = 0.76f)
+                                )
+                            }
                         }
                         TextButton(onClick = onSignOut, shape = TeamFlowButtonShape) {
                             Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = "Sign out", tint = PrimaryBlack)
@@ -607,7 +645,13 @@ fun WorkspaceOnboardingScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text("Launch TeamFlow Workspace", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Launch ISSAC TEAM TASK MANAGEMENT Workspace",
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

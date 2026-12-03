@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Assignment
@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.EditCalendar
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Group
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
@@ -86,16 +85,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
 import com.example.data.auth.attemptAutoSignIn
 import com.example.data.auth.authStateFlow
 import com.example.data.auth.onGoogleSignInClicked
@@ -225,9 +228,18 @@ fun TeamFlowApp(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                    contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .testTag("loading_brand_logo")
+                )
                 CircularProgressIndicator(color = PrimaryBlack)
                 Text(
-                    "Opening TeamFlow...",
+                    "Opening ISSAC TEAM TASK MANAGEMENT...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SecondaryText
                 )
@@ -383,17 +395,36 @@ private fun AuthenticatedTeamFlowShell(
     ) { }
     var notificationPrompted by rememberSaveable(user.uid) { mutableStateOf(false) }
 
-    LaunchedEffect(user.uid, pendingInviteToken) {
-        viewModel.syncProfileAndWorkspaceOnSignIn(
-            user = user,
-            autoCreatePersonalWorkspace = pendingInviteToken.isNullOrBlank()
-        )
-    }
-
     val isOnline by NetworkMonitor.observeIsOnline(context)
         .collectAsStateWithLifecycle(initialValue = true)
     val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val teamsState by viewModel.teamsState.collectAsStateWithLifecycle()
+
+    var hasEnsuredProfile by rememberSaveable(user.uid) { mutableStateOf(false) }
+    var hasAutoWorkspaceChecked by rememberSaveable(user.uid) { mutableStateOf(false) }
+    LaunchedEffect(user.uid, pendingInviteToken, teamsState) {
+        val currentTeams = (teamsState as? UiState.Success)?.data
+        val hasPendingToken = !pendingInviteToken.isNullOrBlank()
+        if (!hasPendingToken) {
+            if (!hasAutoWorkspaceChecked && (currentTeams == null || currentTeams.isEmpty())) {
+                hasEnsuredProfile = true
+                hasAutoWorkspaceChecked = true
+                viewModel.syncProfileAndWorkspaceOnSignIn(
+                    user = user,
+                    autoCreatePersonalWorkspace = true
+                )
+            } else if (!currentTeams.isNullOrEmpty()) {
+                hasEnsuredProfile = true
+                hasAutoWorkspaceChecked = true
+            }
+        } else if (!hasEnsuredProfile) {
+            hasEnsuredProfile = true
+            viewModel.syncProfileAndWorkspaceOnSignIn(
+                user = user,
+                autoCreatePersonalWorkspace = false
+            )
+        }
+    }
     val pendingInvites by viewModel.pendingInvitesState.collectAsStateWithLifecycle()
     val workspaceState by viewModel.workspaceState.collectAsStateWithLifecycle()
     val taskDetailState by viewModel.taskDetailState.collectAsStateWithLifecycle()
@@ -704,6 +735,14 @@ private fun WorkspaceMainScaffold(
                     selectedTaskId = null
                     viewModel.selectTask(null)
                 },
+                onSystemBack = {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    adminSection = AdminNavSection.DASHBOARD
+                    showMemberWorkspace = false
+                    showMemberLeaderboard = false
+                    memberTab = MemberNavTab.HOME
+                },
                 onEditTask = { task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est, existingImgs, pendingUris ->
                     viewModel.updateTaskByAdmin(
                         task,
@@ -773,6 +812,12 @@ private fun WorkspaceMainScaffold(
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isExpandedScreen = maxWidth >= 840.dp
+            AdminWorkspaceBackHandlers(
+                currentSection = adminSection,
+                isDrawerOpen = !isExpandedScreen && drawerState.isOpen,
+                onCloseDrawer = { scope.launch { drawerState.close() } },
+                onReturnToDashboard = { adminSection = AdminNavSection.DASHBOARD }
+            )
 
             val drawerContent: @Composable () -> Unit = {
                 Column(
@@ -789,26 +834,29 @@ private fun WorkspaceMainScaffold(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                            contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(PeachPinkBrush),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Layers,
-                                contentDescription = "TeamFlow",
-                                tint = PrimaryBlack,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                                .testTag("sidebar_brand_logo")
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "TeamFlow",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "ISSAC TEAM TASK MANAGEMENT",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 17.sp,
+                                    letterSpacing = (-0.1).sp
+                                ),
                                 fontWeight = FontWeight.Bold,
-                                color = PrimaryBlack
+                                color = PrimaryBlack,
+                                maxLines = 2,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("sidebar_brand_title")
                             )
                             Text(
                                 text = effectiveName,
@@ -922,20 +970,34 @@ private fun WorkspaceMainScaffold(
                                     }
                                 },
                                 title = {
-                                    Column {
-                                        Text(
-                                            text = adminSection.label,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PrimaryBlack
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                                            contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .testTag("admin_topbar_brand_logo")
                                         )
-                                        Text(
-                                            text = bundle.team.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = SecondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column {
+                                            Text(
+                                                text = adminSection.label,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PrimaryBlack
+                                            )
+                                            Text(
+                                                text = bundle.team.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SecondaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 },
                                 actions = {
@@ -1037,6 +1099,9 @@ private fun WorkspaceMainScaffold(
                                 },
                                 onShowMessage = { msg, isErr ->
                                     viewModel.showFeedback(msg, isErr)
+                                },
+                                onSystemBackToDashboard = {
+                                    adminSection = AdminNavSection.DASHBOARD
                                 }
                             )
 
@@ -1297,11 +1362,16 @@ private fun WorkspaceMainScaffold(
         }
     } else {
         // Member Mobile-First Bottom Navigation Architecture
-        if (showMemberWorkspace) {
-            BackHandler { showMemberWorkspace = false }
-        } else if (showMemberLeaderboard) {
-            BackHandler { showMemberLeaderboard = false }
-        }
+        MemberWorkspaceBackHandlers(
+            currentTab = memberTab,
+            showMemberWorkspace = showMemberWorkspace,
+            showMemberLeaderboard = showMemberLeaderboard,
+            onReturnToHome = {
+                showMemberWorkspace = false
+                showMemberLeaderboard = false
+                memberTab = MemberNavTab.HOME
+            }
+        )
         Scaffold(
             containerColor = SoftBackground,
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -1340,24 +1410,38 @@ private fun WorkspaceMainScaffold(
                             }
                         },
                         title = {
-                            Column {
-                                Text(
-                                    text = when {
-                                        showMemberWorkspace -> "Workspace"
-                                        showMemberLeaderboard -> "Leaderboard"
-                                        else -> memberTab.label
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PrimaryBlack
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_issac_ttm_logo),
+                                    contentDescription = "ISSAC TEAM TASK MANAGEMENT official logo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .testTag("member_topbar_brand_logo")
                                 )
-                                Text(
-                                    text = bundle.team.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SecondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column {
+                                    Text(
+                                        text = when {
+                                            showMemberWorkspace -> "Workspace"
+                                            showMemberLeaderboard -> "Leaderboard"
+                                            else -> memberTab.label
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack
+                                    )
+                                    Text(
+                                        text = bundle.team.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SecondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         },
                         actions = {
@@ -1547,10 +1631,12 @@ private fun WorkspaceMainScaffold(
                             containerColor = PureWhite,
                             contentColor = PrimaryBlack,
                             indicator = { tabPositions ->
-                                TabRowDefaults.SecondaryIndicator(
-                                    modifier = Modifier.tabIndicatorOffset(tabPositions[memberAlertsSubTab]),
-                                    color = PrimaryBlack
-                                )
+                                tabPositions.getOrNull(memberAlertsSubTab)?.let { pos ->
+                                    TabRowDefaults.SecondaryIndicator(
+                                        modifier = Modifier.tabIndicatorOffset(pos),
+                                        color = PrimaryBlack
+                                    )
+                                }
                             },
                             divider = { HorizontalDivider(color = SoftBorder) }
                         ) {
@@ -1601,10 +1687,12 @@ private fun WorkspaceMainScaffold(
                             containerColor = PureWhite,
                             contentColor = PrimaryBlack,
                             indicator = { tabPositions ->
-                                TabRowDefaults.SecondaryIndicator(
-                                    modifier = Modifier.tabIndicatorOffset(tabPositions[memberProfileSubTab]),
-                                    color = PrimaryBlack
-                                )
+                                tabPositions.getOrNull(memberProfileSubTab)?.let { pos ->
+                                    TabRowDefaults.SecondaryIndicator(
+                                        modifier = Modifier.tabIndicatorOffset(pos),
+                                        color = PrimaryBlack
+                                    )
+                                }
                             },
                             divider = { HorizontalDivider(color = SoftBorder) }
                         ) {
@@ -1751,3 +1839,34 @@ private fun WorkspaceMainScaffold(
         )
     }
 }
+
+@Composable
+internal fun AdminWorkspaceBackHandlers(
+    currentSection: AdminNavSection,
+    isDrawerOpen: Boolean,
+    onCloseDrawer: () -> Unit,
+    onReturnToDashboard: () -> Unit
+) {
+    BackHandler(enabled = currentSection != AdminNavSection.DASHBOARD) {
+        onReturnToDashboard()
+    }
+    // Placed after section BackHandler so an open navigation drawer is always dismissed first.
+    BackHandler(enabled = isDrawerOpen) {
+        onCloseDrawer()
+    }
+}
+
+@Composable
+internal fun MemberWorkspaceBackHandlers(
+    currentTab: MemberNavTab,
+    showMemberWorkspace: Boolean,
+    showMemberLeaderboard: Boolean,
+    onReturnToHome: () -> Unit
+) {
+    BackHandler(
+        enabled = showMemberWorkspace || showMemberLeaderboard || currentTab != MemberNavTab.HOME
+    ) {
+        onReturnToHome()
+    }
+}
+

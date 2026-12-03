@@ -77,7 +77,7 @@ object QrCodeGenerator {
             .replace(Regex("[^A-Za-z0-9_-]"), "_")
             .take(28)
             .ifBlank { "workspace" }
-        return "teamflow_qr_${safeTitle}.png"
+        return "issac_ttm_qr_${safeTitle}.png"
     }
 
     fun writeQrBitmapToUri(context: Context, uri: Uri, bitmap: Bitmap): Result<Unit> = runCatching {
@@ -96,11 +96,11 @@ object QrCodeGenerator {
         bitmap: Bitmap
     ): Boolean {
         val safeTitle = workspaceName.ifBlank { "Workspace" }
-        val shareText = "Scan this QR code or open the link to join $safeTitle on TeamFlow:\n$inviteUrl"
+        val shareText = "Scan this QR code or open the link to join $safeTitle on ISSAC TEAM TASK MANAGEMENT:\n$inviteUrl"
         return runCatching {
             val attachmentsDir = File(context.cacheDir, "attachments").apply { mkdirs() }
             val safeFileSlug = safeTitle.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { "workspace" }
-            val qrFile = File(attachmentsDir, "teamflow_qr_${safeFileSlug}.png")
+            val qrFile = File(attachmentsDir, "issac_ttm_qr_${safeFileSlug}.png")
             FileOutputStream(qrFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
@@ -112,7 +112,7 @@ object QrCodeGenerator {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Join $safeTitle on TeamFlow")
+                putExtra(Intent.EXTRA_SUBJECT, "Join $safeTitle on ISSAC TEAM TASK MANAGEMENT")
                 putExtra(Intent.EXTRA_TEXT, shareText)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -122,7 +122,7 @@ object QrCodeGenerator {
             runCatching {
                 val textIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Join $safeTitle on TeamFlow")
+                    putExtra(Intent.EXTRA_SUBJECT, "Join $safeTitle on ISSAC TEAM TASK MANAGEMENT")
                     putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(Intent.createChooser(textIntent, "Share Workspace Invitation Link"))

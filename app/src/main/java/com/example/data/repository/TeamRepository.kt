@@ -238,7 +238,7 @@ class TeamRepository(
                     targetType = "TEAM",
                     targetId = personalTeamId,
                     targetTitle = personalWorkspaceName,
-                    details = "Initialized personal TeamFlow workspace $personalWorkspaceName"
+                    details = "Initialized personal Issac TTM workspace $personalWorkspaceName"
                 )
             }
 
@@ -301,9 +301,12 @@ class TeamRepository(
                 put("notificationsEnabled", notificationsEnabled)
                 put("updatedAt", FieldValue.serverTimestamp())
                 phone?.trim()?.takeIf { it.isNotBlank() }?.let { put("phone", it.take(40)) }
+                    ?: put("phone", FieldValue.delete())
                 jobTitle?.trim()?.takeIf { it.isNotBlank() }?.let { put("jobTitle", it.take(80)) }
+                    ?: put("jobTitle", FieldValue.delete())
                 bio?.trim()?.takeIf { it.isNotBlank() }?.let { put("bio", it.take(400)) }
-                if (skills.isNotEmpty()) put("skills", skills.map { it.trim() }.filter { it.isNotBlank() }.take(15))
+                    ?: put("bio", FieldValue.delete())
+                put("skills", skills.map { it.trim() }.filter { it.isNotBlank() }.take(15))
                 activeTeamId?.takeIf { it.isNotBlank() }?.let { put("activeTeamId", it) }
             }
             db.collection("users").document(uid).update(updates).await()
@@ -453,7 +456,7 @@ class TeamRepository(
                 targetType = "TEAM",
                 targetId = teamId,
                 targetTitle = cleanName,
-                details = "Created TeamFlow workspace $cleanName"
+                details = "Created Issac TTM workspace $cleanName"
             )
 
             db.collection("users").document(uid).update(
@@ -1402,15 +1405,18 @@ class TeamRepository(
         val path = "teams/${team.id}/join_requests/${request.id}"
         return try {
             val uid = requireUserId()
-            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can approve join requests." }
-            check(request.status == JoinRequestStatus.PENDING.name) { "Only pending join requests can be approved." }
-
             val cleanEmail = request.applicantEmail.trim().lowercase()
             val teamRef = db.collection("teams").document(team.id)
+            val teamSnap = teamRef.get().await()
+            check(teamSnap.exists()) { "Workspace no longer exists." }
+            val freshTeam = teamSnap.toObject(Team::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: team
+            check(freshTeam.isPrivileged(uid)) { "Only workspace Owner or Admin can approve join requests." }
+            check(request.status == JoinRequestStatus.PENDING.name) { "Only pending join requests can be approved." }
 
-            // Update team member arrays
-            val updatedMemberUids = (team.memberUids + request.applicantUid).distinct().take(25)
-            val updatedMemberEmails = (team.memberEmails + cleanEmail).distinct().take(25)
+            // Update team member arrays using latest Firestore team snapshot
+            val updatedMemberUids = (freshTeam.memberUids + request.applicantUid).distinct().take(25)
+            val updatedMemberEmails = (freshTeam.memberEmails + cleanEmail).distinct().take(25)
             val teamUpdates = mapOf(
                 "memberUids" to updatedMemberUids,
                 "memberEmails" to updatedMemberEmails,
@@ -1418,13 +1424,12 @@ class TeamRepository(
             )
             teamRef.update(teamUpdates).await()
 
-            // Create or reactivate team member document
+            // Create or reactivate team member document (Owner/Admin update rules do not allow modifying photoUrl)
             val memberRef = teamRef.collection("members").document(request.applicantUid)
             val existingMemberSnap = runCatching { memberRef.get().await() }.getOrNull()
             if (existingMemberSnap != null && existingMemberSnap.exists()) {
                 val memberUpdates = buildMap<String, Any> {
                     put("displayName", request.applicantName.ifBlank { "Team Member" }.take(80))
-                    request.applicantPhotoUrl?.takeIf { it.isNotBlank() }?.let { put("photoUrl", it.take(500)) }
                     put("accountStatus", AccountStatus.ACTIVE.name)
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
@@ -1432,9 +1437,9 @@ class TeamRepository(
             } else {
                 val newMember = TeamMember(
                     id = request.applicantUid,
-                    teamId = team.id,
+                    teamId = freshTeam.id,
                     uid = request.applicantUid,
-                    adminUid = team.adminUid,
+                    adminUid = freshTeam.adminUid,
                     email = cleanEmail,
                     displayName = request.applicantName.ifBlank { "Team Member" },
                     photoUrl = request.applicantPhotoUrl,
@@ -1456,11 +1461,11 @@ class TeamRepository(
             reqRef.update(reqUpdates).await()
 
             logActivityInternal(
-                teamId = team.id,
-                adminUid = team.adminUid,
+                teamId = freshTeam.id,
+                adminUid = freshTeam.adminUid,
                 actorUid = uid,
                 actorName = adminName,
-                actorRole = team.roleFor(uid).name,
+                actorRole = freshTeam.roleFor(uid).name,
                 action = "JOIN_REQUEST_APPROVED",
                 targetType = "MEMBER",
                 targetId = request.applicantUid,
@@ -1470,14 +1475,14 @@ class TeamRepository(
 
             runCatching {
                 createNotificationInternal(
-                    teamId = team.id,
-                    adminUid = team.adminUid,
+                    teamId = freshTeam.id,
+                    adminUid = freshTeam.adminUid,
                     recipientUid = request.applicantUid,
                     type = "JOIN_REQUEST_APPROVED",
-                    title = "Welcome to ${team.name}!",
-                    message = "Your request to join ${team.name} was approved by $adminName.",
+                    title = "Welcome to ${freshTeam.name}!",
+                    message = "Your request to join ${freshTeam.name} was approved by $adminName.",
                     targetType = "TEAM",
-                    targetId = team.id,
+                    targetId = freshTeam.id,
                     actorName = adminName
                 )
             }
@@ -2244,7 +2249,9 @@ class TeamRepository(
             val updates = buildMap<String, Any> {
                 put("displayName", cleanName)
                 jobTitle?.trim()?.takeIf { it.isNotBlank() }?.let { put("jobTitle", it.take(80)) }
+                    ?: put("jobTitle", FieldValue.delete())
                 bio?.trim()?.takeIf { it.isNotBlank() }?.let { put("bio", it.take(500)) }
+                    ?: put("bio", FieldValue.delete())
                 put("skills", skills.map { it.trim() }.filter { it.isNotBlank() }.take(15))
                 put("achievements", achievements.map { it.trim() }.filter { it.isNotBlank() }.take(20))
                 put("workSamples", workSamples.map { it.trim() }.filter { it.isNotBlank() }.take(15))
@@ -2279,6 +2286,7 @@ class TeamRepository(
             val updates = buildMap<String, Any> {
                 put("name", cleanName)
                 description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(400)) }
+                    ?: put("description", FieldValue.delete())
                 put("timezone", timezone.trim().ifBlank { "Asia/Kolkata" }.take(60))
                 put("weeklyTargetHours", weeklyTargetHours.coerceIn(1L, 168L))
                 put("allowSelfRevision", allowSelfRevision)
@@ -2708,7 +2716,7 @@ class TeamRepository(
             "targetType" to targetType.take(40),
             "targetId" to targetId.take(128),
             "read" to false,
-            "actorName" to actorName.ifBlank { "TeamFlow" }.take(80),
+            "actorName" to actorName.ifBlank { "Issac TTM" }.take(80),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -2747,6 +2755,8 @@ class TeamRepository(
 
     companion object {
         private val GENERIC_PLACEHOLDER_NAMES = setOf(
+            "issac ttm user",
+            "issac ttm member",
             "teamflow user",
             "teamflow member",
             "member",
@@ -2770,7 +2780,7 @@ class TeamRepository(
             if (emailPrefix != null) {
                 return emailPrefix.take(80)
             }
-            return "TeamFlow Member"
+            return "Issac TTM Member"
         }
 
         fun isGenericOrPlaceholderName(
@@ -2807,7 +2817,9 @@ class TeamRepository(
             email: String? = null
         ): String {
             val resolved = resolveAuthenticatedDisplayName(displayName, email).trim()
-            if (resolved.equals("TeamFlow Member", ignoreCase = true)) {
+            if (resolved.equals("Issac TTM Member", ignoreCase = true) ||
+                resolved.equals("TeamFlow Member", ignoreCase = true)
+            ) {
                 return "Personal Workspace"
             }
             val suffix = if (resolved.endsWith("s", ignoreCase = true)) "' Workspace" else "'s Workspace"

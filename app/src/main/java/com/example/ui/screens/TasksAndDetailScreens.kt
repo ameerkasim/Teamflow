@@ -80,11 +80,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import java.io.File
@@ -749,9 +751,10 @@ fun TaskDetailScreen(
     onUploadAttachment: (TaskItem, PreparedAttachment) -> Unit,
     onDeleteAttachment: (String, String, String) -> Unit,
     onUploadVoiceMemo: (TaskItem, Uri) -> Unit = { _, _ -> },
-    onShowMessage: (String, Boolean) -> Unit = { _, _ -> }
+    onShowMessage: (String, Boolean) -> Unit = { _, _ -> },
+    onSystemBack: () -> Unit = onBack
 ) {
-    BackHandler { onBack() }
+    BackHandler { onSystemBack() }
 
     val context = LocalContext.current
     var showEditDialog by remember { mutableStateOf(false) }
@@ -773,6 +776,80 @@ fun TaskDetailScreen(
     var activeMediaRecorder by remember { mutableStateOf<android.media.MediaRecorder?>(null) }
     var playingAttachmentId by remember { mutableStateOf<String?>(null) }
     var activeMediaPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { activeMediaPlayer?.stop() }
+            runCatching { activeMediaPlayer?.release() }
+            activeMediaPlayer = null
+            playingAttachmentId = null
+            runCatching { activeMediaRecorder?.stop() }
+            runCatching { activeMediaRecorder?.release() }
+            activeMediaRecorder = null
+        }
+    }
+
+    val currentSuccessTask = (detailState as? UiState.Success)?.data?.task
+    val latestTask by rememberUpdatedState(currentSuccessTask)
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val targetTask = latestTask
+        if (uri != null && targetTask != null) {
+            AttachmentHelper.prepareFromUri(context, uri)
+                .onSuccess { onUploadAttachment(targetTask, it); attachmentError = null }
+                .onFailure { attachmentError = it.localizedMessage }
+        }
+    }
+
+    val docPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetTask = latestTask
+        if (uri != null && targetTask != null) {
+            AttachmentHelper.prepareFromUri(context, uri)
+                .onSuccess { onUploadAttachment(targetTask, it); attachmentError = null }
+                .onFailure { attachmentError = it.localizedMessage }
+        }
+    }
+
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    val takeDescriptionPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val captured = pendingCameraUriString?.let { Uri.parse(it) }
+        pendingCameraUriString = null
+        val targetTask = latestTask
+        if (success && captured != null && targetTask != null) {
+            cameraError = null
+            onAttachDescriptionImage(targetTask, captured)
+        }
+    }
+    val launchDescriptionCamera = {
+        FirebaseStorageHelper.createCameraTempImageUri(context)
+            .onSuccess { uri ->
+                pendingCameraUriString = uri.toString()
+                cameraError = null
+                takeDescriptionPhotoLauncher.launch(uri)
+            }
+            .onFailure { err ->
+                val msg = err.localizedMessage ?: "Unable to launch device camera."
+                cameraError = msg
+                onShowMessage(msg, true)
+            }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchDescriptionCamera()
+        } else {
+            val msg = "Camera permission is required to attach photos to task descriptions."
+            cameraError = msg
+            onShowMessage(msg, true)
+        }
+    }
 
     val voicePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -829,62 +906,6 @@ fun TaskDetailScreen(
                         )
                     }
                     return@Scaffold
-                }
-
-                val imagePicker = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.PickVisualMedia()
-                ) { uri ->
-                    if (uri != null) {
-                        AttachmentHelper.prepareFromUri(context, uri)
-                            .onSuccess { onUploadAttachment(task, it); attachmentError = null }
-                            .onFailure { attachmentError = it.localizedMessage }
-                    }
-                }
-
-                val docPicker = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri != null) {
-                        AttachmentHelper.prepareFromUri(context, uri)
-                            .onSuccess { onUploadAttachment(task, it); attachmentError = null }
-                            .onFailure { attachmentError = it.localizedMessage }
-                    }
-                }
-
-                var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-                val takeDescriptionPhotoLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.TakePicture()
-                ) { success ->
-                    val captured = pendingCameraUri
-                    pendingCameraUri = null
-                    if (success && captured != null) {
-                        cameraError = null
-                        onAttachDescriptionImage(task, captured)
-                    }
-                }
-                val launchDescriptionCamera = {
-                    FirebaseStorageHelper.createCameraTempImageUri(context)
-                        .onSuccess { uri ->
-                            pendingCameraUri = uri
-                            cameraError = null
-                            takeDescriptionPhotoLauncher.launch(uri)
-                        }
-                        .onFailure { err ->
-                            val msg = err.localizedMessage ?: "Unable to launch device camera."
-                            cameraError = msg
-                            onShowMessage(msg, true)
-                        }
-                }
-                val cameraPermissionLauncher = rememberLauncherForActivityResult(
-                    contract = ActivityResultContracts.RequestPermission()
-                ) { granted ->
-                    if (granted) {
-                        launchDescriptionCamera()
-                    } else {
-                        val msg = "Camera permission is required to attach photos to task descriptions."
-                        cameraError = msg
-                        onShowMessage(msg, true)
-                    }
                 }
 
                 var progressSlider by remember(task.id, task.progressPercent) {
@@ -1475,29 +1496,57 @@ fun TaskDetailScreen(
                                                 OutlinedButton(
                                                     onClick = {
                                                         if (isPlaying) {
-                                                            activeMediaPlayer?.stop()
-                                                            activeMediaPlayer?.release()
+                                                            runCatching { activeMediaPlayer?.stop() }
+                                                            runCatching { activeMediaPlayer?.release() }
                                                             activeMediaPlayer = null
                                                             playingAttachmentId = null
                                                         } else {
-                                                            val audioUrl = att.previewBase64?.takeIf { it.startsWith("http") }
+                                                            val audioUrl = att.previewBase64?.takeIf {
+                                                                it.startsWith("https://", ignoreCase = true) ||
+                                                                    it.startsWith("http://", ignoreCase = true)
+                                                            }
                                                             if (audioUrl != null) {
-                                                                activeMediaPlayer?.stop()
-                                                                activeMediaPlayer?.release()
+                                                                runCatching { activeMediaPlayer?.stop() }
+                                                                runCatching { activeMediaPlayer?.release() }
+                                                                activeMediaPlayer = null
+                                                                playingAttachmentId = null
                                                                 try {
                                                                     val player = android.media.MediaPlayer().apply {
+                                                                        setAudioAttributes(
+                                                                            android.media.AudioAttributes.Builder()
+                                                                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                                                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                                                .build()
+                                                                        )
                                                                         setDataSource(audioUrl)
-                                                                        prepareAsync()
-                                                                        setOnPreparedListener { start() }
-                                                                        setOnCompletionListener {
-                                                                            playingAttachmentId = null
-                                                                            release()
-                                                                            activeMediaPlayer = null
+                                                                        setOnPreparedListener { mp ->
+                                                                            if (activeMediaPlayer === mp) {
+                                                                                runCatching { mp.start() }
+                                                                            }
                                                                         }
+                                                                        setOnCompletionListener { mp ->
+                                                                            if (activeMediaPlayer === mp) {
+                                                                                playingAttachmentId = null
+                                                                                activeMediaPlayer = null
+                                                                            }
+                                                                            runCatching { mp.release() }
+                                                                        }
+                                                                        setOnErrorListener { mp, _, _ ->
+                                                                            if (activeMediaPlayer === mp) {
+                                                                                playingAttachmentId = null
+                                                                                activeMediaPlayer = null
+                                                                                onShowMessage("Unable to play voice memo.", true)
+                                                                            }
+                                                                            runCatching { mp.release() }
+                                                                            true
+                                                                        }
+                                                                        prepareAsync()
                                                                     }
                                                                     activeMediaPlayer = player
                                                                     playingAttachmentId = att.id
                                                                 } catch (e: Exception) {
+                                                                    activeMediaPlayer = null
+                                                                    playingAttachmentId = null
                                                                     onShowMessage("Unable to play voice memo: ${e.localizedMessage}", true)
                                                                 }
                                                             } else {
@@ -1905,14 +1954,25 @@ fun TaskDetailScreen(
                 }
 
                 if (showVoiceMemoDialog) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = {
-                            if (isRecordingVoice) {
-                                try { activeMediaRecorder?.stop(); activeMediaRecorder?.release() } catch (_: Exception) {}
+                    val cancelAndDiscardVoice = {
+                        if (isRecordingVoice) {
+                            try {
+                                activeMediaRecorder?.stop()
+                            } catch (_: Exception) {
+                            } finally {
+                                runCatching { activeMediaRecorder?.release() }
+                                activeMediaRecorder = null
                             }
-                            showVoiceMemoDialog = false
-                            isRecordingVoice = false
-                        },
+                        }
+                        runCatching { recordedAudioFile?.delete() }
+                        recordedAudioFile = null
+                        isRecordingVoice = false
+                        voiceTimerSeconds = 0
+                        showVoiceMemoDialog = false
+                    }
+
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = cancelAndDiscardVoice,
                         title = { Text("Record Voice Memo", fontWeight = FontWeight.Bold) },
                         text = {
                             Column(
@@ -1949,9 +2009,13 @@ fun TaskDetailScreen(
                                 if (!isRecordingVoice) {
                                     Button(
                                         onClick = {
+                                            runCatching { recordedAudioFile?.delete() }
+                                            recordedAudioFile = null
+                                            var tempFile: File? = null
+                                            var recorder: android.media.MediaRecorder? = null
                                             try {
-                                                val file = java.io.File.createTempFile("voice_memo_", ".3gp", context.cacheDir)
-                                                val recorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                                tempFile = File.createTempFile("voice_memo_", ".3gp", context.cacheDir)
+                                                recorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                                                     android.media.MediaRecorder(context)
                                                 } else {
                                                     @Suppress("DEPRECATION")
@@ -1960,14 +2024,19 @@ fun TaskDetailScreen(
                                                     setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
                                                     setOutputFormat(android.media.MediaRecorder.OutputFormat.THREE_GPP)
                                                     setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AMR_NB)
-                                                    setOutputFile(file.absolutePath)
+                                                    setOutputFile(tempFile.absolutePath)
                                                     prepare()
                                                     start()
                                                 }
                                                 activeMediaRecorder = recorder
-                                                recordedAudioFile = file
+                                                recordedAudioFile = tempFile
                                                 isRecordingVoice = true
                                             } catch (e: Exception) {
+                                                runCatching { recorder?.release() }
+                                                runCatching { tempFile?.delete() }
+                                                activeMediaRecorder = null
+                                                recordedAudioFile = null
+                                                isRecordingVoice = false
                                                 onShowMessage("Failed to start recording: ${e.localizedMessage}", true)
                                             }
                                         },
@@ -1979,12 +2048,22 @@ fun TaskDetailScreen(
                                 } else {
                                     Button(
                                         onClick = {
+                                            var stopFailed = false
                                             try {
                                                 activeMediaRecorder?.stop()
-                                                activeMediaRecorder?.release()
+                                            } catch (_: Exception) {
+                                                stopFailed = true
+                                            } finally {
+                                                runCatching { activeMediaRecorder?.release() }
                                                 activeMediaRecorder = null
-                                            } catch (_: Exception) {}
-                                            isRecordingVoice = false
+                                                isRecordingVoice = false
+                                            }
+                                            val fileSize = recordedAudioFile?.length() ?: 0L
+                                            if (stopFailed || fileSize <= 0L) {
+                                                runCatching { recordedAudioFile?.delete() }
+                                                recordedAudioFile = null
+                                                onShowMessage("Recording was too short. Please record for at least 1 second.", true)
+                                            }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = SoftRedText),
                                         shape = TeamFlowButtonShape
@@ -2010,13 +2089,7 @@ fun TaskDetailScreen(
                             }
                         },
                         dismissButton = {
-                            TextButton(onClick = {
-                                if (isRecordingVoice) {
-                                    try { activeMediaRecorder?.stop(); activeMediaRecorder?.release() } catch (_: Exception) {}
-                                }
-                                showVoiceMemoDialog = false
-                                isRecordingVoice = false
-                            }) {
+                            TextButton(onClick = cancelAndDiscardVoice) {
                                 Text("Cancel")
                             }
                         },

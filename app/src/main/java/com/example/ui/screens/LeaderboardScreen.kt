@@ -98,10 +98,12 @@ fun LeaderboardScreen(
             containerColor = PureWhite,
             contentColor = PrimaryBlack,
             indicator = { tabPositions ->
-                TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                    color = PrimaryBlack
-                )
+                tabPositions.getOrNull(selectedTab)?.let { pos ->
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(pos),
+                        color = PrimaryBlack
+                    )
+                }
             },
             divider = { HorizontalDivider(color = SoftBorder) }
         ) {

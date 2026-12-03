@@ -544,7 +544,7 @@ fun WorkspaceInviteQrDialog(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("TeamFlow Workspace Invitation Link", inviteUrl)
+                                ClipData.newPlainText("ISSAC TEAM TASK MANAGEMENT Workspace Invitation Link", inviteUrl)
                             )
                             copiedFeedback = true
                             onNotifyMessage("Workspace invitation link copied")
@@ -593,7 +593,7 @@ fun WorkspaceInviteQrDialog(
                         } else {
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on TeamFlow")
+                                putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on ISSAC TEAM TASK MANAGEMENT")
                                 putExtra(Intent.EXTRA_TEXT, inviteUrl)
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Share Workspace Invitation Link"))

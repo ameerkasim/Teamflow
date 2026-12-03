@@ -195,7 +195,7 @@ fun ShareableWorkspaceInviteCard(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("TeamFlow Workspace Invitation Link", activeShareableUrl)
+                                ClipData.newPlainText("ISSAC TEAM TASK MANAGEMENT Workspace Invitation Link", activeShareableUrl)
                             )
                             onNotifyMessage("Workspace invitation link copied")
                         },
@@ -213,10 +213,10 @@ fun ShareableWorkspaceInviteCard(
 
                     OutlinedButton(
                         onClick = {
-                            val shareText = "Join $workspaceName on TeamFlow! Open this link to request access:\n$activeShareableUrl"
+                            val shareText = "Join $workspaceName on ISSAC TEAM TASK MANAGEMENT! Open this link to request access:\n$activeShareableUrl"
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on TeamFlow")
+                                putExtra(Intent.EXTRA_SUBJECT, "Join $workspaceName on ISSAC TEAM TASK MANAGEMENT")
                                 putExtra(Intent.EXTRA_TEXT, shareText)
                             }
                             context.startActivity(Intent.createChooser(intent, "Share Workspace Invitation Link"))
@@ -875,7 +875,7 @@ fun LegacyInvitationHistoryCard(
                         onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(
-                                ClipData.newPlainText("TeamFlow Invitation Link", clickableLink)
+                                ClipData.newPlainText("ISSAC TEAM TASK MANAGEMENT Invitation Link", clickableLink)
                             )
                             onNotifyMessage("Invitation link copied")
                         },
@@ -892,8 +892,8 @@ fun LegacyInvitationHistoryCard(
                         onClick = {
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Join ${invite.teamName.ifBlank { defaultWorkspaceName }} on TeamFlow")
-                                putExtra(Intent.EXTRA_TEXT, "Join ${invite.teamName.ifBlank { defaultWorkspaceName }} on TeamFlow:\n$clickableLink")
+                                putExtra(Intent.EXTRA_SUBJECT, "Join ${invite.teamName.ifBlank { defaultWorkspaceName }} on ISSAC TEAM TASK MANAGEMENT")
+                                putExtra(Intent.EXTRA_TEXT, "Join ${invite.teamName.ifBlank { defaultWorkspaceName }} on ISSAC TEAM TASK MANAGEMENT:\n$clickableLink")
                             }
                             context.startActivity(Intent.createChooser(intent, "Share Invitation"))
                         },

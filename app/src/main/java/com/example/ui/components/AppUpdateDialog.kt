@@ -309,7 +309,7 @@ fun AppUpdateDialog(
                 }
 
                 Text(
-                    text = "A new version of TeamFlow is available. Update now to get the latest features, improvements and bug fixes.",
+                    text = "A new version of ISSAC TEAM TASK MANAGEMENT is available. Update now to get the latest features, improvements and bug fixes.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SecondaryText,
                     modifier = Modifier.testTag("update_dialog_message")
@@ -516,7 +516,7 @@ fun AppUpdateDialog(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = "Update downloaded and verified. Allow TeamFlow to install app updates in Android Settings to launch the installer.",
+                                    text = "Update downloaded and verified. Allow ISSAC TEAM TASK MANAGEMENT to install app updates in Android Settings to launch the installer.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SoftOrangeText
                                 )

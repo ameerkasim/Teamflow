@@ -8,6 +8,7 @@ import com.example.data.model.TaskItem
 data class CachedTaskEntity(
     @PrimaryKey val id: String,
     val teamId: String,
+    val cachedForUid: String = "",
     val adminUid: String,
     val title: String,
     val description: String?,
@@ -38,16 +39,24 @@ data class CachedTaskEntity(
     val updatedAtSeconds: Long
 ) {
     fun toTaskItem(): TaskItem {
+        val parsedUrls = if (descriptionImageUrls.contains("\n")) {
+            descriptionImageUrls.split("\n")
+        } else if (descriptionImageUrls.contains(",") && !descriptionImageUrls.contains("http")) {
+            descriptionImageUrls.split(",")
+        } else {
+            listOf(descriptionImageUrls)
+        }.map { it.trim() }.filter { it.isNotBlank() }
+
         return TaskItem(
             id = id,
             teamId = teamId,
             adminUid = adminUid,
             title = title,
             description = description,
-            descriptionImageUrls = descriptionImageUrls.split(",").filter { it.isNotBlank() },
+            descriptionImageUrls = parsedUrls,
             instructions = instructions,
             category = category,
-            tags = tags.split(",").filter { it.isNotBlank() },
+            tags = tags.split("|").flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotBlank() },
             priority = priority,
             status = status,
             assigneeUids = assigneeUids.split(",").filter { it.isNotBlank() },
@@ -72,17 +81,18 @@ data class CachedTaskEntity(
     }
 
     companion object {
-        fun fromTaskItem(task: TaskItem): CachedTaskEntity {
+        fun fromTaskItem(task: TaskItem, cachedForUid: String = ""): CachedTaskEntity {
             return CachedTaskEntity(
                 id = task.id.ifBlank { "task_${System.currentTimeMillis()}" },
                 teamId = task.teamId,
+                cachedForUid = cachedForUid,
                 adminUid = task.adminUid,
                 title = task.title,
                 description = task.description,
-                descriptionImageUrls = task.descriptionImageUrls.joinToString(","),
+                descriptionImageUrls = task.descriptionImageUrls.joinToString("\n"),
                 instructions = task.instructions,
                 category = task.category,
-                tags = task.tags.joinToString(","),
+                tags = task.tags.joinToString("|"),
                 priority = task.priority,
                 status = task.status,
                 assigneeUids = task.assigneeUids.joinToString(","),
