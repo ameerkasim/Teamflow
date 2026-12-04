@@ -411,8 +411,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await approveJoinRequest({ team, request: req, adminName: currentUserName });
-                              onShowToast(`Approved ${req.applicantName}!`, 'success');
+                              try {
+                                await approveJoinRequest({ team, request: req, adminName: currentUserName });
+                                onShowToast(`Approved ${req.applicantName}!`, 'success');
+                              } catch (err: unknown) {
+                                onShowToast(
+                                  err instanceof Error ? err.message : 'Failed to approve request.',
+                                  'error'
+                                );
+                              }
                             }}
                             className="inline-flex items-center gap-1 rounded-xl bg-[#65A30D] hover:bg-[#4D7C0F] text-white px-3.5 py-1.5 text-xs font-bold"
                           >
@@ -421,8 +428,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await rejectJoinRequest({ team, request: req, adminName: currentUserName });
-                              onShowToast(`Declined ${req.applicantName}.`, 'info');
+                              try {
+                                await rejectJoinRequest({ team, request: req, adminName: currentUserName });
+                                onShowToast(`Declined ${req.applicantName}.`, 'info');
+                              } catch (err: unknown) {
+                                onShowToast(
+                                  err instanceof Error ? err.message : 'Failed to decline request.',
+                                  'error'
+                                );
+                              }
                             }}
                             className="inline-flex items-center gap-1 rounded-xl bg-[#FEE2E2] text-[#B91C1C] px-3.5 py-1.5 text-xs font-bold"
                           >
@@ -452,8 +466,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const n = await clearInvitationHistory(team, emailInvitations, currentUserName);
-                  onShowToast(`Cleared ${n} historical invitation records.`, 'info');
+                  try {
+                    const n = await clearInvitationHistory(team, emailInvitations, currentUserName);
+                    onShowToast(`Cleared ${n} historical invitation records.`, 'info');
+                  } catch (err: unknown) {
+                    onShowToast(
+                      err instanceof Error ? err.message : 'Failed to clear invitation history.',
+                      'error'
+                    );
+                  }
                 }}
                 className="rounded-xl border border-[#EBE7E5] px-3 py-1.5 text-xs font-semibold text-[#525252] hover:bg-[#F7F4F3]"
               >
@@ -519,8 +540,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await revokeInvitation(team, inv, currentUserName);
-                              onShowToast('Invitation revoked.', 'info');
+                              try {
+                                await revokeInvitation(team, inv, currentUserName);
+                                onShowToast('Invitation revoked.', 'info');
+                              } catch (err: unknown) {
+                                onShowToast(
+                                  err instanceof Error ? err.message : 'Failed to revoke invitation.',
+                                  'error'
+                                );
+                              }
                             }}
                             className="rounded-xl bg-[#FEF3C7] text-[#B45309] px-3 py-1.5 text-xs font-semibold"
                           >
@@ -530,8 +558,15 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await deleteInvitationRecord(team, inv, currentUserName);
-                            onShowToast('Invitation deleted.', 'info');
+                            try {
+                              await deleteInvitationRecord(team, inv, currentUserName);
+                              onShowToast('Invitation deleted.', 'info');
+                            } catch (err: unknown) {
+                              onShowToast(
+                                err instanceof Error ? err.message : 'Failed to delete invitation.',
+                                'error'
+                              );
+                            }
                           }}
                           className="h-8 w-8 rounded-xl bg-[#FEE2E2] text-[#B91C1C] flex items-center justify-center"
                           title="Delete record"

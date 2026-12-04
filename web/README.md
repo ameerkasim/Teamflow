@@ -1,20 +1,24 @@
-# TeamFlow Web Portal — Windows Local Build & Firebase Hosting Guide
+# ISSAC TTM Web Portal — Windows Local Build & Firebase Hosting Guide
 
-TeamFlow Web is the responsive desktop/tablet/laptop web companion for the **TeamFlow Android Application**. Both Android and Web share the exact same Firebase project (`gen-lang-client-0654512471`), Firebase Authentication, Cloud Firestore database (`ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41`), and Firebase Storage bucket (`gen-lang-client-0654512471.firebasestorage.app`).
+The **ISSAC TTM (ISSAC TEAM TASK MANAGEMENT)** Web application is the desktop and mobile-responsive companion for the ISSAC TTM Android application (`com.aistudio.teamflow.kxmpzq`). Both clients share the same **Firebase Spark Free Plan** backend:
+
+- **Firebase Project ID:** `gen-lang-client-0654512471`
+- **Firestore Database ID:** `ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41`
+- **Firebase Storage Bucket:** `gen-lang-client-0654512471.firebasestorage.app`
+- **Scheduled Task Workflow:** 100% Spark-Free client-side manual publication & per-Admin idempotent `reminded_admins/{adminUid}` dashboard reminders (no Cloud Scheduler or Cloud Functions runtime required).
 
 ---
 
 ## 1. Prerequisites on Windows
 
 1. **Install Node.js (LTS v20 or v22)**  
-   Download and install from: https://nodejs.org/  
-   Verify in **Windows Command Prompt (`cmd.exe`)**:
+   Download and install from https://nodejs.org/ and verify in **Windows Command Prompt (`cmd.exe`)**:
    ```cmd
    node -v
    npm -v
    ```
 
-2. **Install Firebase CLI globally** (via npm in CMD):
+2. **Install Firebase CLI globally**:
    ```cmd
    npm install -g firebase-tools
    firebase --version
@@ -22,19 +26,18 @@ TeamFlow Web is the responsive desktop/tablet/laptop web companion for the **Tea
 
 ---
 
-## 2. Extract & Open Command Prompt
+## 2. Extract the Web Package
 
-1. Extract `teamflow-web-windows.zip` (for example to `C:\Projects\teamflow-web`).
-2. Open **Command Prompt (`cmd`)** and navigate to the extracted project root folder (the folder containing `firebase.json`, `.firebaserc`, and `web\`):
+1. Extract `ISSAC_TTM_Web_Final.zip` (for example to `C:\Projects\issac-ttm-web`).
+2. Open **Command Prompt (`cmd`)** and change into the extracted root directory (containing `firebase.json`, `.firebaserc`, `firestore.rules`, `firestore.indexes.json`, `storage.rules`, and `web\`):
    ```cmd
-   cd /d C:\Projects\teamflow-web
+   cd /d C:\Projects\issac-ttm-web
    ```
+3. *(Optional)* Only if overriding the default Firebase Web client values in `web\src\firebase\config.ts`, copy `web\.env.example` to `web\.env` and fill in your values. Never place private admin credentials or API keys in `web\.env`.
 
 ---
 
-## 3. Install Dependencies, Test & Build
-
-Install the exact pinned npm packages inside `web\`, run unit tests, and compile the production bundle into `web\dist\`:
+## 3. Install Dependencies, Run Tests & Build in CMD
 
 ```cmd
 cd web
@@ -44,8 +47,6 @@ npm run build
 cd ..
 ```
 
-*(If you ever modify dependencies later, use `npm install` instead of `npm ci`.)*
-
 To preview the production build locally before deploying:
 ```cmd
 cd web
@@ -54,39 +55,39 @@ npm run preview
 
 ---
 
-## 4. Deploy to Firebase Hosting (Existing Project: `gen-lang-client-0654512471`)
+## 4. Deploy to Firebase Hosting (`gen-lang-client-0654512471`)
 
-From the project root folder (`C:\Projects\teamflow-web`):
+From `C:\Projects\issac-ttm-web`:
 
-1. **Sign in to Google / Firebase**:
+1. **Sign in to Firebase**:
    ```cmd
    firebase login
    ```
 
-2. **Verify the active Firebase project** (configured in `.firebaserc`):
+2. **Verify the active Firebase project** (from `.firebaserc`):
    ```cmd
    firebase use
    ```
    Expected active project: `gen-lang-client-0654512471`.
 
-3. *(Optional)* **Preview on a temporary Hosting channel first**:
+3. **Deploy updated Firestore rules and indexes (recommended when deploying the audited bundle)**:
    ```cmd
-   firebase hosting:channel:deploy preview --project gen-lang-client-0654512471
+   firebase deploy --only firestore:rules,firestore:indexes --project gen-lang-client-0654512471
    ```
 
-4. **Deploy to live Firebase Hosting** (deploys Hosting only; does NOT overwrite Firestore rules, Storage rules, or Cloud Functions):
+4. **Deploy to live Firebase Hosting** (Spark Free compatible):
    ```cmd
    firebase deploy --only hosting --project gen-lang-client-0654512471
    ```
 
-After deployment finishes, the CLI outputs your live public URL:
+Live Hosting URLs:
 - **Primary URL:** `https://gen-lang-client-0654512471.web.app`
 - **Alternate URL:** `https://gen-lang-client-0654512471.firebaseapp.com`
 
 ---
 
-## 5. Post-Deploy Checklist
+## 5. Notes & Post-Deploy Checklist
 
-- **Google Sign-In Authorized Domains**: In **Firebase Console → Authentication → Settings → Authorized domains**, ensure `gen-lang-client-0654512471.web.app` and `gen-lang-client-0654512471.firebaseapp.com` are listed (Firebase adds them automatically for Hosting projects, but confirm if Google Sign-In shows `auth/unauthorized-domain`).
-- **Android App Links**: `firebase.json` preserves `/.well-known/assetlinks.json` so `https://gen-lang-client-0654512471.web.app/invite?token=...` continues working seamlessly with the TeamFlow Android APK (`com.aistudio.teamflow.kxmpzq`).
-- **Security**: No private service-account keys or server secrets are bundled in `web/`; only public Firebase Web client configuration (`web/src/firebase/config.ts`) is included, protected by `firestore.rules` and `storage.rules`.
+- **Google Sign-In Authorized Domains:** Confirm `gen-lang-client-0654512471.web.app` and `gen-lang-client-0654512471.firebaseapp.com` are enabled in **Firebase Console -> Authentication -> Settings -> Authorized domains**.
+- **Android App Links & Cross-Platform Invites:** `firebase.json` serves `/.well-known/assetlinks.json` and both Android and Web accept `/invite?token=...` links for `teamflow.app`, `gen-lang-client-0654512471.web.app`, and `gen-lang-client-0654512471.firebaseapp.com`.
+- **Optional Blaze-Only Feature:** Standard task scheduling, reminders, manual publication, submissions, approvals, points, leaderboards, reports, and file attachments work fully on the **Spark Free** plan. The optional `evaluateTaskSubmission` callable Cloud Function in `AiEvaluationSection` requires Cloud Functions (Blaze) if enabled; on Spark Free it displays a clear status message without blocking manual grading.

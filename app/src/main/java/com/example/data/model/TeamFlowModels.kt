@@ -1028,3 +1028,100 @@ data class PointAdjustment(
     }
 }
 
+enum class ScheduleStatus(val label: String) {
+    PENDING("Scheduled"),
+    PUBLISHING("Publishing..."),
+    PUBLISHED("Published"),
+    CANCELLED("Cancelled"),
+    FAILED("Failed");
+
+    companion object {
+        fun fromRaw(raw: String?): ScheduleStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
+    }
+}
+
+enum class ScheduleTargetMode(val label: String) {
+    ALL("Entire Workspace"),
+    DEPARTMENT("By Department"),
+    ACADEMIC_YEAR("By Academic Year"),
+    SECTION("By Section"),
+    INDIVIDUAL("Individual Students");
+
+    companion object {
+        fun fromRaw(raw: String?): ScheduleTargetMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ScheduledTaskItem(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val title: String = "",
+    val description: String = "",
+    val instructions: String = "",
+    val category: String = "General",
+    val tags: List<String> = emptyList(),
+    val priority: TaskPriority = TaskPriority.MEDIUM,
+    val status: ScheduleStatus = ScheduleStatus.PENDING,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val targetMode: ScheduleTargetMode = ScheduleTargetMode.ALL,
+    val targetDepartments: List<String> = emptyList(),
+    val targetAcademicYears: List<String> = emptyList(),
+    val targetSections: List<String> = emptyList(),
+    val targetMemberUids: List<String> = emptyList(),
+    val targetMemberNames: List<String> = emptyList(),
+    val scheduledPublishAtMillis: Long = 0L,
+    val scheduledPublishDate: String = "",
+    val scheduledPublishTime: String = "",
+    val timezone: String = "Asia/Kolkata",
+    val estimatedHours: Double = 1.0,
+    val maxPoints: Double = 100.0,
+    val dueDurationHours: Double? = null,
+    val dueDate: String = "",
+    val dueTime: String = "",
+    val publishedTaskId: String = "",
+    val publishedAtMillis: Long = 0L,
+    val failureReason: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("title", title.trim().take(120))
+        put("description", description.trim().take(2000))
+        put("instructions", instructions.trim().take(2000))
+        put("category", category.trim().take(50).ifBlank { "General" })
+        put("tags", tags.take(10))
+        put("priority", priority.name)
+        put("status", ScheduleStatus.PENDING.name)
+        put("createdByUid", createdByUid)
+        put("createdByName", createdByName.trim().take(80))
+        put("targetMode", targetMode.name)
+        put("targetDepartments", targetDepartments.take(20))
+        put("targetAcademicYears", targetAcademicYears.take(10))
+        put("targetSections", targetSections.take(20))
+        put("targetMemberUids", targetMemberUids.take(100))
+        put("targetMemberNames", targetMemberNames.take(100))
+        put("scheduledPublishAtMillis", scheduledPublishAtMillis)
+        put("scheduledPublishDate", scheduledPublishDate)
+        put("scheduledPublishTime", scheduledPublishTime)
+        put("timezone", timezone.ifBlank { "Asia/Kolkata" })
+        put("estimatedHours", estimatedHours.coerceIn(0.0, 500.0))
+        put("maxPoints", maxPoints.coerceIn(0.0, 10000.0))
+        if (dueDurationHours != null && dueDurationHours > 0.0) {
+            put("dueDurationHours", dueDurationHours.coerceIn(1.0, 8760.0))
+        }
+        if (dueDate.isNotBlank()) put("dueDate", dueDate)
+        if (dueTime.isNotBlank()) put("dueTime", dueTime)
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+

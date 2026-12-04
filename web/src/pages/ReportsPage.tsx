@@ -255,8 +255,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      await deleteReport(team, rep, currentUserName);
-                      onShowToast('Report record deleted.', 'info');
+                      try {
+                        await deleteReport(team, rep, currentUserName);
+                        onShowToast('Report record deleted.', 'info');
+                      } catch (err: unknown) {
+                        onShowToast(
+                          err instanceof Error ? err.message : 'Failed to delete report.',
+                          'error'
+                        );
+                      }
                     }}
                     className="h-8 w-8 rounded-xl bg-white hover:bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center"
                     title="Delete saved report"

@@ -84,6 +84,9 @@ import com.example.data.model.AnnouncementPriority
 import com.example.data.model.DailyUpdate
 import com.example.data.model.MemberRole
 import com.example.data.model.PointAdjustment
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduleTargetMode
+import com.example.data.model.ScheduledTaskItem
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskItem
@@ -128,7 +131,8 @@ internal fun validateTaskEditorInput(
     dueDate: String,
     dueTime: String,
     estimatedHoursText: String,
-    tagsText: String
+    tagsText: String,
+    requireAssignees: Boolean = true
 ): TaskEditorValidationResult {
     val cleanTitle = title.trim()
     val cleanStart = startDate.trim()
@@ -140,7 +144,7 @@ internal fun validateTaskEditorInput(
 
     val error = when {
         cleanTitle.length !in 2..120 -> "Task title must be 2 to 120 characters."
-        selectedAssigneeCount <= 0 -> "Select at least one active team member."
+        requireAssignees && selectedAssigneeCount <= 0 -> "Select at least one active team member."
         cleanStart.length !in 8..20 -> "Enter a valid start date (YYYY-MM-DD, 8-20 chars)."
         cleanDue.length !in 8..20 -> "Enter a valid due date (YYYY-MM-DD, 8-20 chars)."
         cleanTime.length !in 3..12 -> "Enter a valid due time (3-12 chars, e.g. 18:00)."
@@ -160,12 +164,20 @@ internal fun validateTaskEditorInput(
     )
 }
 
+private val SCHEDULE_DEPARTMENTS = listOf("CSE", "ECE", "MECH", "CIVIL", "AI&DS", "IT", "EEE")
+private val SCHEDULE_YEARS = listOf("1st Year", "2nd Year", "3rd Year", "4th Year")
+private val SCHEDULE_SECTIONS = listOf("Sec A", "Sec B", "Sec C")
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskEditorDialog(
     initialTask: TaskItem? = null,
     members: List<TeamMember>,
+    teamId: String = "",
+    adminUid: String = "",
+    createdByName: String = "",
     onDismiss: () -> Unit,
+    onSchedule: ((ScheduledTaskItem) -> Unit)? = null,
     onSave: (
         title: String,
         description: String?,
@@ -260,6 +272,14 @@ fun TaskEditorDialog(
                 ?: emptyList()
         )
     }
+    var isScheduled by rememberSaveable { mutableStateOf(false) }
+    var publishDate by rememberSaveable { mutableStateOf(IstTime.todayDate()) }
+    var publishTime by rememberSaveable { mutableStateOf("09:00") }
+    var dueDurationHoursText by rememberSaveable { mutableStateOf("24") }
+    var targetMode by rememberSaveable { mutableStateOf(ScheduleTargetMode.ALL) }
+    var selectedDepartments by rememberSaveable { mutableStateOf(listOf("CSE")) }
+    var selectedAcademicYears by rememberSaveable { mutableStateOf(listOf("3rd Year")) }
+    var selectedSections by rememberSaveable { mutableStateOf(listOf("Sec A")) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -268,7 +288,11 @@ fun TaskEditorDialog(
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(
-                text = if (initialTask == null) "Assign New Task" else "Edit Task",
+                text = when {
+                    initialTask != null -> "Edit Task"
+                    isScheduled -> "Schedule Task (IST)"
+                    else -> "Assign New Task"
+                },
                 fontWeight = FontWeight.Bold
             )
         },
@@ -280,6 +304,129 @@ fun TaskEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (initialTask == null && onSchedule != null) {
+                    Text("Publication Mode", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isScheduled,
+                            onClick = { isScheduled = false; validationError = null },
+                            label = { Text("Assign Immediately") },
+                            modifier = Modifier.testTag("task_mode_immediate_chip")
+                        )
+                        FilterChip(
+                            selected = isScheduled,
+                            onClick = { isScheduled = true; validationError = null },
+                            label = { Text("Schedule (IST)") },
+                            modifier = Modifier.testTag("task_mode_scheduled_chip")
+                        )
+                    }
+                }
+                if (isScheduled && initialTask == null && onSchedule != null) {
+                    Surface(
+                        color = SoftBackground,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Queues task in Asia/Kolkata (IST) for manual Admin publication",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlack
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = publishDate,
+                                    onValueChange = { publishDate = it; validationError = null },
+                                    label = { Text("Publish Date") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("schedule_publish_date_input")
+                                )
+                                OutlinedTextField(
+                                    value = publishTime,
+                                    onValueChange = { publishTime = it; validationError = null },
+                                    label = { Text("Time (HH:mm)") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(0.9f)
+                                        .testTag("schedule_publish_time_input")
+                                )
+                            }
+                            OutlinedTextField(
+                                value = dueDurationHoursText,
+                                onValueChange = { dueDurationHoursText = it; validationError = null },
+                                label = { Text("Deadline Window (hours after publish)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text("Target Audience", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ScheduleTargetMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = targetMode == mode,
+                                        onClick = { targetMode = mode; validationError = null },
+                                        label = { Text(mode.label) }
+                                    )
+                                }
+                            }
+                            when (targetMode) {
+                                ScheduleTargetMode.DEPARTMENT -> {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SCHEDULE_DEPARTMENTS.forEach { dept ->
+                                            val active = dept in selectedDepartments
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = {
+                                                    selectedDepartments = if (active) selectedDepartments - dept else selectedDepartments + dept
+                                                },
+                                                label = { Text(dept) }
+                                            )
+                                        }
+                                    }
+                                }
+                                ScheduleTargetMode.ACADEMIC_YEAR -> {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SCHEDULE_YEARS.forEach { yr ->
+                                            val active = yr in selectedAcademicYears
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = {
+                                                    selectedAcademicYears = if (active) selectedAcademicYears - yr else selectedAcademicYears + yr
+                                                },
+                                                label = { Text(yr) }
+                                            )
+                                        }
+                                    }
+                                }
+                                ScheduleTargetMode.SECTION -> {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SCHEDULE_SECTIONS.forEach { sec ->
+                                            val active = sec in selectedSections
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = {
+                                                    selectedSections = if (active) selectedSections - sec else selectedSections + sec
+                                                },
+                                                label = { Text(sec) }
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it; validationError = null },
@@ -595,17 +742,77 @@ fun TaskEditorDialog(
             Button(
                 onClick = {
                     val selectedMembers = activeMembers.filter { it.uid in selectedUids }.distinctBy { it.uid }
+                    val needsExplicitAssignees = !isScheduled || targetMode == ScheduleTargetMode.INDIVIDUAL
                     val validation = validateTaskEditorInput(
                         title = title,
                         selectedAssigneeCount = selectedMembers.size,
-                        startDate = startDate,
+                        startDate = if (isScheduled) publishDate else startDate,
                         dueDate = dueDate,
                         dueTime = dueTime,
                         estimatedHoursText = estimatedHoursText,
-                        tagsText = tagsText
+                        tagsText = tagsText,
+                        requireAssignees = needsExplicitAssignees
                     )
                     if (validation.error != null) {
                         validationError = validation.error
+                        return@Button
+                    }
+
+                    if (isScheduled && initialTask == null && onSchedule != null) {
+                        val cleanPubDate = publishDate.trim()
+                        val cleanPubTime = publishTime.trim().ifBlank { "09:00" }
+                        val publishMillis = IstTime.parseIstDateTimeToMillis(cleanPubDate, cleanPubTime)
+                        val durationHrs = dueDurationHoursText.trim().toDoubleOrNull() ?: 24.0
+                        when {
+                            !Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanPubDate) ->
+                                validationError = "Enter a valid IST publish date (YYYY-MM-DD)."
+                            !Regex("^\\d{2}:\\d{2}$").matches(cleanPubTime) ->
+                                validationError = "Enter a valid IST publish time (HH:mm)."
+                            publishMillis < System.currentTimeMillis() - 60_000L ->
+                                validationError = "Publish time must be in the future (IST)."
+                            durationHrs < 1.0 || durationHrs > 8760.0 ->
+                                validationError = "Deadline window must be between 1 and 8760 hours."
+                            targetMode == ScheduleTargetMode.DEPARTMENT && selectedDepartments.isEmpty() ->
+                                validationError = "Select at least one department."
+                            targetMode == ScheduleTargetMode.ACADEMIC_YEAR && selectedAcademicYears.isEmpty() ->
+                                validationError = "Select at least one academic year."
+                            targetMode == ScheduleTargetMode.SECTION && selectedSections.isEmpty() ->
+                                validationError = "Select at least one section."
+                            else -> {
+                                val expectedDeadline = publishMillis + (durationHrs * 3_600_000.0).toLong()
+                                val maxPts = PointsCalculator.calculateMaxPoints(publishMillis, expectedDeadline)
+                                    .coerceAtLeast(10.0)
+                                onSchedule(
+                                    ScheduledTaskItem(
+                                        teamId = teamId,
+                                        adminUid = adminUid,
+                                        title = validation.cleanTitle,
+                                        description = description.trim(),
+                                        instructions = instructions.trim(),
+                                        category = category.trim().ifBlank { "General" }.take(50),
+                                        tags = validation.cleanTags,
+                                        priority = priority,
+                                        status = ScheduleStatus.PENDING,
+                                        createdByName = createdByName.ifBlank { "Admin" },
+                                        targetMode = targetMode,
+                                        targetDepartments = selectedDepartments,
+                                        targetAcademicYears = selectedAcademicYears,
+                                        targetSections = selectedSections,
+                                        targetMemberUids = selectedMembers.map { it.uid },
+                                        targetMemberNames = selectedMembers.map { it.displayName },
+                                        scheduledPublishAtMillis = publishMillis,
+                                        scheduledPublishDate = cleanPubDate,
+                                        scheduledPublishTime = cleanPubTime,
+                                        timezone = "Asia/Kolkata",
+                                        estimatedHours = validation.parsedHours,
+                                        maxPoints = maxPts,
+                                        dueDurationHours = durationHrs,
+                                        dueDate = validation.cleanDueDate,
+                                        dueTime = validation.cleanDueTime
+                                    )
+                                )
+                            }
+                        }
                     } else {
                         onSave(
                             validation.cleanTitle,
@@ -627,7 +834,13 @@ fun TaskEditorDialog(
                 shape = TeamFlowButtonShape,
                 modifier = Modifier.testTag("save_task_button")
             ) {
-                Text(if (initialTask == null) "Assign Task" else "Save Changes")
+                Text(
+                    when {
+                        initialTask != null -> "Save Changes"
+                        isScheduled -> "Schedule Task"
+                        else -> "Assign Task"
+                    }
+                )
             }
         },
         dismissButton = {
@@ -1730,3 +1943,80 @@ fun ReasonInputDialog(
         }
     )
 }
+
+@Composable
+fun RescheduleTaskDialog(
+    scheduledTask: ScheduledTaskItem,
+    onDismiss: () -> Unit,
+    onConfirm: (newDate: String, newTime: String, newMillis: Long) -> Unit
+) {
+    var date by rememberSaveable(scheduledTask.id) {
+        mutableStateOf(scheduledTask.scheduledPublishDate.ifBlank { IstTime.todayDate() })
+    }
+    var time by rememberSaveable(scheduledTask.id) {
+        mutableStateOf(scheduledTask.scheduledPublishTime.ifBlank { "09:00" })
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PureWhite,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Column {
+                Text("Reschedule Task (IST)", fontWeight = FontWeight.Bold)
+                Text(
+                    scheduledTask.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SecondaryText
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = date,
+                    onValueChange = { date = it; errorText = null },
+                    label = { Text("Publish Date (YYYY-MM-DD)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = time,
+                    onValueChange = { time = it; errorText = null },
+                    label = { Text("Publish Time (HH:mm IST)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                errorText?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = DangerRed)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanDate = date.trim()
+                    val cleanTime = time.trim()
+                    val millis = IstTime.parseIstDateTimeToMillis(cleanDate, cleanTime)
+                    when {
+                        !Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanDate) ->
+                            errorText = "Use YYYY-MM-DD format."
+                        !Regex("^\\d{2}:\\d{2}$").matches(cleanTime) ->
+                            errorText = "Use HH:mm 24-hour IST format."
+                        millis < System.currentTimeMillis() - 60_000L ->
+                            errorText = "Pick a future date and time in IST."
+                        else -> onConfirm(cleanDate, cleanTime, millis)
+                    }
+                },
+                shape = TeamFlowButtonShape
+            ) {
+                Text("Save Schedule")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Cancel") }
+        }
+    )
+}
+

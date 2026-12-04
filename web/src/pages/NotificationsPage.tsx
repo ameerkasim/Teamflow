@@ -13,6 +13,7 @@ interface NotificationsPageProps {
   teamId: string;
   notifications: TeamNotification[];
   onNavigate: (section: NavSectionId) => void;
+  onOpenScheduledTasks?: () => void;
   onSelectTask: (taskId: string) => void;
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -21,23 +22,34 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   teamId,
   notifications,
   onNavigate,
+  onOpenScheduledTasks,
   onSelectTask,
   onShowToast,
 }) => {
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const handleOpenTarget = async (n: TeamNotification) => {
-    if (!n.read) {
-      await markNotificationRead(teamId, n.id);
-    }
-    if (n.targetType === 'TASK' && n.targetId) {
-      onSelectTask(n.targetId);
-    } else if (n.targetType === 'ANNOUNCEMENT') {
-      onNavigate('announcements');
-    } else if (n.targetType === 'JOIN_REQUEST') {
-      onNavigate('team');
-    } else {
-      onNavigate('workspace');
+    try {
+      if (!n.read) {
+        await markNotificationRead(teamId, n.id);
+      }
+      if (n.targetType === 'TASK' && n.targetId) {
+        onSelectTask(n.targetId);
+      } else if (n.targetType === 'SCHEDULED_TASK') {
+        if (onOpenScheduledTasks) {
+          onOpenScheduledTasks();
+        } else {
+          onNavigate('tasks');
+        }
+      } else if (n.targetType === 'ANNOUNCEMENT') {
+        onNavigate('announcements');
+      } else if (n.targetType === 'JOIN_REQUEST') {
+        onNavigate('team');
+      } else {
+        onNavigate('workspace');
+      }
+    } catch (err: unknown) {
+      onShowToast(err instanceof Error ? err.message : 'Failed to open notification.', 'error');
     }
   };
 
@@ -60,8 +72,15 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
           <button
             type="button"
             onClick={async () => {
-              await markAllNotificationsRead(teamId, notifications);
-              onShowToast('All notifications marked read.', 'success');
+              try {
+                await markAllNotificationsRead(teamId, notifications);
+                onShowToast('All notifications marked read.', 'success');
+              } catch (err: unknown) {
+                onShowToast(
+                  err instanceof Error ? err.message : 'Failed to mark notifications read.',
+                  'error'
+                );
+              }
             }}
             className="inline-flex items-center gap-1.5 rounded-2xl bg-[#171717] text-white px-4 py-2 text-xs font-semibold"
           >
@@ -109,8 +128,15 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
                 <button
                   type="button"
                   onClick={async () => {
-                    await deleteNotification(teamId, n.id);
-                    onShowToast('Notification removed.', 'info');
+                    try {
+                      await deleteNotification(teamId, n.id);
+                      onShowToast('Notification removed.', 'info');
+                    } catch (err: unknown) {
+                      onShowToast(
+                        err instanceof Error ? err.message : 'Failed to delete notification.',
+                        'error'
+                      );
+                    }
                   }}
                   className="h-8 w-8 rounded-xl bg-white hover:bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center"
                   title="Delete notification"

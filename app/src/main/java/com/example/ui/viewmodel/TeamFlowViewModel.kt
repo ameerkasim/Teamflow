@@ -18,6 +18,9 @@ import com.example.data.model.MemberRole
 import com.example.data.model.PointAdjustment
 import com.example.data.model.PointTransaction
 import com.example.data.model.ReportType
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduleTargetMode
+import com.example.data.model.ScheduledTaskItem
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskAttachment
@@ -82,7 +85,8 @@ data class WorkspaceDataBundle(
     val reports: List<TeamReport> = emptyList(),
     val pointTransactions: List<PointTransaction> = emptyList(),
     val pointAdjustments: List<PointAdjustment> = emptyList(),
-    val joinRequests: List<WorkspaceJoinRequest> = emptyList()
+    val joinRequests: List<WorkspaceJoinRequest> = emptyList(),
+    val scheduledTasks: List<ScheduledTaskItem> = emptyList()
 ) {
     val analytics: TeamAnalyticsSnapshot
         get() = AnalyticsCalculator.computeTeamAnalytics(members, tasks)
@@ -280,7 +284,13 @@ class TeamFlowViewModel(
                     )
                 }
 
-                combine(baseFlow, secondaryFlow, tertiaryFlow) { part, sec, enh ->
+                val scheduledTasksFlow = if (isPrivileged) {
+                    taskRepository.observeScheduledTasks(team.id)
+                } else {
+                    flowOf(emptyList())
+                }
+
+                combine(baseFlow, secondaryFlow, tertiaryFlow, scheduledTasksFlow) { part, sec, enh, scheduledTasks ->
                     UiState.Success(
                         WorkspaceDataBundle(
                             team = team,
@@ -299,7 +309,8 @@ class TeamFlowViewModel(
                             reports = enh.reports,
                             pointTransactions = enh.pointTransactions,
                             pointAdjustments = enh.pointAdjustments,
-                            joinRequests = enh.joinRequests
+                            joinRequests = enh.joinRequests,
+                            scheduledTasks = scheduledTasks
                         )
                     ) as UiState<WorkspaceDataBundle?>
                 }.catch { error ->
@@ -1129,6 +1140,49 @@ class TeamFlowViewModel(
     fun deleteTask(task: TaskItem) {
         runMutation("Task deleted") {
             taskRepository.deleteTask(task, currentActorName(), resolveCachedTeam(task.teamId))
+        }
+    }
+
+    fun createScheduledTask(scheduledTask: ScheduledTaskItem) {
+        runMutation("Task scheduled for ${scheduledTask.scheduledPublishDate} ${scheduledTask.scheduledPublishTime} IST") {
+            taskRepository.createScheduledTask(scheduledTask)
+        }
+    }
+
+    fun rescheduleTask(
+        teamId: String,
+        scheduleId: String,
+        newDate: String,
+        newTime: String,
+        newMillis: Long
+    ) {
+        runMutation("Task rescheduled to $newDate $newTime IST") {
+            taskRepository.rescheduleTask(teamId, scheduleId, newDate, newTime, newMillis)
+        }
+    }
+
+    fun cancelScheduledTask(teamId: String, scheduleId: String, taskTitle: String? = null) {
+        runMutation("Scheduled task cancelled") {
+            taskRepository.cancelScheduledTask(teamId, scheduleId, taskTitle)
+        }
+    }
+
+    fun deleteScheduledTask(teamId: String, scheduleId: String) {
+        runMutation("Scheduled task deleted") {
+            taskRepository.deleteScheduledTask(teamId, scheduleId)
+        }
+    }
+
+    fun publishScheduledTaskNow(teamId: String, scheduleId: String) {
+        runMutation("Scheduled task published & assigned") {
+            taskRepository.publishScheduledTaskNow(teamId, scheduleId)
+        }
+    }
+
+    fun checkDueScheduledTaskReminders(teamId: String, scheduledTasks: List<ScheduledTaskItem>) {
+        if (teamId.isBlank() || scheduledTasks.isEmpty()) return
+        viewModelScope.launch {
+            taskRepository.checkAndSendAdminRemindersForDueScheduledTasks(teamId, scheduledTasks)
         }
     }
 

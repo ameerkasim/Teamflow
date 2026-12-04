@@ -31,7 +31,18 @@ import {
   publishAnnouncement,
   signOutUser,
 } from './services/teamService';
-import { createTask, submitOrReviseDailyUpdate, updateTaskByAdmin } from './services/taskService';
+import {
+  cancelScheduledTask,
+  createScheduledTask,
+  createTask,
+  deleteScheduledTask,
+  rescheduleTask,
+  submitOrReviseDailyUpdate,
+  triggerManualPublish,
+  updateTaskByAdmin,
+} from './services/taskService';
+import { calculateMaxPoints } from './utils/analyticsAndPoints';
+import { parseIstDateTimeToMillis } from './utils/istTime';
 import { extractTokenFromInput } from './utils/inviteTokens';
 import {
   KEYBOARD_SHORTCUT_GROUPS,
@@ -52,6 +63,7 @@ export function App() {
   const state = useTeamFlowState();
   const [inviteToken, setInviteToken] = useState<string | null>(readInitialInviteToken);
   const [activeSection, setActiveSection] = useState<NavSectionId>('dashboard');
+  const [tasksInitialTab, setTasksInitialTab] = useState<'ACTIVE' | 'SCHEDULED'>('ACTIVE');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [portfolioMemberUid, setPortfolioMemberUid] = useState<string | null>(null);
 
@@ -84,6 +96,7 @@ export function App() {
   useEffect(() => {
     setSelectedTaskId(null);
     setPortfolioMemberUid(null);
+    setTasksInitialTab('ACTIVE');
   }, [state.activeTeam?.id]);
 
   // If member role drops admin privileges while viewing admin-only tab, return to dashboard
@@ -426,7 +439,17 @@ export function App() {
   const navigateTo = (section: NavSectionId) => {
     setSelectedTaskId(null);
     setPortfolioMemberUid(null);
+    if (section === 'tasks') {
+      setTasksInitialTab('ACTIVE');
+    }
     setActiveSection(section);
+  };
+
+  const openScheduledTasks = () => {
+    setSelectedTaskId(null);
+    setPortfolioMemberUid(null);
+    setTasksInitialTab('SCHEDULED');
+    setActiveSection('tasks');
   };
 
   const openTaskDetail = (taskId: string) => {
@@ -486,6 +509,7 @@ export function App() {
             isPrivileged={state.isPrivileged}
             members={state.members}
             tasks={state.tasks}
+            scheduledTasks={state.scheduledTasks}
             dailyUpdates={state.dailyUpdates}
             myTodayUpdate={state.myTodayUpdate}
             announcements={state.announcements}
@@ -493,6 +517,7 @@ export function App() {
             pointTransactions={state.pointTransactions}
             joinRequests={state.joinRequests}
             onNavigate={navigateTo}
+            onOpenScheduledTasks={openScheduledTasks}
             onSelectTask={openTaskDetail}
             onOpenCreateTask={() => setTaskEditorState({ open: true, editing: null })}
             onOpenDailyUpdate={() =>
@@ -509,11 +534,59 @@ export function App() {
         return (
           <TasksPage
             tasks={state.tasks}
+            scheduledTasks={state.scheduledTasks}
             members={state.members}
             uid={state.uid}
             isPrivileged={state.isPrivileged}
+            initialTab={tasksInitialTab}
             onSelectTask={openTaskDetail}
             onOpenCreateTask={() => setTaskEditorState({ open: true, editing: null })}
+            onRescheduleScheduled={async (scheduleId, newDate, newTime, newMillis) => {
+              try {
+                await rescheduleTask(activeTeam.id, scheduleId, newDate, newTime, newMillis);
+                state.showToast('Schedule updated (IST)!', 'success');
+              } catch (err: unknown) {
+                state.showToast(
+                  err instanceof Error ? err.message : 'Could not update schedule.',
+                  'error'
+                );
+              }
+            }}
+            onCancelScheduled={async (sched) => {
+              try {
+                await cancelScheduledTask(
+                  activeTeam.id,
+                  sched.id,
+                  sched.title,
+                  state.currentUserName
+                );
+                state.showToast('Scheduled task cancelled.', 'info');
+              } catch (err: unknown) {
+                state.showToast(
+                  err instanceof Error ? err.message : 'Could not cancel scheduled task.',
+                  'error'
+                );
+              }
+            }}
+            onPublishScheduledNow={async (sched) => {
+              const res = await triggerManualPublish(activeTeam.id, sched.id);
+              if (res.success) {
+                state.showToast('Scheduled task published & assigned!', 'success');
+              } else {
+                state.showToast(res.reason || 'Could not publish scheduled task.', 'error');
+              }
+            }}
+            onDeleteScheduled={async (sched) => {
+              try {
+                await deleteScheduledTask(activeTeam.id, sched.id);
+                state.showToast('Scheduled task removed.', 'info');
+              } catch (err: unknown) {
+                state.showToast(
+                  err instanceof Error ? err.message : 'Could not remove scheduled task.',
+                  'error'
+                );
+              }
+            }}
           />
         );
       case 'task_category':
@@ -636,6 +709,7 @@ export function App() {
             teamId={activeTeam.id}
             notifications={state.notifications}
             onNavigate={navigateTo}
+            onOpenScheduledTasks={openScheduledTasks}
             onSelectTask={openTaskDetail}
             onShowToast={state.showToast}
           />
@@ -700,6 +774,53 @@ export function App() {
                 team: activeTeam,
               });
               state.showToast('Task updated!', 'success');
+            } else if (
+              payload.isScheduled &&
+              payload.scheduledPublishDate &&
+              payload.scheduledPublishTime &&
+              payload.scheduledPublishAtMillis
+            ) {
+              const durationHrs = Math.max(1, Number(payload.dueDurationHours) || 24);
+              const explicitDeadline = payload.dueDate
+                ? parseIstDateTimeToMillis(payload.dueDate, payload.dueTime || '18:00')
+                : null;
+              const expectedDeadline =
+                payload.dueDurationHours && payload.dueDurationHours > 0
+                  ? payload.scheduledPublishAtMillis + durationHrs * 3_600_000
+                  : (explicitDeadline ?? payload.scheduledPublishAtMillis + 24 * 3_600_000);
+              const computedMaxPoints = Math.max(
+                10,
+                calculateMaxPoints(payload.scheduledPublishAtMillis, expectedDeadline) || 100
+              );
+              await createScheduledTask(activeTeam.id, {
+                title: payload.title,
+                description: payload.description,
+                instructions: payload.instructions,
+                category: payload.category,
+                tags: payload.tags,
+                priority: payload.priority,
+                targetMode: payload.targetMode || 'ALL',
+                targetDepartments: payload.targetDepartments,
+                targetAcademicYears: payload.targetAcademicYears,
+                targetSections: payload.targetSections,
+                targetMemberUids: payload.assignees.map((m) => m.uid),
+                targetMemberNames: payload.assignees.map((m) => m.displayName),
+                scheduledPublishAtMillis: payload.scheduledPublishAtMillis,
+                scheduledPublishDate: payload.scheduledPublishDate,
+                scheduledPublishTime: payload.scheduledPublishTime,
+                timezone: 'Asia/Kolkata',
+                estimatedHours: payload.estimatedHours,
+                maxPoints: computedMaxPoints,
+                dueDurationHours: durationHrs,
+                dueDate: payload.dueDate,
+                dueTime: payload.dueTime,
+                adminUid: activeTeam.adminUid,
+                createdByName: state.currentUserName,
+              });
+              state.showToast(
+                `Task scheduled for ${payload.scheduledPublishDate} ${payload.scheduledPublishTime} IST!`,
+                'success'
+              );
             } else {
               await createTask({
                 team: activeTeam,

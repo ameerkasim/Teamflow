@@ -1,5 +1,6 @@
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { logger } = require("firebase-functions");
 const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
@@ -12,6 +13,7 @@ const {
   collectInvalidTokenRefs,
 } = require("./notificationHelpers");
 const { validateEvaluationRequest, buildEvaluationPrompt, normalizeEvaluationResult } = require("./evaluationHelpers");
+const { publishSingleScheduledTask } = require("./scheduledTaskHelpers");
 
 initializeApp();
 
@@ -356,3 +358,156 @@ exports.evaluateTaskSubmission = onCall(
     }
   }
 );
+
+/**
+ * Dashboard-Based Secure Admin Reminder Dispatcher.
+ * Runs on-demand when an authorized Admin opens the dashboard or triggers a check.
+ * Identifies pending scheduled tasks whose scheduledPublishAtMillis <= now and reminderSent != true,
+ * and atomically dispatches a single TASK_REMINDER notification to the workspace Admin.
+ */
+exports.checkAndSendAdminReminders = onCall(
+  {
+    database: DATABASE_ID,
+    region: "us-central1",
+  },
+  async (request) => {
+    if (!request.auth || !request.auth.uid) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+
+    const { teamId } = request.data || {};
+    if (!teamId) {
+      throw new HttpsError("invalid-argument", "Missing teamId parameter.");
+    }
+
+    const db = getFirestore(DATABASE_ID);
+    const uid = request.auth.uid;
+
+    const teamRef = db.collection("teams").doc(teamId);
+    const teamSnap = await teamRef.get();
+    if (!teamSnap.exists) {
+      throw new HttpsError("not-found", "Workspace team not found.");
+    }
+
+    const teamData = teamSnap.data() || {};
+    const adminUids = Array.isArray(teamData.adminUids) ? teamData.adminUids : [teamData.adminUid];
+    const isOwnerOrAdmin = adminUids.includes(uid) || teamData.adminUid === uid || teamData.ownerUid === uid;
+
+    if (!isOwnerOrAdmin) {
+      throw new HttpsError("permission-denied", "Only workspace administrators can trigger admin reminders.");
+    }
+
+    const now = Date.now();
+    const scheduledCol = teamRef.collection("scheduled_tasks");
+    const snapshot = await scheduledCol
+      .where("status", "==", "PENDING")
+      .where("scheduledPublishAtMillis", "<=", now)
+      .limit(20)
+      .get();
+
+    let remindedCount = 0;
+
+    for (const docSnap of snapshot.docs) {
+      const data = docSnap.data();
+      if (data.reminderSent === true) continue;
+
+      const scheduleId = docSnap.id;
+      const lockRef = db.collection("_schedule_locks").doc(`${teamId}_remind_${scheduleId}`);
+
+      const acquired = await db.runTransaction(async (tx) => {
+        const lockSnap = await tx.get(lockRef);
+        if (lockSnap.exists) return false;
+
+        const freshSchedSnap = await tx.get(docSnap.ref);
+        if (!freshSchedSnap.exists || freshSchedSnap.data().status !== "PENDING" || freshSchedSnap.data().reminderSent === true) {
+          return false;
+        }
+
+        tx.set(lockRef, {
+          teamId,
+          scheduleId,
+          status: "REMINDED",
+          timestamp: FieldValue.serverTimestamp(),
+        });
+
+        tx.update(docSnap.ref, {
+          reminderSent: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const notifRef = teamRef.collection("notifications").doc();
+        tx.set(notifRef, {
+          teamId,
+          recipientUid: uid,
+          adminUid: teamData.adminUid,
+          type: "TASK_REMINDER",
+          title: `Scheduled Task Reminder: ${data.title}`,
+          message: `Scheduled task "${data.title}" is due for publishing (Target: ${data.scheduledPublishDate} ${data.scheduledPublishTime}). Click Publish to assign to members.`,
+          targetType: "SCHEDULED_TASK",
+          targetId: scheduleId,
+          read: false,
+          actorName: "System Reminder",
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        return true;
+      });
+
+      if (acquired) {
+        remindedCount++;
+      }
+    }
+
+    logger.info("Admin checked and received scheduled task reminders", { teamId, uid, remindedCount });
+    return { success: true, remindedCount };
+  }
+);
+
+/**
+ * On-demand manual publish trigger for Workspace Admins.
+ * Allows an Admin/Faculty to immediately publish a scheduled task without waiting for the next cron tick.
+ */
+exports.triggerScheduledTaskPublish = onCall(
+  {
+    database: DATABASE_ID,
+    region: "us-central1",
+  },
+  async (request) => {
+    if (!request.auth || !request.auth.uid) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+
+    const { teamId, scheduleId } = request.data || {};
+    if (!teamId || !scheduleId) {
+      throw new HttpsError("invalid-argument", "Missing teamId or scheduleId parameter.");
+    }
+
+    const db = getFirestore(DATABASE_ID);
+    const uid = request.auth.uid;
+
+    const teamRef = db.collection("teams").doc(teamId);
+    const teamSnap = await teamRef.get();
+    if (!teamSnap.exists) {
+      throw new HttpsError("not-found", "Workspace team not found.");
+    }
+
+    const teamData = teamSnap.data() || {};
+    const adminUids = Array.isArray(teamData.adminUids) ? teamData.adminUids : [teamData.adminUid];
+    const isOwnerOrAdmin = adminUids.includes(uid) || teamData.adminUid === uid || teamData.ownerUid === uid;
+
+    if (!isOwnerOrAdmin) {
+      throw new HttpsError("permission-denied", "Only workspace administrators can trigger scheduled task publication.");
+    }
+
+    try {
+      const res = await publishSingleScheduledTask(db, teamId, scheduleId, Date.now());
+      logger.info("Admin triggered scheduled task publication", { teamId, scheduleId, uid, res });
+      return res;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      throw new HttpsError("internal", errMsg);
+    }
+  }
+);
+

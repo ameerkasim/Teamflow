@@ -11,6 +11,11 @@ object InviteTokenHelper {
     const val DEEP_LINK_SCHEME = "teamflow"
     const val DEEP_LINK_HOST = "invite"
     const val WEB_LINK_HOST = "teamflow.app"
+    val ACCEPTED_WEB_LINK_HOSTS = setOf(
+        WEB_LINK_HOST,
+        "gen-lang-client-0654512471.web.app",
+        "gen-lang-client-0654512471.firebaseapp.com"
+    )
     const val APP_PACKAGE_NAME = "com.aistudio.teamflow.kxmpzq"
     const val GMAIL_PACKAGE_NAME = "com.google.android.gm"
     const val DEFAULT_APP_DOWNLOAD_URL =
@@ -184,7 +189,7 @@ object InviteTokenHelper {
                 uri.host.equals(DEEP_LINK_HOST, ignoreCase = true)
             val isHttpsLink = (uri.scheme.equals("https", ignoreCase = true) ||
                 uri.scheme.equals("http", ignoreCase = true)) &&
-                uri.host.equals(WEB_LINK_HOST, ignoreCase = true) &&
+                ACCEPTED_WEB_LINK_HOSTS.any { uri.host.equals(it, ignoreCase = true) } &&
                 (uri.path?.startsWith("/$DEEP_LINK_HOST", ignoreCase = true) == true)
             isCustomScheme || isHttpsLink
         }.getOrDefault(false)
@@ -225,7 +230,7 @@ object InviteTokenHelper {
         val isCustomScheme = uri.scheme.equals(DEEP_LINK_SCHEME, ignoreCase = true) &&
             uri.host.equals(DEEP_LINK_HOST, ignoreCase = true)
         val isHttpsLink = (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
-            uri.host.equals(WEB_LINK_HOST, ignoreCase = true) &&
+            ACCEPTED_WEB_LINK_HOSTS.any { uri.host.equals(it, ignoreCase = true) } &&
             (uri.path?.startsWith("/$DEEP_LINK_HOST", ignoreCase = true) == true)
 
         if (!isCustomScheme && !isHttpsLink) return null

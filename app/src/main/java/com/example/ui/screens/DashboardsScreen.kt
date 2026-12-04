@@ -46,6 +46,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
+import com.example.data.repository.filterDuePendingScheduledTasks
 import com.example.ui.components.AnnouncementPriorityBadge
 import com.example.ui.components.JoinRequestsActivityLogCard
 import com.example.ui.components.JoinRequestsStatusVisualizerCard
@@ -68,6 +70,7 @@ import com.example.ui.components.OverdueBadge
 import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
+import com.example.ui.components.ScheduledTaskReminderBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskPriorityBadge
 import com.example.ui.components.TaskStatusBadge
@@ -120,6 +123,8 @@ fun AdminDashboardScreen(
     onOpenTask: (String) -> Unit,
     onGoToApprovals: () -> Unit,
     onGoToTasks: () -> Unit,
+    onViewPendingScheduledTasks: () -> Unit = onGoToTasks,
+    onCheckDueScheduledReminders: () -> Unit = {},
     onGoToAnnouncements: () -> Unit,
     onGoToJoinRequests: () -> Unit = {}
 ) {
@@ -133,6 +138,14 @@ fun AdminDashboardScreen(
         AnalyticsCalculator.computeLast30DaysProductivity(bundle.tasks)
     }
     val greeting = remember { istTimeGreeting() }
+
+    LaunchedEffect(bundle.team.id, bundle.scheduledTasks) {
+        onCheckDueScheduledReminders()
+    }
+
+    val duePendingCount = remember(bundle.scheduledTasks) {
+        filterDuePendingScheduledTasks(bundle.scheduledTasks, System.currentTimeMillis()).size
+    }
 
     val pendingReviewTasks = remember(bundle.tasks) {
         bundle.tasks.filter { it.parsedStatus == TaskStatus.SUBMITTED && !it.archived }
@@ -156,6 +169,17 @@ fun AdminDashboardScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (duePendingCount > 0) {
+            item {
+                ScheduledTaskReminderBanner(
+                    pendingCount = duePendingCount,
+                    onViewScheduled = onViewPendingScheduledTasks,
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .fillMaxWidth()
+                )
+            }
+        }
         // Welcome Hero Card with Soft Pastel Gradient
         item {
             Card(

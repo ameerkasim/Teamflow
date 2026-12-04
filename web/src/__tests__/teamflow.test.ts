@@ -5,7 +5,13 @@ import {
   computeLeaderboard,
 } from '../utils/analyticsAndPoints';
 import { extractTokenFromInput, hashToken, maskEmail } from '../utils/inviteTokens';
-import { formatDurationMillis, parseIstDateTimeToMillis } from '../utils/istTime';
+import {
+  formatDurationMillis,
+  istDateString,
+  istTimeString,
+  parseIstDateTimeToMillis,
+} from '../utils/istTime';
+import { buildManualPublishScheduleMetadata } from '../utils/scheduledTaskUtils';
 import { buildJoinRequestsCsv } from '../utils/joinRequestActivity';
 import { isEditableTarget, resolveGoToSectionShortcut } from '../utils/keyboardShortcuts';
 import type { PointTransaction, Team, TeamMember, WorkspaceJoinRequest } from '../types/models';
@@ -153,5 +159,29 @@ describe('TeamFlow Web Core Domain Logic', () => {
     expect(isEditableTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget({ tagName: 'BODY' } as unknown as EventTarget)).toBe(false);
+  });
+
+  it('computes IST manual publish metadata across UTC day boundaries and explicit deadlines', () => {
+    // 2026-12-03 20:15 UTC == 2026-12-04 01:45 IST
+    const nowUtc = Date.UTC(2026, 11, 3, 20, 15, 0);
+    expect(istDateString(nowUtc)).toBe('2026-12-04');
+    expect(istTimeString(nowUtc)).toBe('01:45');
+
+    const withDuration = buildManualPublishScheduleMetadata(nowUtc, {
+      dueDurationHours: 48,
+    });
+    expect(withDuration.startDate).toBe('2026-12-04');
+    expect(withDuration.dueDate).toBe('2026-12-06');
+    expect(withDuration.dueTime).toBe('01:45');
+    expect(withDuration.deadlineMillis).toBe(nowUtc + 48 * 3_600_000);
+
+    const withExplicitDeadline = buildManualPublishScheduleMetadata(nowUtc, {
+      dueDate: '2026-12-10',
+      dueTime: '17:30',
+    });
+    expect(withExplicitDeadline.startDate).toBe('2026-12-04');
+    expect(withExplicitDeadline.dueDate).toBe('2026-12-10');
+    expect(withExplicitDeadline.dueTime).toBe('17:30');
+    expect(withExplicitDeadline.deadlineMillis).toBe(parseIstDateTimeToMillis('2026-12-10', '17:30'));
   });
 });

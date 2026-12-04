@@ -15,9 +15,18 @@ function toIstShiftedDate(utcMillis: number): Date {
   return new Date(utcMillis + IST_OFFSET_MS);
 }
 
-export function todayDate(nowMillis = Date.now()): string {
-  const d = toIstShiftedDate(nowMillis);
+export function istDateString(millis = Date.now()): string {
+  const d = toIstShiftedDate(millis);
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+export function istTimeString(millis = Date.now()): string {
+  const d = toIstShiftedDate(millis);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+}
+
+export function todayDate(nowMillis = Date.now()): string {
+  return istDateString(nowMillis);
 }
 
 export function daysAgoDate(days: number, nowMillis = Date.now()): string {

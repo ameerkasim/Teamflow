@@ -82,6 +82,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid in teamDoc(teamId).memberUids;
     }
 
+    function isTeamAdminUid(teamData, uid) {
+      return uid == teamData.adminUid ||
+        ('ownerUid' in teamData && teamData.ownerUid == uid) ||
+        ('adminUids' in teamData && teamData.adminUids is list && uid in teamData.adminUids);
+    }
+
     // --- ENTITY VALIDATION HELPERS ---
     function isValidUserProfile(data) {
       return isValidId(data.userId) &&
@@ -220,8 +226,8 @@ service cloud.firestore {
         (!('tags' in data) || isValidStringList(data.tags, 10)) &&
         data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
         data.status in ['ASSIGNED', 'IN_PROGRESS', 'SUBMITTED', 'APPROVED', 'REJECTED', 'BLOCKED', 'CANCELLED'] &&
-        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
-        data.assigneeNames is list && data.assigneeNames.size() >= 1 && data.assigneeNames.size() <= 10 && data.assigneeNames[0] is string &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 100 && data.assigneeUids[0] is string &&
+        data.assigneeNames is list && data.assigneeNames.size() >= 1 && data.assigneeNames.size() <= 100 && data.assigneeNames[0] is string &&
         isValidId(data.createdByUid) &&
         isValidString(data.createdByName, 1, 80) &&
         isValidString(data.startDate, 8, 20) &&
@@ -250,7 +256,7 @@ service cloud.firestore {
         isValidId(data.adminUid) &&
         isValidId(data.memberUid) &&
         isValidString(data.memberName, 1, 80) &&
-        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 100 && data.assigneeUids[0] is string &&
         data.revisionNumber is int && data.revisionNumber >= 1 && data.revisionNumber <= 1000 &&
         isValidString(data.workCompleted, 1, 2000) &&
         data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100 &&
@@ -351,7 +357,7 @@ service cloud.firestore {
       return isValidId(data.teamId) &&
         isValidId(data.taskId) &&
         isValidId(data.adminUid) &&
-        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 100 && data.assigneeUids[0] is string &&
         isValidId(data.authorUid) &&
         isValidString(data.authorName, 1, 80) &&
         data.authorRole in ['OWNER', 'ADMIN', 'MEMBER'] &&
@@ -363,7 +369,7 @@ service cloud.firestore {
       return isValidId(data.teamId) &&
         isValidId(data.taskId) &&
         isValidId(data.adminUid) &&
-        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 10 && data.assigneeUids[0] is string &&
+        data.assigneeUids is list && data.assigneeUids.size() >= 1 && data.assigneeUids.size() <= 100 && data.assigneeUids[0] is string &&
         isValidId(data.uploaderUid) &&
         isValidString(data.uploaderName, 1, 80) &&
         isValidString(data.fileName, 1, 200) &&
@@ -490,6 +496,39 @@ service cloud.firestore {
         isValidString(data.reviewerName, 1, 80) &&
         data.decision in ['APPROVED', 'REJECTED', 'CHANGES_REQUESTED'] &&
         isValidString(data.feedback, 1, 1000);
+    }
+
+    function isValidScheduledTask(data) {
+      return isValidId(data.teamId) &&
+        isValidId(data.adminUid) &&
+        isValidString(data.title, 2, 120) &&
+        isOptString(data, 'description', 2000) &&
+        isOptString(data, 'instructions', 2000) &&
+        isValidString(data.category, 1, 50) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 10)) &&
+        data.priority in ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] &&
+        data.status in ['PENDING', 'PUBLISHING', 'PUBLISHED', 'CANCELLED', 'FAILED'] &&
+        isValidId(data.createdByUid) &&
+        isValidString(data.createdByName, 1, 80) &&
+        data.targetMode in ['ALL', 'DEPARTMENT', 'ACADEMIC_YEAR', 'SECTION', 'INDIVIDUAL'] &&
+        (!('targetDepartments' in data) || (data.targetDepartments is list && data.targetDepartments.size() <= 20)) &&
+        (!('targetAcademicYears' in data) || (data.targetAcademicYears is list && data.targetAcademicYears.size() <= 10)) &&
+        (!('targetSections' in data) || (data.targetSections is list && data.targetSections.size() <= 20)) &&
+        (!('targetMemberUids' in data) || (data.targetMemberUids is list && data.targetMemberUids.size() <= 100)) &&
+        (!('targetMemberNames' in data) || (data.targetMemberNames is list && data.targetMemberNames.size() <= 100)) &&
+        data.scheduledPublishAtMillis is int && data.scheduledPublishAtMillis >= 0 &&
+        isValidString(data.scheduledPublishDate, 8, 20) &&
+        isValidString(data.scheduledPublishTime, 3, 12) &&
+        isValidString(data.timezone, 2, 60) &&
+        data.estimatedHours is number && data.estimatedHours >= 0 && data.estimatedHours <= 500 &&
+        data.maxPoints is number && data.maxPoints >= 0 && data.maxPoints <= 10000 &&
+        (!('dueDurationHours' in data) || (data.dueDurationHours is number && data.dueDurationHours >= 1 && data.dueDurationHours <= 8760)) &&
+        isOptString(data, 'dueDate', 20) &&
+        isOptString(data, 'dueTime', 12) &&
+        isOptString(data, 'publishedTaskId', 128) &&
+        (!('publishedAtMillis' in data) || (data.publishedAtMillis is int && data.publishedAtMillis >= 0)) &&
+        isOptString(data, 'failureReason', 500) &&
+        (!('aiEvaluationConfig' in data) || (data.aiEvaluationConfig is map && data.aiEvaluationConfig.enabled is bool));
     }
 
     // --- COLLECTION RULES ---
@@ -996,8 +1035,7 @@ service cloud.firestore {
           allow list: if isSignedIn() && (
             isTeamAdmin(teamId) || (
               resource.data.releasedToMember == true &&
-              resource.data.memberUid == request.auth.uid &&
-              request.auth.uid in resource.data.assigneeUids
+              resource.data.memberUid == request.auth.uid
             )
           );
           allow create, delete: if false;
@@ -1164,14 +1202,35 @@ service cloud.firestore {
           isValidId(notificationId) &&
           isValidNotification(incoming()) &&
           incoming().teamId == teamId &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
+          incoming().read == false &&
           incoming().keys().hasAll(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['teamId', 'recipientUid', 'adminUid', 'type', 'title', 'message', 'targetType', 'targetId', 'read', 'actorName', 'createdAt', 'updatedAt']) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
-          (request.auth.uid in teamDoc(teamId).memberUids ||
-           (incoming().type == 'JOIN_REQUEST_SUBMITTED' &&
-            incoming().recipientUid == teamDoc(teamId).adminUid &&
-            exists(/databases/$(database)/documents/teams/$(teamId)/join_requests/$(teamId + '_' + request.auth.uid))));
+          (
+            (isTeamAdmin(teamId) && (
+              (incoming().type == 'TASK_REMINDER' &&
+               incoming().recipientUid == request.auth.uid &&
+               incoming().targetType == 'SCHEDULED_TASK' &&
+               isValidId(incoming().targetId) &&
+               exists(/databases/$(database)/documents/teams/$(teamId)/scheduled_tasks/$(incoming().targetId))) ||
+              (incoming().type in ['TASK_ASSIGNED', 'SUBMISSION_APPROVED', 'SUBMISSION_REJECTED', 'FEEDBACK_ADDED', 'POINTS_ADJUSTED', 'JOIN_REQUEST_APPROVED', 'ROLE_UPDATED', 'OWNERSHIP_TRANSFERRED', 'ANNOUNCEMENT'] &&
+               incoming().recipientUid in teamDoc(teamId).memberUids)
+            )) ||
+            (request.auth.uid in teamDoc(teamId).memberUids &&
+             incoming().recipientUid in teamDoc(teamId).memberUids &&
+             incoming().recipientUid != request.auth.uid &&
+             incoming().type in ['SUBMISSION_RECEIVED', 'TASK_UPDATED', 'FEEDBACK_ADDED'] &&
+             incoming().targetType == 'TASK' &&
+             isValidId(incoming().targetId) &&
+             exists(/databases/$(database)/documents/teams/$(teamId)/tasks/$(incoming().targetId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)/tasks/$(incoming().targetId)).data.assigneeUids &&
+             isTeamAdminUid(teamDoc(teamId), incoming().recipientUid)) ||
+            (incoming().type == 'JOIN_REQUEST_SUBMITTED' &&
+             incoming().recipientUid == teamDoc(teamId).adminUid &&
+             exists(/databases/$(database)/documents/teams/$(teamId)/join_requests/$(teamId + '_' + request.auth.uid)))
+          );
 
         allow update: if isSignedIn() &&
           isValidId(teamId) &&
@@ -1366,6 +1425,93 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+
+      // Scheduled tasks: Admin/Owner only. Unpublished tasks must never be visible to members/students.
+      match /scheduled_tasks/{scheduleId} {
+        allow get: if isSignedIn() && isValidId(teamId) && isValidId(scheduleId) && isTeamAdmin(teamId);
+        allow list: if isSignedIn() && isTeamAdmin(teamId);
+
+        allow create: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(scheduleId) &&
+          isTeamAdmin(teamId) &&
+          incoming().teamId == teamId &&
+          incoming().adminUid == teamDoc(teamId).adminUid &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          incoming().keys().hasAll(['teamId', 'adminUid', 'title', 'category', 'priority', 'status', 'createdByUid', 'createdByName', 'targetMode', 'scheduledPublishAtMillis', 'scheduledPublishDate', 'scheduledPublishTime', 'timezone', 'estimatedHours', 'maxPoints', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'teamId', 'adminUid', 'title', 'description', 'instructions', 'category', 'tags',
+            'priority', 'status', 'createdByUid', 'createdByName', 'targetMode',
+            'targetDepartments', 'targetAcademicYears', 'targetSections',
+            'targetMemberUids', 'targetMemberNames', 'scheduledPublishAtMillis',
+            'scheduledPublishDate', 'scheduledPublishTime', 'timezone', 'estimatedHours',
+            'maxPoints', 'dueDurationHours', 'dueDate', 'dueTime', 'aiEvaluationConfig',
+            'publishedTaskId', 'publishedAtMillis', 'failureReason', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidScheduledTask(incoming());
+
+        allow update: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(scheduleId) &&
+          isTeamAdmin(teamId) &&
+          existing().status != 'PUBLISHED' &&
+          incoming().teamId == existing().teamId &&
+          incoming().adminUid == existing().adminUid &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'instructions', 'category', 'tags', 'priority',
+            'status', 'targetMode', 'targetDepartments', 'targetAcademicYears', 'targetSections',
+            'targetMemberUids', 'targetMemberNames', 'scheduledPublishAtMillis',
+            'scheduledPublishDate', 'scheduledPublishTime', 'timezone', 'estimatedHours',
+            'maxPoints', 'dueDurationHours', 'dueDate', 'dueTime', 'aiEvaluationConfig',
+            'publishedTaskId', 'publishedAtMillis', 'failureReason', 'updatedAt'
+          ]) &&
+          isValidScheduledTask(incoming());
+
+        allow delete: if isSignedIn() &&
+          isValidId(teamId) &&
+          isValidId(scheduleId) &&
+          isTeamAdmin(teamId) &&
+          (existing().status in ['PENDING', 'CANCELLED', 'FAILED']);
+
+        match /reminded_admins/{adminUid} {
+          allow get: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(scheduleId) &&
+            isValidId(adminUid) &&
+            isTeamAdmin(teamId) &&
+            request.auth.uid == adminUid;
+          allow list: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(scheduleId) &&
+            isTeamAdmin(teamId) &&
+            resource.data.adminUid == request.auth.uid;
+          allow create: if isSignedIn() &&
+            isValidId(teamId) &&
+            isValidId(scheduleId) &&
+            isValidId(adminUid) &&
+            isTeamAdmin(teamId) &&
+            request.auth.uid == adminUid &&
+            get(/databases/$(database)/documents/teams/$(teamId)/scheduled_tasks/$(scheduleId)).data.status == 'PENDING' &&
+            incoming().teamId == teamId &&
+            incoming().scheduleId == scheduleId &&
+            incoming().adminUid == request.auth.uid &&
+            incoming().keys().hasAll(['teamId', 'scheduleId', 'adminUid', 'createdAt']) &&
+            incoming().keys().hasOnly(['teamId', 'scheduleId', 'adminUid', 'createdAt']) &&
+            isValidTimestamp(incoming().createdAt);
+          allow update, delete: if false;
+        }
+      }
+    }
+
+    // Server-side publication locks: Admin SDK only, no client access.
+    match /_schedule_locks/{lockId} {
+      allow read, write: if false;
     }
   }
 }

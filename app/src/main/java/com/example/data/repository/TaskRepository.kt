@@ -20,6 +20,9 @@ import com.example.data.model.MemberRole
 import com.example.data.model.PointAdjustment
 import com.example.data.model.PointTransaction
 import com.example.data.model.ProofStatus
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduleTargetMode
+import com.example.data.model.ScheduledTaskItem
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskAttachment
@@ -2045,5 +2048,437 @@ class TaskRepository(
             Result.failure(e)
         }
     }
+
+    // -------------------------------------------------------------
+    // AUTOMATED SCHEDULED TASK ASSIGNMENT SYSTEM
+    // -------------------------------------------------------------
+
+    fun observeScheduledTasks(teamId: String): Flow<List<ScheduledTaskItem>> {
+        if (teamId.isBlank()) return flow { emit(emptyList()) }
+        val path = "teams/$teamId/scheduled_tasks"
+        return db.collection("teams").document(teamId)
+            .collection("scheduled_tasks")
+            .orderBy("scheduledPublishAtMillis")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.documents.mapNotNull { doc ->
+                    runCatching { doc.toObject(ScheduledTaskItem::class.java)?.copy(id = doc.id) }.getOrNull()
+                }
+            }
+            .catch { e ->
+                handleFirestoreError(e, OperationType.LIST, path)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun createScheduledTask(scheduledTask: ScheduledTaskItem): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("User not authenticated"))
+        return try {
+            val schedRef = db.collection("teams").document(scheduledTask.teamId)
+                .collection("scheduled_tasks").document()
+            val docId = schedRef.id
+            val safeCreatorName = scheduledTask.createdByName.trim().ifBlank { "Admin" }.take(80)
+            schedRef.set(scheduledTask.copy(id = docId, createdByUid = uid, createdByName = safeCreatorName).toCreateMap()).await()
+
+            teamRepository.logActivityInternal(
+                teamId = scheduledTask.teamId,
+                adminUid = scheduledTask.adminUid,
+                actorUid = uid,
+                actorName = safeCreatorName,
+                actorRole = "ADMIN",
+                action = "TASK_SCHEDULED",
+                targetType = "SCHEDULED_TASK",
+                targetId = docId,
+                targetTitle = scheduledTask.title,
+                details = "Task scheduled for ${scheduledTask.scheduledPublishDate} ${scheduledTask.scheduledPublishTime} (${scheduledTask.targetMode.label})"
+            )
+            Result.success(docId)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rescheduleTask(
+        teamId: String,
+        scheduleId: String,
+        newDate: String,
+        newTime: String,
+        newMillis: Long
+    ): Result<Unit> {
+        return try {
+            db.collection("teams").document(teamId)
+                .collection("scheduled_tasks").document(scheduleId)
+                .update(
+                    mapOf(
+                        "scheduledPublishDate" to newDate,
+                        "scheduledPublishTime" to newTime,
+                        "scheduledPublishAtMillis" to newMillis,
+                        "status" to ScheduleStatus.PENDING.name,
+                        "failureReason" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun cancelScheduledTask(
+        teamId: String,
+        scheduleId: String,
+        taskTitle: String? = null
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("User not authenticated"))
+        return try {
+            db.collection("teams").document(teamId)
+                .collection("scheduled_tasks").document(scheduleId)
+                .update(
+                    mapOf(
+                        "status" to ScheduleStatus.CANCELLED.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+            if (!taskTitle.isNullOrBlank()) {
+                val teamDoc = db.collection("teams").document(teamId).get().await()
+                val adminUid = teamDoc.getString("adminUid") ?: uid
+                teamRepository.logActivityInternal(
+                    teamId = teamId,
+                    adminUid = adminUid,
+                    actorUid = uid,
+                    actorName = "Admin",
+                    actorRole = "ADMIN",
+                    action = "TASK_SCHEDULE_CANCELLED",
+                    targetType = "SCHEDULED_TASK",
+                    targetId = scheduleId,
+                    targetTitle = taskTitle,
+                    details = "Scheduled task \"$taskTitle\" was cancelled"
+                )
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteScheduledTask(
+        teamId: String,
+        scheduleId: String
+    ): Result<Unit> {
+        return try {
+            db.collection("teams").document(teamId)
+                .collection("scheduled_tasks").document(scheduleId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishScheduledTaskNow(
+        teamId: String,
+        scheduleId: String
+    ): Result<String> {
+        return try {
+            val uid = requireUserId()
+            val team = resolveTeam(teamId, null)
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can publish scheduled tasks." }
+
+            val schedRef = db.collection("teams").document(teamId)
+                .collection("scheduled_tasks").document(scheduleId)
+            val schedDoc = schedRef.get().await()
+            val sched = schedDoc.toObject(ScheduledTaskItem::class.java)?.copy(id = schedDoc.id)
+                ?: return Result.failure(IllegalStateException("Scheduled task not found"))
+
+            if (sched.status == ScheduleStatus.PUBLISHED) {
+                return Result.success(sched.publishedTaskId.ifBlank { sched.id })
+            }
+            if (sched.status != ScheduleStatus.PENDING) {
+                return Result.failure(IllegalStateException("Scheduled task status is ${sched.status.name}"))
+            }
+
+            val membersSnap = db.collection("teams").document(teamId)
+                .collection("members").get().await()
+            val allMembers = membersSnap.documents.mapNotNull { it.toObject(TeamMember::class.java) }
+                .filter { it.accountStatus == AccountStatus.ACTIVE.name && it.parsedRole == MemberRole.MEMBER }
+
+            val targetMembers = when (sched.targetMode) {
+                ScheduleTargetMode.ALL -> allMembers
+                ScheduleTargetMode.INDIVIDUAL -> {
+                    val uids = sched.targetMemberUids.toSet()
+                    allMembers.filter { it.uid in uids }
+                }
+                ScheduleTargetMode.DEPARTMENT -> {
+                    val depts = sched.targetDepartments.map { it.uppercase() }.toSet()
+                    allMembers.filter { m ->
+                        val bioText = "${m.jobTitle.orEmpty()} ${m.bio.orEmpty()} ${m.skills.joinToString(" ")}".uppercase()
+                        depts.any { bioText.contains(it) }
+                    }
+                }
+                ScheduleTargetMode.ACADEMIC_YEAR -> {
+                    val years = sched.targetAcademicYears.map { it.uppercase() }.toSet()
+                    allMembers.filter { m ->
+                        val bioText = "${m.jobTitle.orEmpty()} ${m.bio.orEmpty()} ${m.skills.joinToString(" ")}".uppercase()
+                        years.any { bioText.contains(it) }
+                    }
+                }
+                ScheduleTargetMode.SECTION -> {
+                    val secs = sched.targetSections.map { it.uppercase() }.toSet()
+                    allMembers.filter { m ->
+                        val bioText = "${m.jobTitle.orEmpty()} ${m.bio.orEmpty()} ${m.skills.joinToString(" ")}".uppercase()
+                        secs.any { bioText.contains(it) }
+                    }
+                }
+            }.take(100)
+
+            if (targetMembers.isEmpty()) {
+                val failMsg = "No eligible active members found matching target criteria."
+                schedRef.update(
+                    mapOf(
+                        "status" to ScheduleStatus.FAILED.name,
+                        "failureReason" to failMsg,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                return Result.failure(IllegalStateException(failMsg))
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            val dates = computeScheduledPublishDates(
+                nowMillis = nowMillis,
+                dueDurationHours = sched.dueDurationHours,
+                dueDate = sched.dueDate,
+                dueTime = sched.dueTime
+            )
+
+            val taskRef = db.collection("teams").document(teamId).collection("tasks").document()
+            val taskId = taskRef.id
+            val safeTitle = sched.title.trim().take(120).ifBlank { "Scheduled Task" }
+            val safeCreatorName = sched.createdByName.trim().ifBlank { "Admin" }.take(80)
+            val safeCategory = sched.category.trim().take(50).ifBlank { "General" }
+            val assigneeUids = targetMembers.map { it.uid }
+            val assigneeNames = targetMembers.map { it.displayName.trim().take(80).ifBlank { "Member" } }
+
+            val publishedTaskId = db.runTransaction { transaction ->
+                val freshSchedSnap = transaction.get(schedRef)
+                if (!freshSchedSnap.exists()) {
+                    throw IllegalStateException("Scheduled task not found")
+                }
+                val currentStatus = freshSchedSnap.getString("status")
+                if (currentStatus == ScheduleStatus.PUBLISHED.name) {
+                    return@runTransaction freshSchedSnap.getString("publishedTaskId").orEmpty().ifBlank { scheduleId }
+                }
+                if (currentStatus != ScheduleStatus.PENDING.name) {
+                    throw IllegalStateException("Scheduled task status is $currentStatus")
+                }
+
+                val taskPayload = mutableMapOf<String, Any>(
+                    "teamId" to teamId,
+                    "adminUid" to sched.adminUid,
+                    "title" to safeTitle,
+                    "description" to sched.description.trim().take(2000),
+                    "descriptionImageUrls" to emptyList<String>(),
+                    "instructions" to sched.instructions.trim().take(2000),
+                    "category" to safeCategory,
+                    "tags" to sched.tags.take(10),
+                    "priority" to sched.priority.name,
+                    "status" to TaskStatus.ASSIGNED.name,
+                    "assigneeUids" to assigneeUids,
+                    "assigneeNames" to assigneeNames,
+                    "createdByUid" to uid,
+                    "createdByName" to safeCreatorName,
+                    "startDate" to dates.startDate,
+                    "dueDate" to dates.dueDate.take(20),
+                    "dueTime" to dates.dueTime.take(12),
+                    "estimatedHours" to sched.estimatedHours.coerceIn(0.0, 500.0),
+                    "loggedHours" to 0.0,
+                    "progressPercent" to 0,
+                    "assignedAtMillis" to nowMillis,
+                    "deadlineAtMillis" to dates.deadlineMillis,
+                    "maxPoints" to sched.maxPoints.coerceIn(0.0, 10000.0),
+                    "archived" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                transaction.set(taskRef, taskPayload)
+
+                targetMembers.forEach { member ->
+                    val assignRef = db.collection("teams").document(teamId)
+                        .collection("task_assignments").document("${taskId}_${member.uid}")
+                    val assignMap = mutableMapOf<String, Any>(
+                        "teamId" to teamId,
+                        "taskId" to taskId,
+                        "taskTitle" to safeTitle.take(140),
+                        "adminUid" to sched.adminUid,
+                        "memberUid" to member.uid,
+                        "memberName" to member.displayName.trim().take(80).ifBlank { "Member" },
+                        "assignmentStatus" to AssignmentStatus.ASSIGNED.name,
+                        "workStatus" to AssignmentWorkStatus.NOT_STARTED.name,
+                        "progressPercent" to 0,
+                        "loggedHours" to 0.0,
+                        "submissionStatus" to AssignmentSubmissionStatus.NOT_SUBMITTED.name,
+                        "submissionCount" to 0,
+                        "assignedAtMillis" to nowMillis,
+                        "deadlineAtMillis" to dates.deadlineMillis,
+                        "maxPoints" to sched.maxPoints.coerceIn(0.0, 10000.0),
+                        "autoPoints" to 0.0,
+                        "finalPoints" to 0.0,
+                        "approvalStatus" to "NOT_SUBMITTED",
+                        "proofStatus" to ProofStatus.NONE.name,
+                        "proofCount" to 0,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (member.email.isNotBlank()) {
+                        assignMap["memberEmail"] = member.email.take(160)
+                    }
+                    transaction.set(assignRef, assignMap)
+
+                    val notifRef = db.collection("teams").document(teamId)
+                        .collection("notifications").document()
+                    transaction.set(
+                        notifRef,
+                        mapOf(
+                            "teamId" to teamId,
+                            "recipientUid" to member.uid,
+                            "adminUid" to sched.adminUid,
+                            "type" to "TASK_ASSIGNED",
+                            "title" to "New Task Assigned: $safeTitle".take(120),
+                            "message" to "You have been assigned to \"$safeTitle\". Deadline: ${dates.dueDate} ${dates.dueTime} IST.".take(500),
+                            "targetType" to "TASK",
+                            "targetId" to taskId,
+                            "read" to false,
+                            "actorName" to safeCreatorName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                transaction.update(
+                    schedRef,
+                    mapOf(
+                        "status" to ScheduleStatus.PUBLISHED.name,
+                        "publishedTaskId" to taskId,
+                        "publishedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                taskId
+            }.await()
+
+            Result.success(publishedTaskId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkAndSendAdminRemindersForDueScheduledTasks(
+        teamId: String,
+        scheduledTasks: List<ScheduledTaskItem>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        if (teamId.isBlank() || scheduledTasks.isEmpty()) return
+        val dueTasks = filterDuePendingScheduledTasks(scheduledTasks, nowMillis)
+        if (dueTasks.isEmpty()) return
+
+        for (task in dueTasks) {
+            val schedRef = db.collection("teams").document(teamId)
+                .collection("scheduled_tasks").document(task.id)
+            val reminderRef = schedRef.collection("reminded_admins").document(uid)
+            val notifRef = db.collection("teams").document(teamId)
+                .collection("notifications").document()
+            runCatching {
+                db.runTransaction { transaction ->
+                    val reminderSnap = transaction.get(reminderRef)
+                    if (reminderSnap.exists()) return@runTransaction null
+                    val schedSnap = transaction.get(schedRef)
+                    if (!schedSnap.exists()) return@runTransaction null
+                    if (schedSnap.getString("status") != ScheduleStatus.PENDING.name) return@runTransaction null
+
+                    val title = (schedSnap.getString("title") ?: task.title).trim().ifBlank { "Scheduled Task" }
+                    val adminUid = schedSnap.getString("adminUid") ?: task.adminUid.ifBlank { uid }
+
+                    transaction.set(
+                        reminderRef,
+                        mapOf(
+                            "teamId" to teamId,
+                            "scheduleId" to task.id,
+                            "adminUid" to uid,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    transaction.set(
+                        notifRef,
+                        mapOf(
+                            "teamId" to teamId,
+                            "recipientUid" to uid,
+                            "adminUid" to adminUid,
+                            "type" to "TASK_REMINDER",
+                            "title" to "Scheduled Task Reminder",
+                            "message" to "Scheduled task \"${title.take(120)}\" is due for manual publication.".take(500),
+                            "targetType" to "SCHEDULED_TASK",
+                            "targetId" to task.id,
+                            "read" to false,
+                            "actorName" to "System",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    null
+                }.await()
+            }
+        }
+    }
 }
+
+internal data class ScheduledPublishDates(
+    val deadlineMillis: Long,
+    val startDate: String,
+    val dueDate: String,
+    val dueTime: String
+)
+
+internal fun filterDuePendingScheduledTasks(
+    scheduledTasks: List<ScheduledTaskItem>,
+    nowMillis: Long
+): List<ScheduledTaskItem> =
+    scheduledTasks.filter { it.status == ScheduleStatus.PENDING && it.scheduledPublishAtMillis <= nowMillis }
+
+internal fun computeScheduledPublishDates(
+    nowMillis: Long,
+    dueDurationHours: Double?,
+    dueDate: String,
+    dueTime: String
+): ScheduledPublishDates {
+    val cleanDueDate = dueDate.trim()
+    val cleanDueTime = dueTime.trim()
+    val hasDuration = dueDurationHours != null && dueDurationHours > 0.0
+    val explicitDeadline = if (!hasDuration && cleanDueDate.isNotBlank()) {
+        runCatching {
+            IstTime.parseIstDateTimeToMillis(cleanDueDate, cleanDueTime.ifBlank { "18:00" })
+        }.getOrNull()
+    } else {
+        null
+    }
+    val effectiveHours = dueDurationHours?.takeIf { it > 0.0 } ?: 24.0
+    val deadlineMillis = explicitDeadline ?: (nowMillis + (effectiveHours * 3_600_000.0).toLong())
+    val sdfDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+        timeZone = IstTime.timeZone
+    }
+    val sdfTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+        timeZone = IstTime.timeZone
+    }
+    return ScheduledPublishDates(
+        deadlineMillis = deadlineMillis,
+        startDate = sdfDate.format(java.util.Date(nowMillis)),
+        dueDate = cleanDueDate.ifBlank { sdfDate.format(java.util.Date(deadlineMillis)) },
+        dueTime = cleanDueTime.ifBlank { sdfTime.format(java.util.Date(deadlineMillis)) }
+    )
+}
+
 

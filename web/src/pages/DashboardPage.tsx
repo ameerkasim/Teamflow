@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,6 +19,7 @@ import {
   type ApprovalHistory,
   type DailyUpdate,
   type PointTransaction,
+  type ScheduledTask,
   type TaskItem,
   type Team,
   type TeamMember,
@@ -39,6 +40,8 @@ import {
 } from '../components/Badges';
 import { TaskStatusDistributionChart, ThirtyDayProductivityBarChart } from '../components/Charts';
 import { type NavSectionId } from '../components/Layout';
+import { ScheduledTaskReminderBanner } from '../components/ScheduledTaskReminderBanner';
+import { checkAndSendAdminRemindersForDueScheduledTasks } from '../services/taskService';
 
 interface DashboardPageProps {
   activeTeam: Team;
@@ -47,6 +50,7 @@ interface DashboardPageProps {
   isPrivileged: boolean;
   members: TeamMember[];
   tasks: TaskItem[];
+  scheduledTasks?: ScheduledTask[];
   dailyUpdates: DailyUpdate[];
   myTodayUpdate: DailyUpdate | null;
   announcements: Announcement[];
@@ -54,6 +58,7 @@ interface DashboardPageProps {
   pointTransactions: PointTransaction[];
   joinRequests: WorkspaceJoinRequest[];
   onNavigate: (section: NavSectionId) => void;
+  onOpenScheduledTasks?: () => void;
   onSelectTask: (taskId: string) => void;
   onOpenCreateTask: () => void;
   onOpenDailyUpdate: () => void;
@@ -67,17 +72,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   isPrivileged,
   members,
   tasks,
+  scheduledTasks = [],
   dailyUpdates,
   myTodayUpdate,
   announcements,
   pointTransactions,
   joinRequests,
   onNavigate,
+  onOpenScheduledTasks,
   onSelectTask,
   onOpenCreateTask,
   onOpenDailyUpdate,
   onOpenInviteMember,
 }) => {
+  useEffect(() => {
+    if (isPrivileged && activeTeam?.id && uid && scheduledTasks.length > 0) {
+      checkAndSendAdminRemindersForDueScheduledTasks(activeTeam.id, uid, scheduledTasks).catch(
+        (err) => console.warn('Reminder check warning:', err)
+      );
+    }
+  }, [isPrivileged, activeTeam?.id, uid, scheduledTasks]);
+
+  const duePendingCount = useMemo(() => {
+    const now = Date.now();
+    return scheduledTasks.filter(
+      (t) => t.status === 'PENDING' && t.scheduledPublishAtMillis <= now
+    ).length;
+  }, [scheduledTasks]);
+
   const analytics = useMemo(() => computeTeamAnalytics(members, tasks), [members, tasks]);
   const summary30 = useMemo(() => computeLast30DaysProductivity(tasks, 30), [tasks]);
   const leaderboard = useMemo(
@@ -132,6 +154,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <div className="space-y-6">
+      {isPrivileged && duePendingCount > 0 && (
+        <ScheduledTaskReminderBanner
+          pendingCount={duePendingCount}
+          onViewScheduled={() =>
+            onOpenScheduledTasks ? onOpenScheduledTasks() : onNavigate('tasks')
+          }
+        />
+      )}
+
       {/* Top Action Header */}
       <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 shadow-xs">
         <div>

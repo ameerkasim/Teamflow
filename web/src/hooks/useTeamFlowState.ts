@@ -12,6 +12,7 @@ import {
   type MemberRole,
   type PointAdjustment,
   type PointTransaction,
+  type ScheduledTask,
   type TaskAssignment,
   type TaskItem,
   type Team,
@@ -42,6 +43,7 @@ import {
   subscribeDailyUpdates,
   subscribePointAdjustments,
   subscribePointTransactions,
+  subscribeToScheduledTasks,
   subscribeTaskAssignments,
   subscribeTasks,
 } from '../services/taskService';
@@ -81,6 +83,7 @@ export function useTeamFlowState() {
   const [reports, setReports] = useState<TeamReport[]>([]);
   const [pointTransactions, setPointTransactions] = useState<PointTransaction[]>([]);
   const [pointAdjustments, setPointAdjustments] = useState<PointAdjustment[]>([]);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
 
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     setToast({ id: Date.now(), text, tone });
@@ -201,11 +204,16 @@ export function useTeamFlowState() {
       setReports([]);
       setPointTransactions([]);
       setPointAdjustments([]);
+      setScheduledTasks([]);
       return;
     }
 
     const teamId = activeTeam.id;
     const adminUid = activeTeam.adminUid;
+
+    if (!isPrivileged) {
+      setScheduledTasks([]);
+    }
 
     const unsubs = [
       subscribeTeamMembers(teamId, uid, setMembers),
@@ -221,6 +229,7 @@ export function useTeamFlowState() {
       subscribeReports(teamId, adminUid, isPrivileged, uid, setReports),
       subscribePointTransactions(teamId, adminUid, isPrivileged, uid, setPointTransactions),
       subscribePointAdjustments(teamId, adminUid, isPrivileged, uid, setPointAdjustments),
+      ...(isPrivileged ? [subscribeToScheduledTasks(teamId, setScheduledTasks)] : []),
     ];
 
     return () => {
@@ -300,6 +309,7 @@ export function useTeamFlowState() {
     reports,
     pointTransactions,
     pointAdjustments,
+    scheduledTasks,
     pendingApprovalCount,
     unreadNotificationsCount,
     unreadAnnouncementsCount,

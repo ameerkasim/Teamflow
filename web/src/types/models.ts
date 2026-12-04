@@ -777,3 +777,59 @@ export function timestampToMillis(ts?: Timestamp | Date | number | null): number
   }
   return 0;
 }
+
+export type ScheduleStatus = 'PENDING' | 'PUBLISHING' | 'PUBLISHED' | 'CANCELLED' | 'FAILED';
+export type ScheduleTargetMode = 'ALL' | 'DEPARTMENT' | 'ACADEMIC_YEAR' | 'SECTION' | 'INDIVIDUAL';
+
+export const SCHEDULE_STATUS_LABELS: Record<ScheduleStatus, string> = {
+  PENDING: 'Scheduled',
+  PUBLISHING: 'Publishing...',
+  PUBLISHED: 'Published',
+  CANCELLED: 'Cancelled',
+  FAILED: 'Failed',
+};
+
+export const SCHEDULE_TARGET_MODE_LABELS: Record<ScheduleTargetMode, string> = {
+  ALL: 'Entire Workspace',
+  DEPARTMENT: 'By Department',
+  ACADEMIC_YEAR: 'By Academic Year',
+  SECTION: 'By Section',
+  INDIVIDUAL: 'Individual Students',
+};
+
+export interface ScheduledTask {
+  id: string;
+  teamId: string;
+  adminUid: string;
+  title: string;
+  description: string;
+  instructions: string;
+  category: string;
+  tags: string[];
+  priority: TaskPriority;
+  status: ScheduleStatus;
+  createdByUid: string;
+  createdByName: string;
+  targetMode: ScheduleTargetMode;
+  targetDepartments?: string[];
+  targetAcademicYears?: string[];
+  targetSections?: string[];
+  targetMemberUids?: string[];
+  targetMemberNames?: string[];
+  scheduledPublishAtMillis: number;
+  scheduledPublishDate: string;
+  scheduledPublishTime: string;
+  timezone: string;
+  estimatedHours: number;
+  maxPoints: number;
+  dueDurationHours?: number;
+  dueDate?: string;
+  dueTime?: string;
+  publishedTaskId?: string;
+  publishedAtMillis?: number;
+  failureReason?: string;
+  aiEvaluationConfig?: AiEvaluationConfig;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+

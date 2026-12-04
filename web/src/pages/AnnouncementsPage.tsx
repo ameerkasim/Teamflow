@@ -93,7 +93,16 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                     {!isRead && (
                       <button
                         type="button"
-                        onClick={() => markAnnouncementRead(teamId, a, uid)}
+                        onClick={async () => {
+                          try {
+                            await markAnnouncementRead(teamId, a, uid);
+                          } catch (err: unknown) {
+                            onShowToast(
+                              err instanceof Error ? err.message : 'Failed to mark announcement read.',
+                              'error'
+                            );
+                          }
+                        }}
                         className="inline-flex items-center gap-1 rounded-xl bg-[#ECF7D4] text-[#3F6212] px-3 py-1.5 text-xs font-semibold"
                       >
                         <Check className="h-3.5 w-3.5" /> Mark Read
@@ -104,8 +113,15 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await toggleAnnouncementPin(teamId, a.id, !a.pinned);
-                            onShowToast(a.pinned ? 'Unpinned.' : 'Pinned to top.', 'info');
+                            try {
+                              await toggleAnnouncementPin(teamId, a.id, !a.pinned);
+                              onShowToast(a.pinned ? 'Unpinned.' : 'Pinned to top.', 'info');
+                            } catch (err: unknown) {
+                              onShowToast(
+                                err instanceof Error ? err.message : 'Failed to update pin state.',
+                                'error'
+                              );
+                            }
                           }}
                           className="h-8 w-8 rounded-xl bg-[#F7F4F3] hover:bg-[#EBE7E5] flex items-center justify-center text-[#525252]"
                           title={a.pinned ? 'Unpin' : 'Pin to top'}
@@ -115,8 +131,15 @@ export const AnnouncementsPage: React.FC<AnnouncementsPageProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await deleteAnnouncement(teamId, a.id);
-                            onShowToast('Announcement deleted.', 'info');
+                            try {
+                              await deleteAnnouncement(teamId, a.id);
+                              onShowToast('Announcement deleted.', 'info');
+                            } catch (err: unknown) {
+                              onShowToast(
+                                err instanceof Error ? err.message : 'Failed to delete announcement.',
+                                'error'
+                              );
+                            }
                           }}
                           className="h-8 w-8 rounded-xl bg-[#FEE2E2] text-[#B91C1C] flex items-center justify-center"
                           title="Delete announcement"

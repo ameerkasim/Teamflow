@@ -442,8 +442,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await approveJoinRequest({ team, request: req, adminName: currentUserName });
-                            onShowToast(`Approved ${req.applicantName}!`, 'success');
+                            try {
+                              await approveJoinRequest({ team, request: req, adminName: currentUserName });
+                              onShowToast(`Approved ${req.applicantName}!`, 'success');
+                            } catch (err: unknown) {
+                              onShowToast(
+                                err instanceof Error ? err.message : 'Failed to approve request.',
+                                'error'
+                              );
+                            }
                           }}
                           className="inline-flex items-center gap-1 rounded-xl bg-[#65A30D] text-white px-3 py-1 text-[11px] font-bold"
                         >
@@ -452,8 +459,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            await rejectJoinRequest({ team, request: req, adminName: currentUserName });
-                            onShowToast(`Rejected ${req.applicantName}.`, 'info');
+                            try {
+                              await rejectJoinRequest({ team, request: req, adminName: currentUserName });
+                              onShowToast(`Rejected ${req.applicantName}.`, 'info');
+                            } catch (err: unknown) {
+                              onShowToast(
+                                err instanceof Error ? err.message : 'Failed to reject request.',
+                                'error'
+                              );
+                            }
                           }}
                           className="inline-flex items-center gap-1 rounded-xl bg-[#FEE2E2] text-[#B91C1C] px-3 py-1 text-[11px] font-bold"
                         >

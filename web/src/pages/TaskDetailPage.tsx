@@ -319,9 +319,13 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
   };
 
   const handleDelete = async () => {
-    await deleteTask(task, currentUserName, team);
-    onShowToast('Task permanently deleted.', 'info');
-    onBack();
+    try {
+      await deleteTask(task, currentUserName, team);
+      onShowToast('Task permanently deleted.', 'info');
+      onBack();
+    } catch (err: unknown) {
+      onShowToast(err instanceof Error ? err.message : 'Failed to delete task.', 'error');
+    }
   };
 
   return (

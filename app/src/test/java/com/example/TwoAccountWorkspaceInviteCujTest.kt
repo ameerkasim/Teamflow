@@ -1109,10 +1109,15 @@ class TwoAccountWorkspaceInviteCujTest {
         assertEquals(64, androidHash.length)
         assertTrue(androidHash.all { it in '0'..'9' || it in 'a'..'f' })
 
-        // Verify Android's strict QR host validation remains unchanged (does not accept arbitrary URLs)
-        assertFalse(
+        // Verify Android's strict QR host validation accepts first-party hosting and rejects arbitrary third-party URLs
+        assertTrue(
             InviteTokenHelper.isTeamFlowInviteUrl(
                 "https://gen-lang-client-0654512471.web.app/invite?token=$webBase64UrlToken"
+            )
+        )
+        assertFalse(
+            InviteTokenHelper.isTeamFlowInviteUrl(
+                "https://evil.example.com/invite?token=$webBase64UrlToken"
             )
         )
     }

@@ -81,6 +81,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,6 +107,9 @@ import coil.compose.AsyncImage
 import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.firebase.UiState
 import com.example.data.model.PointAdjustment
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduleTargetMode
+import com.example.data.model.ScheduledTaskItem
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskItem
@@ -121,6 +125,7 @@ import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.OverdueBadge
 import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.ReasonInputDialog
+import com.example.ui.components.RescheduleTaskDialog
 import com.example.ui.components.ReviewStatusBadge
 import com.example.ui.components.ReviewSubmissionDialog
 import com.example.ui.components.SectionHeader
@@ -203,10 +208,20 @@ internal fun filterTasksForList(
 @Composable
 fun TasksScreen(
     bundle: WorkspaceDataBundle,
+    initialShowScheduledTab: Boolean = false,
     onCreateTaskClick: () -> Unit,
     onOpenTask: (String) -> Unit,
-    onQuickStartTask: (TaskItem) -> Unit
+    onQuickStartTask: (TaskItem) -> Unit,
+    onRescheduleScheduled: (ScheduledTaskItem, String, String, Long) -> Unit = { _, _, _, _ -> },
+    onCancelScheduled: (ScheduledTaskItem) -> Unit = {},
+    onPublishScheduledNow: (ScheduledTaskItem) -> Unit = {},
+    onDeleteScheduled: (ScheduledTaskItem) -> Unit = {}
 ) {
+    var showScheduledTab by rememberSaveable { mutableStateOf(initialShowScheduledTab) }
+    LaunchedEffect(initialShowScheduledTab) {
+        showScheduledTab = initialShowScheduledTab
+    }
+    var rescheduleTarget by remember { mutableStateOf<ScheduledTaskItem?>(null) }
     var selectedStatusTab by rememberSaveable { mutableStateOf("ALL") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedPriorityFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -250,6 +265,24 @@ fun TasksScreen(
         )
     }
 
+    val filteredScheduledTasks = remember(bundle.scheduledTasks, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) bundle.scheduledTasks
+        else bundle.scheduledTasks.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.category.contains(q, ignoreCase = true) ||
+                it.targetMode.label.contains(q, ignoreCase = true)
+        }
+    }
+
+    val pendingScheduledCount = remember(bundle.scheduledTasks) {
+        bundle.scheduledTasks.count {
+            it.status == ScheduleStatus.PENDING || it.status == ScheduleStatus.PUBLISHING
+        }
+    }
+
+    val effectiveScheduledMode = bundle.isAdmin && showScheduledTab
+
     val hasActiveFilters = searchQuery.isNotBlank() ||
         selectedStatusTab != "ALL" ||
         selectedPriorityFilter != null ||
@@ -276,10 +309,14 @@ fun TasksScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SectionHeader(
-                    title = if (bundle.isAdmin) "Team Tasks" else "My Tasks",
-                    subtitle = "${filteredTasks.size} shown • IST Deadlines",
-                    actionLabel = if (hasActiveFilters) "Clear Filters" else null,
-                    onAction = if (hasActiveFilters) {
+                    title = if (effectiveScheduledMode) "Scheduled Tasks" else if (bundle.isAdmin) "Team Tasks" else "My Tasks",
+                    subtitle = if (effectiveScheduledMode) {
+                        "${filteredScheduledTasks.size} scheduled • IST Manual Publish"
+                    } else {
+                        "${filteredTasks.size} shown • IST Deadlines"
+                    },
+                    actionLabel = if (!effectiveScheduledMode && hasActiveFilters) "Clear Filters" else null,
+                    onAction = if (!effectiveScheduledMode && hasActiveFilters) {
                         {
                             searchQuery = ""
                             selectedStatusTab = "ALL"
@@ -289,6 +326,41 @@ fun TasksScreen(
                         }
                     } else null
                 )
+
+                if (bundle.isAdmin) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showScheduledTab,
+                            onClick = { showScheduledTab = false },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = PureWhite,
+                                labelColor = PrimaryBlack,
+                                selectedContainerColor = PrimaryBlack,
+                                selectedLabelColor = PureWhite
+                            ),
+                            label = { Text("Active Tasks") },
+                            modifier = Modifier.testTag("tasks_active_tab")
+                        )
+                        FilterChip(
+                            selected = showScheduledTab,
+                            onClick = { showScheduledTab = true },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = PureWhite,
+                                labelColor = PrimaryBlack,
+                                selectedContainerColor = PrimaryBlack,
+                                selectedLabelColor = PureWhite
+                            ),
+                            label = {
+                                Text(
+                                    if (pendingScheduledCount > 0) "Scheduled ($pendingScheduledCount)" else "Scheduled"
+                                )
+                            },
+                            modifier = Modifier.testTag("tasks_scheduled_tab")
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = searchQuery,
@@ -349,208 +421,234 @@ fun TasksScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                item {
-                    Column(
-                        modifier = Modifier.widthIn(max = 820.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-
-                    // Status Tabs
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        statusTabs.forEach { (key, label) ->
-                            val selected = selectedStatusTab == key
-                            FilterChip(
-                                selected = selected,
-                                onClick = { selectedStatusTab = key },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = PureWhite,
-                                    labelColor = PrimaryBlack,
-                                    selectedContainerColor = PrimaryBlack,
-                                    selectedLabelColor = PureWhite
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = SoftBorder,
-                                    selectedBorderColor = PrimaryBlack
-                                ),
-                                label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) }
+                if (effectiveScheduledMode) {
+                    if (filteredScheduledTasks.isEmpty()) {
+                        item {
+                            TeamFlowEmptyState(
+                                title = "No Scheduled Tasks",
+                                subtitle = "Tap + and switch Publication Mode to \"Schedule (IST)\" to queue tasks for Admin review and manual publication.",
+                                actionLabel = "Schedule Task",
+                                onAction = onCreateTaskClick,
+                                modifier = Modifier.widthIn(max = 820.dp)
+                            )
+                        }
+                    } else {
+                        items(filteredScheduledTasks, key = { it.id }) { sched ->
+                            ScheduledTaskListCard(
+                                scheduledTask = sched,
+                                onOpenPublishedTask = { onOpenTask(sched.publishedTaskId) },
+                                onPublishNow = { onPublishScheduledNow(sched) },
+                                onReschedule = { rescheduleTarget = sched },
+                                onCancel = { onCancelScheduled(sched) },
+                                onDelete = { onDeleteScheduled(sched) },
+                                modifier = Modifier.widthIn(max = 820.dp)
                             )
                         }
                     }
+                } else {
+                    item {
+                        Column(
+                            modifier = Modifier.widthIn(max = 820.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
 
-                    // Filter & Sort Bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box {
-                            OutlinedButton(
-                                onClick = { priorityMenuExpanded = true },
-                                shape = TeamFlowButtonShape,
-                                colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
-                                border = BorderStroke(1.dp, SoftBorder)
-                            ) {
-                                Text(selectedPriorityFilter?.let { "Priority: $it" } ?: "Priority: All")
-                            }
-                            DropdownMenu(
-                                expanded = priorityMenuExpanded,
-                                onDismissRequest = { priorityMenuExpanded = false },
-                                modifier = Modifier.background(PureWhite)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("All Priorities") },
-                                    onClick = { selectedPriorityFilter = null; priorityMenuExpanded = false }
+                        // Status Tabs
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            statusTabs.forEach { (key, label) ->
+                                val selected = selectedStatusTab == key
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedStatusTab = key },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = PureWhite,
+                                        labelColor = PrimaryBlack,
+                                        selectedContainerColor = PrimaryBlack,
+                                        selectedLabelColor = PureWhite
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = SoftBorder,
+                                        selectedBorderColor = PrimaryBlack
+                                    ),
+                                    label = { Text(label, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium) }
                                 )
-                                TaskPriority.entries.forEach { p ->
-                                    DropdownMenuItem(
-                                        text = { Text(p.label) },
-                                        onClick = { selectedPriorityFilter = p.name; priorityMenuExpanded = false }
-                                    )
-                                }
                             }
                         }
 
-                        if (bundle.isAdmin && bundle.members.isNotEmpty()) {
+                        // Filter & Sort Bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Box {
-                                val memberLabel = bundle.members.firstOrNull { it.uid == selectedMemberFilter }?.displayName
                                 OutlinedButton(
-                                    onClick = { memberMenuExpanded = true },
+                                    onClick = { priorityMenuExpanded = true },
                                     shape = TeamFlowButtonShape,
                                     colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
                                     border = BorderStroke(1.dp, SoftBorder)
                                 ) {
-                                    Text(memberLabel?.let { "Member: $it" } ?: "Member: All")
+                                    Text(selectedPriorityFilter?.let { "Priority: $it" } ?: "Priority: All")
                                 }
                                 DropdownMenu(
-                                    expanded = memberMenuExpanded,
-                                    onDismissRequest = { memberMenuExpanded = false },
+                                    expanded = priorityMenuExpanded,
+                                    onDismissRequest = { priorityMenuExpanded = false },
                                     modifier = Modifier.background(PureWhite)
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("All Members") },
-                                        onClick = { selectedMemberFilter = null; memberMenuExpanded = false }
+                                        text = { Text("All Priorities") },
+                                        onClick = { selectedPriorityFilter = null; priorityMenuExpanded = false }
                                     )
-                                    bundle.members.forEach { m ->
+                                    TaskPriority.entries.forEach { p ->
                                         DropdownMenuItem(
-                                            text = { Text(m.displayName) },
-                                            onClick = { selectedMemberFilter = m.uid; memberMenuExpanded = false }
+                                            text = { Text(p.label) },
+                                            onClick = { selectedPriorityFilter = p.name; priorityMenuExpanded = false }
                                         )
                                     }
                                 }
                             }
-                        }
 
-                        Box {
-                            OutlinedButton(
-                                onClick = { sortMenuExpanded = true },
-                                shape = TeamFlowButtonShape,
-                                colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
-                                border = BorderStroke(1.dp, SoftBorder)
-                            ) {
-                                Text(
-                                    when (sortBy) {
-                                        "PRIORITY" -> "Sort: Priority"
-                                        "UPDATED" -> "Sort: Updated"
-                                        else -> "Sort: Due Date"
+                            if (bundle.isAdmin && bundle.members.isNotEmpty()) {
+                                Box {
+                                    val memberLabel = bundle.members.firstOrNull { it.uid == selectedMemberFilter }?.displayName
+                                    OutlinedButton(
+                                        onClick = { memberMenuExpanded = true },
+                                        shape = TeamFlowButtonShape,
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                        border = BorderStroke(1.dp, SoftBorder)
+                                    ) {
+                                        Text(memberLabel?.let { "Member: $it" } ?: "Member: All")
                                     }
-                                )
+                                    DropdownMenu(
+                                        expanded = memberMenuExpanded,
+                                        onDismissRequest = { memberMenuExpanded = false },
+                                        modifier = Modifier.background(PureWhite)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("All Members") },
+                                            onClick = { selectedMemberFilter = null; memberMenuExpanded = false }
+                                        )
+                                        bundle.members.forEach { m ->
+                                            DropdownMenuItem(
+                                                text = { Text(m.displayName) },
+                                                onClick = { selectedMemberFilter = m.uid; memberMenuExpanded = false }
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false },
-                                modifier = Modifier.background(PureWhite)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Due Date") },
-                                    onClick = { sortBy = "DUE_DATE"; sortMenuExpanded = false }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Priority") },
-                                    onClick = { sortBy = "PRIORITY"; sortMenuExpanded = false }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Recently Updated") },
-                                    onClick = { sortBy = "UPDATED"; sortMenuExpanded = false }
-                                )
-                            }
-                        }
 
-                        if (bundle.isAdmin) {
-                            FilterChip(
-                                selected = showArchived,
-                                onClick = { showArchived = !showArchived },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = PureWhite,
-                                    labelColor = PrimaryBlack,
-                                    selectedContainerColor = PrimaryBlack,
-                                    selectedLabelColor = PureWhite
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
+                            Box {
+                                OutlinedButton(
+                                    onClick = { sortMenuExpanded = true },
+                                    shape = TeamFlowButtonShape,
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                    border = BorderStroke(1.dp, SoftBorder)
+                                ) {
+                                    Text(
+                                        when (sortBy) {
+                                            "PRIORITY" -> "Sort: Priority"
+                                            "UPDATED" -> "Sort: Updated"
+                                            else -> "Sort: Due Date"
+                                        }
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenuExpanded,
+                                    onDismissRequest = { sortMenuExpanded = false },
+                                    modifier = Modifier.background(PureWhite)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Due Date") },
+                                        onClick = { sortBy = "DUE_DATE"; sortMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Priority") },
+                                        onClick = { sortBy = "PRIORITY"; sortMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Recently Updated") },
+                                        onClick = { sortBy = "UPDATED"; sortMenuExpanded = false }
+                                    )
+                                }
+                            }
+
+                            if (bundle.isAdmin) {
+                                FilterChip(
                                     selected = showArchived,
-                                    borderColor = SoftBorder,
-                                    selectedBorderColor = PrimaryBlack
-                                ),
-                                label = { Text("Archived") }
-                            )
+                                    onClick = { showArchived = !showArchived },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = PureWhite,
+                                        labelColor = PrimaryBlack,
+                                        selectedContainerColor = PrimaryBlack,
+                                        selectedLabelColor = PureWhite
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = showArchived,
+                                        borderColor = SoftBorder,
+                                        selectedBorderColor = PrimaryBlack
+                                    ),
+                                    label = { Text("Archived") }
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-                if (filteredTasks.isEmpty()) {
-                    item {
-                        TeamFlowEmptyState(
-                            title = "No Matching Tasks",
-                            subtitle = when {
-                                searchQuery.isNotBlank() ->
-                                    "No tasks match \"${searchQuery.trim()}\" by title, assignee, or priority."
-                                bundle.isAdmin ->
-                                    "Create and assign tasks to your team members to track progress."
-                                else ->
-                                    "No tasks match the current tab or search filters."
-                            },
-                            actionLabel = when {
-                                hasActiveFilters -> "Clear Search & Filters"
-                                bundle.isAdmin -> "Assign Task"
-                                else -> null
-                            },
-                            onAction = when {
-                                hasActiveFilters -> {
-                                    {
-                                        searchQuery = ""
-                                        selectedStatusTab = "ALL"
-                                        selectedPriorityFilter = null
-                                        selectedMemberFilter = null
-                                        showArchived = false
+                    if (filteredTasks.isEmpty()) {
+                        item {
+                            TeamFlowEmptyState(
+                                title = "No Matching Tasks",
+                                subtitle = when {
+                                    searchQuery.isNotBlank() ->
+                                        "No tasks match \"${searchQuery.trim()}\" by title, assignee, or priority."
+                                    bundle.isAdmin ->
+                                        "Create and assign tasks to your team members to track progress."
+                                    else ->
+                                        "No tasks match the current tab or search filters."
+                                },
+                                actionLabel = when {
+                                    hasActiveFilters -> "Clear Search & Filters"
+                                    bundle.isAdmin -> "Assign Task"
+                                    else -> null
+                                },
+                                onAction = when {
+                                    hasActiveFilters -> {
+                                        {
+                                            searchQuery = ""
+                                            selectedStatusTab = "ALL"
+                                            selectedPriorityFilter = null
+                                            selectedMemberFilter = null
+                                            showArchived = false
+                                        }
                                     }
-                                }
-                                bundle.isAdmin -> onCreateTaskClick
-                                else -> null
-                            },
-                            modifier = Modifier.widthIn(max = 820.dp)
-                        )
-                    }
-                } else {
-                    items(filteredTasks, key = { it.id }) { task ->
-                        TaskListCard(
-                            task = task,
-                            isAdmin = bundle.isAdmin,
-                            onOpen = { onOpenTask(task.id) },
-                            onQuickStart = { onQuickStartTask(task) },
-                            modifier = Modifier.widthIn(max = 820.dp)
-                        )
+                                    bundle.isAdmin -> onCreateTaskClick
+                                    else -> null
+                                },
+                                modifier = Modifier.widthIn(max = 820.dp)
+                            )
+                        }
+                    } else {
+                        items(filteredTasks, key = { it.id }) { task ->
+                            TaskListCard(
+                                task = task,
+                                isAdmin = bundle.isAdmin,
+                                onOpen = { onOpenTask(task.id) },
+                                onQuickStart = { onQuickStartTask(task) },
+                                modifier = Modifier.widthIn(max = 820.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -567,6 +665,193 @@ fun TasksScreen(
                         .testTag("create_task_fab")
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = "Assign New Task")
+                }
+            }
+        }
+    }
+
+    rescheduleTarget?.let { target ->
+        RescheduleTaskDialog(
+            scheduledTask = target,
+            onDismiss = { rescheduleTarget = null },
+            onConfirm = { newDate, newTime, newMillis ->
+                onRescheduleScheduled(target, newDate, newTime, newMillis)
+                rescheduleTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun ScheduledTaskListCard(
+    scheduledTask: ScheduledTaskItem,
+    onOpenPublishedTask: () -> Unit,
+    onPublishNow: () -> Unit,
+    onReschedule: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val targetLabel = when (scheduledTask.targetMode) {
+        ScheduleTargetMode.ALL -> "All Active Members"
+        ScheduleTargetMode.DEPARTMENT -> "Dept: ${scheduledTask.targetDepartments.joinToString(", ")}"
+        ScheduleTargetMode.ACADEMIC_YEAR -> "Year: ${scheduledTask.targetAcademicYears.joinToString(", ")}"
+        ScheduleTargetMode.SECTION -> "Section: ${scheduledTask.targetSections.joinToString(", ")}"
+        ScheduleTargetMode.INDIVIDUAL -> "${scheduledTask.targetMemberUids.size} Selected Student(s)"
+    }
+
+    val (statusBg, statusFg) = when (scheduledTask.status) {
+        ScheduleStatus.PENDING -> SoftLavender to SoftLavenderText
+        ScheduleStatus.PUBLISHING -> SoftPeach to PrimaryBlack
+        ScheduleStatus.PUBLISHED -> SoftLimeContainer to LimeGreenText
+        ScheduleStatus.CANCELLED -> SoftBackground to SecondaryText
+        ScheduleStatus.FAILED -> SoftRedContainer to SoftRedText
+    }
+
+    Card(
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("scheduled_task_card_${scheduledTask.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = scheduledTask.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlack,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                TaskPriorityBadge(scheduledTask.priority)
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = statusBg,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = scheduledTask.status.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = statusFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = targetLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AccentBlue,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                color = SoftBackground,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Publish (IST): ${scheduledTask.scheduledPublishDate} ${scheduledTask.scheduledPublishTime}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PrimaryBlack
+                    )
+                    Text(
+                        text = scheduledTask.dueDurationHours?.let { "Deadline: ${it.toInt()}h after publish" }
+                            ?: "Due: ${scheduledTask.dueDate} ${scheduledTask.dueTime} IST",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryText
+                    )
+                }
+            }
+
+            if (scheduledTask.status == ScheduleStatus.FAILED && scheduledTask.failureReason.isNotBlank()) {
+                Surface(
+                    color = SoftRedContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = scheduledTask.failureReason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftRedText,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (scheduledTask.status == ScheduleStatus.PUBLISHED && scheduledTask.publishedTaskId.isNotBlank()) {
+                    Button(
+                        onClick = onOpenPublishedTask,
+                        shape = TeamFlowButtonShape
+                    ) {
+                        Text("Open Task")
+                    }
+                } else {
+                    if (scheduledTask.status == ScheduleStatus.PENDING || scheduledTask.status == ScheduleStatus.FAILED) {
+                        Button(
+                            onClick = onPublishNow,
+                            shape = TeamFlowButtonShape
+                        ) {
+                            Text("Publish Now")
+                        }
+                    }
+                    if (scheduledTask.status == ScheduleStatus.PENDING ||
+                        scheduledTask.status == ScheduleStatus.FAILED ||
+                        scheduledTask.status == ScheduleStatus.CANCELLED
+                    ) {
+                        OutlinedButton(
+                            onClick = onReschedule,
+                            shape = TeamFlowButtonShape,
+                            border = BorderStroke(1.dp, SoftBorder)
+                        ) {
+                            Text("Reschedule")
+                        }
+                    }
+                    if (scheduledTask.status == ScheduleStatus.PENDING) {
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel", color = SoftRedText)
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (scheduledTask.status != ScheduleStatus.PUBLISHING) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            Icons.Outlined.Delete,
+                            contentDescription = "Delete scheduled task",
+                            tint = SoftRedText
+                        )
+                    }
                 }
             }
         }

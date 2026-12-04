@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "functions": [

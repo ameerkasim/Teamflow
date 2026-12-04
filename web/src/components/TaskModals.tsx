@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Upload, Image as ImageIcon, Trash2, Eye, Download } from 'lucide-react';
+import { X, Upload, Image as ImageIcon, Trash2, Eye, Download, Clock, Calendar, Zap, Check } from 'lucide-react';
 import {
   TASK_PRIORITY_LABELS,
   parseAccountStatus,
@@ -15,6 +15,8 @@ import {
   type TeamMember,
   type DailyUpdate,
   type DailyUpdateRevision,
+  type ScheduleTargetMode,
+  SCHEDULE_TARGET_MODE_LABELS,
   timestampToMillis,
 } from '../types/models';
 import {
@@ -23,13 +25,16 @@ import {
   effectiveDeadlineAtMillis,
   formatPoints,
 } from '../utils/analyticsAndPoints';
-import { formatMillisIst, todayDate, daysAgoDate } from '../utils/istTime';
+import { formatMillisIst, todayDate, daysAgoDate, parseIstDateTimeToMillis } from '../utils/istTime';
 import { MAX_DESCRIPTION_IMAGES } from '../utils/attachments';
 import { MemberAvatarBadge } from './Badges';
 import { FilePreviewModal } from './FilePreviewModal';
 import { fetchAttachmentsForTask } from '../services/taskService';
 
 const CATEGORIES = ['General', 'Engineering', 'Design', 'Operations', 'Marketing', 'Research', 'QA'];
+const DEPARTMENTS = ['CSE', 'ECE', 'MECH', 'CIVIL', 'AI&DS', 'IT', 'EEE'];
+const ACADEMIC_YEARS = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
+const SECTIONS = ['Sec A', 'Sec B', 'Sec C'];
 
 export const TaskEditorModal: React.FC<{
   open: boolean;
@@ -51,6 +56,15 @@ export const TaskEditorModal: React.FC<{
     estimatedHours: number;
     existingDescriptionImageUrls: string[];
     pendingImageFiles: File[];
+    isScheduled?: boolean;
+    scheduledPublishDate?: string;
+    scheduledPublishTime?: string;
+    scheduledPublishAtMillis?: number;
+    targetMode?: ScheduleTargetMode;
+    targetDepartments?: string[];
+    targetAcademicYears?: string[];
+    targetSections?: string[];
+    dueDurationHours?: number;
   }) => Promise<void>;
 }> = ({ open, members, editingTask, onClose, onSave }) => {
   const eligibleMembers = useMemo(
@@ -60,6 +74,15 @@ export const TaskEditorModal: React.FC<{
       ),
     [members]
   );
+
+  const [isScheduled, setIsScheduled] = useState(false);
+  const [publishDate, setPublishDate] = useState(todayDate());
+  const [publishTime, setPublishTime] = useState('09:00');
+  const [targetMode, setTargetMode] = useState<ScheduleTargetMode>('ALL');
+  const [selectedDepartments, setSelectedDepartments] = useState<string[]>(['CSE']);
+  const [selectedAcademicYears, setSelectedAcademicYears] = useState<string[]>(['3rd Year']);
+  const [selectedSections, setSelectedSections] = useState<string[]>(['Sec A']);
+  const [dueDurationHours, setDueDurationHours] = useState('24');
 
   const [title, setTitle] = useState(editingTask?.title || '');
   const [description, setDescription] = useState(editingTask?.description || '');
@@ -85,7 +108,25 @@ export const TaskEditorModal: React.FC<{
 
   const toggleMember = (uid: string) => {
     setSelectedUids((prev) =>
-      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid].slice(0, 10)
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid].slice(0, 100)
+    );
+  };
+
+  const toggleDept = (dept: string) => {
+    setSelectedDepartments((prev) =>
+      prev.includes(dept) ? prev.filter((d) => d !== dept) : [...prev, dept]
+    );
+  };
+
+  const toggleYear = (yr: string) => {
+    setSelectedAcademicYears((prev) =>
+      prev.includes(yr) ? prev.filter((y) => y !== yr) : [...prev, yr]
+    );
+  };
+
+  const toggleSec = (sec: string) => {
+    setSelectedSections((prev) =>
+      prev.includes(sec) ? prev.filter((s) => s !== sec) : [...prev, sec]
     );
   };
 
@@ -106,10 +147,37 @@ export const TaskEditorModal: React.FC<{
       setError('Task title must be at least 2 characters.');
       return;
     }
-    if (chosen.length === 0) {
-      setError('Select at least one active Member assignee.');
-      return;
+
+    let publishMillis = 0;
+    if (isScheduled) {
+      publishMillis = parseIstDateTimeToMillis(publishDate, publishTime) ?? 0;
+      if (!publishMillis || publishMillis < Date.now() - 300000) {
+        setError('Please pick a valid future publication date and time (IST).');
+        return;
+      }
+      if (targetMode === 'INDIVIDUAL' && chosen.length === 0) {
+        setError('Please select at least one student for individual targeting.');
+        return;
+      }
+      if (targetMode === 'DEPARTMENT' && selectedDepartments.length === 0) {
+        setError('Please select at least one department.');
+        return;
+      }
+      if (targetMode === 'ACADEMIC_YEAR' && selectedAcademicYears.length === 0) {
+        setError('Please select at least one academic year.');
+        return;
+      }
+      if (targetMode === 'SECTION' && selectedSections.length === 0) {
+        setError('Please select at least one section.');
+        return;
+      }
+    } else {
+      if (chosen.length === 0) {
+        setError('Select at least one active Member assignee.');
+        return;
+      }
     }
+
     setSubmitting(true);
     try {
       await onSave({
@@ -124,12 +192,21 @@ export const TaskEditorModal: React.FC<{
           .slice(0, 10),
         priority,
         assignees: chosen,
-        startDate,
+        startDate: isScheduled ? publishDate : startDate,
         dueDate,
         dueTime,
-        estimatedHours: Number(estimatedHours) || 0,
+        estimatedHours: Number(estimatedHours) || 1,
         existingDescriptionImageUrls: existingImages,
         pendingImageFiles: pendingFiles,
+        isScheduled,
+        scheduledPublishDate: publishDate,
+        scheduledPublishTime: publishTime,
+        scheduledPublishAtMillis: publishMillis,
+        targetMode,
+        targetDepartments: selectedDepartments,
+        targetAcademicYears: selectedAcademicYears,
+        targetSections: selectedSections,
+        dueDurationHours: Number(dueDurationHours) || 24,
       });
       onClose();
     } catch (err: unknown) {
@@ -148,10 +225,12 @@ export const TaskEditorModal: React.FC<{
         <div className="flex items-center justify-between border-b border-[#EBE7E5] pb-3">
           <div>
             <h3 className="text-lg font-bold text-[#171717]">
-              {editingTask ? 'Edit Task' : 'Create Workspace Task'}
+              {editingTask ? 'Edit Task' : isScheduled ? 'Schedule Task (IST)' : 'Create Workspace Task'}
             </h3>
             <p className="text-xs text-[#777777]">
-              Assign active team members with an IST deadline &amp; auto-points target
+              {isScheduled
+                ? 'Queues task in Asia/Kolkata (IST) for Admin dashboard reminder & manual publication'
+                : 'Assign active team members with an IST deadline & auto-points target'}
             </p>
           </div>
           <button
@@ -166,6 +245,29 @@ export const TaskEditorModal: React.FC<{
         {error && (
           <div className="rounded-2xl bg-[#FEE2E2] text-[#B91C1C] px-4 py-2.5 text-xs font-semibold">
             {error}
+          </div>
+        )}
+
+        {!editingTask && (
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#F7F4F3] border border-[#EBE7E5]">
+            <button
+              type="button"
+              onClick={() => setIsScheduled(false)}
+              className={`flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-bold transition ${
+                !isScheduled ? 'bg-[#171717] text-white shadow-xs' : 'text-[#525252] hover:text-[#171717]'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5" /> Assign Immediately
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsScheduled(true)}
+              className={`flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-bold transition ${
+                isScheduled ? 'bg-[#171717] text-[#C8DE75] shadow-xs' : 'text-[#525252] hover:text-[#171717]'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" /> Schedule for Later (IST)
+            </button>
           </div>
         )}
 
@@ -219,89 +321,234 @@ export const TaskEditorModal: React.FC<{
             </div>
           </div>
 
-          <div>
-            {eligibleMembers.length > 0 && (
-              <div className="flex items-center justify-between mb-2 pb-2 border-b border-[#EBE7E5]">
-                <label className="flex items-center gap-2.5 text-xs font-bold text-[#171717] cursor-pointer">
+          {isScheduled && (
+            <div className="rounded-2xl border border-[#3478E8]/30 bg-[#E8F1FD]/40 p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#1D4ED8] flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5" /> Scheduled Publication Queue (IST)
+                </span>
+                <span className="text-[11px] font-semibold text-[#525252]">Asia/Kolkata</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1">Publish Date (IST)</label>
                   <input
-                    type="checkbox"
-                    checked={eligibleMembers.length > 0 && eligibleMembers.every((m) => selectedUids.includes(m.uid))}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedUids(eligibleMembers.map((m) => m.uid));
-                      } else {
-                        setSelectedUids([]);
-                      }
-                    }}
-                    className="h-4 w-4 accent-[#3478E8] rounded-sm"
+                    type="date"
+                    required
+                    value={publishDate}
+                    onChange={(e) => setPublishDate(e.target.value)}
+                    className="w-full rounded-2xl border border-[#EBE7E5] bg-white px-3 py-2 text-xs text-[#171717]"
                   />
-                  All Members ({selectedUids.length} of {eligibleMembers.length} selected)
-                </label>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1">Publish Time (IST)</label>
+                  <input
+                    type="time"
+                    required
+                    value={publishTime}
+                    onChange={(e) => setPublishTime(e.target.value)}
+                    className="w-full rounded-2xl border border-[#EBE7E5] bg-white px-3 py-2 text-xs text-[#171717]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1">Deadline Window (hrs)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="8760"
+                    value={dueDurationHours}
+                    onChange={(e) => setDueDurationHours(e.target.value)}
+                    placeholder="24"
+                    className="w-full rounded-2xl border border-[#EBE7E5] bg-white px-3 py-2 text-xs text-[#171717]"
+                  />
+                </div>
               </div>
-            )}
-            {eligibleMembers.length === 0 ? (
-              <p className="rounded-2xl bg-[#FEF3C7] text-[#B45309] px-4 py-3 text-xs font-medium">
-                No active Member accounts exist in this workspace yet. Invite members from the Team or Workspace page first (Owners/Admins are reviewers, not assignees).
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
-                {eligibleMembers.map((m) => {
-                  const checked = selectedUids.includes(m.uid);
-                  return (
-                    <button
-                      key={m.uid}
-                      type="button"
-                      onClick={() => toggleMember(m.uid)}
-                      className={`flex items-center gap-2.5 rounded-2xl border px-3 py-2 text-left transition ${
-                        checked
-                          ? 'border-[#3478E8] bg-[#E8F1FD]'
-                          : 'border-[#EBE7E5] bg-[#F7F4F3] hover:bg-[#EBE7E5]/70'
-                      }`}
-                    >
-                      <MemberAvatarBadge name={m.displayName} photoUrl={m.photoUrl} size="sm" />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-[#171717] truncate">{m.displayName}</p>
-                        <p className="text-[11px] text-[#777777] truncate">{m.email}</p>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        readOnly
-                        className="h-4 w-4 accent-[#3478E8]"
-                      />
-                    </button>
-                  );
-                })}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#525252] mb-1.5">Target Audience Mode</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(['ALL', 'DEPARTMENT', 'ACADEMIC_YEAR', 'SECTION', 'INDIVIDUAL'] as ScheduleTargetMode[]).map(
+                    (mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setTargetMode(mode)}
+                        className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                          targetMode === mode
+                            ? 'bg-[#3478E8] text-white'
+                            : 'bg-white border border-[#EBE7E5] text-[#525252] hover:bg-[#F7F4F3]'
+                        }`}
+                      >
+                        {SCHEDULE_TARGET_MODE_LABELS[mode]}
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
-            )}
-          </div>
+
+              {targetMode === 'DEPARTMENT' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1.5">Select Departments</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DEPARTMENTS.map((dept) => {
+                      const active = selectedDepartments.includes(dept);
+                      return (
+                        <button
+                          key={dept}
+                          type="button"
+                          onClick={() => toggleDept(dept)}
+                          className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                            active ? 'bg-[#171717] text-white' : 'bg-white border border-[#EBE7E5] text-[#525252]'
+                          }`}
+                        >
+                          {active && <Check className="h-3 w-3" />} {dept}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {targetMode === 'ACADEMIC_YEAR' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1.5">Select Academic Years</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ACADEMIC_YEARS.map((yr) => {
+                      const active = selectedAcademicYears.includes(yr);
+                      return (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => toggleYear(yr)}
+                          className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                            active ? 'bg-[#171717] text-white' : 'bg-white border border-[#EBE7E5] text-[#525252]'
+                          }`}
+                        >
+                          {active && <Check className="h-3 w-3" />} {yr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {targetMode === 'SECTION' && (
+                <div>
+                  <label className="block text-xs font-semibold text-[#525252] mb-1.5">Select Sections</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SECTIONS.map((sec) => {
+                      const active = selectedSections.includes(sec);
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => toggleSec(sec)}
+                          className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                            active ? 'bg-[#171717] text-white' : 'bg-white border border-[#EBE7E5] text-[#525252]'
+                          }`}
+                        >
+                          {active && <Check className="h-3 w-3" />} {sec}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(!isScheduled || targetMode === 'INDIVIDUAL') && (
+            <div>
+              {eligibleMembers.length > 0 && (
+                <div className="flex items-center justify-between mb-2 pb-2 border-b border-[#EBE7E5]">
+                  <label className="flex items-center gap-2.5 text-xs font-bold text-[#171717] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={eligibleMembers.length > 0 && eligibleMembers.every((m) => selectedUids.includes(m.uid))}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedUids(eligibleMembers.map((m) => m.uid));
+                        } else {
+                          setSelectedUids([]);
+                        }
+                      }}
+                      className="h-4 w-4 accent-[#3478E8] rounded-sm"
+                    />
+                    All Members ({selectedUids.length} of {eligibleMembers.length} selected)
+                  </label>
+                </div>
+              )}
+              {eligibleMembers.length === 0 ? (
+                <p className="rounded-2xl bg-[#FEF3C7] text-[#B45309] px-4 py-3 text-xs font-medium">
+                  No active Member accounts exist in this workspace yet. Invite members from the Team or Workspace page first (Owners/Admins are reviewers, not assignees).
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
+                  {eligibleMembers.map((m) => {
+                    const checked = selectedUids.includes(m.uid);
+                    return (
+                      <button
+                        key={m.uid}
+                        type="button"
+                        onClick={() => toggleMember(m.uid)}
+                        className={`flex items-center gap-2.5 rounded-2xl border px-3 py-2 text-left transition ${
+                          checked
+                            ? 'border-[#3478E8] bg-[#E8F1FD]'
+                            : 'border-[#EBE7E5] bg-[#F7F4F3] hover:bg-[#EBE7E5]/70'
+                        }`}
+                      >
+                        <MemberAvatarBadge name={m.displayName} photoUrl={m.photoUrl} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-[#171717] truncate">{m.displayName}</p>
+                          <p className="text-[11px] text-[#777777] truncate">{m.jobTitle || m.email}</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          readOnly
+                          className="h-4 w-4 accent-[#3478E8]"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {!isScheduled && (
+              <div>
+                <label className="block text-xs font-semibold text-[#525252] mb-1">Start Date</label>
+                <input
+                  type="date"
+                  required
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
+                />
+              </div>
+            )}
             <div>
-              <label className="block text-xs font-semibold text-[#525252] mb-1">Start Date</label>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">
+                {isScheduled ? 'Fallback Due Date' : 'Due Date (IST)'}
+              </label>
               <input
                 type="date"
-                required
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[#525252] mb-1">Due Date (IST)</label>
-              <input
-                type="date"
-                required
+                required={!isScheduled}
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
                 className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#525252] mb-1">Due Time (IST)</label>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">
+                {isScheduled ? 'Fallback Due Time' : 'Due Time (IST)'}
+              </label>
               <input
                 type="time"
-                required
+                required={!isScheduled}
                 value={dueTime}
                 onChange={(e) => setDueTime(e.target.value)}
                 className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
@@ -417,10 +664,137 @@ export const TaskEditorModal: React.FC<{
           </button>
           <button
             type="submit"
-            disabled={submitting || eligibleMembers.length === 0}
+            disabled={
+              submitting ||
+              ((!isScheduled || targetMode === 'INDIVIDUAL') && eligibleMembers.length === 0)
+            }
             className="rounded-2xl bg-[#171717] hover:bg-black text-white px-6 py-2.5 text-sm font-semibold disabled:opacity-50"
           >
-            {submitting ? 'Saving...' : editingTask ? 'Save Changes' : 'Create & Assign'}
+            {submitting
+              ? 'Saving...'
+              : editingTask
+                ? 'Save Changes'
+                : isScheduled
+                  ? 'Schedule Task'
+                  : 'Create & Assign'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export const RescheduleTaskModal: React.FC<{
+  open: boolean;
+  taskTitle: string;
+  initialDate: string;
+  initialTime: string;
+  onClose: () => void;
+  onConfirm: (newDate: string, newTime: string, newMillis: number) => Promise<void>;
+}> = ({ open, taskTitle, initialDate, initialTime, onClose, onConfirm }) => {
+  const [date, setDate] = useState(initialDate || todayDate());
+  const [time, setTime] = useState(initialTime || '09:00');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setDate(initialDate || todayDate());
+      setTime(initialTime || '09:00');
+      setError(null);
+    }
+  }, [open, initialDate, initialTime]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const millis = parseIstDateTimeToMillis(date, time) ?? 0;
+    if (!millis || millis < Date.now() - 60_000) {
+      setError('Pick a valid future publication date and time in IST.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onConfirm(date, time, millis);
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reschedule task.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-md rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-[#EBE7E5] pb-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#3478E8]">
+              Reschedule Publication (IST)
+            </p>
+            <h3 className="text-base font-bold text-[#171717] line-clamp-1">{taskTitle}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {error && (
+          <div className="rounded-2xl bg-[#FEE2E2] text-[#B91C1C] px-4 py-2 text-xs font-semibold">
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#525252] mb-1">
+              New Date (IST)
+            </label>
+            <input
+              type="date"
+              required
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm text-[#171717]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#525252] mb-1">
+              New Time (IST)
+            </label>
+            <input
+              type="time"
+              required
+              value={time}
+              onChange={(e) => setTime(e.target.value)}
+              className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm text-[#171717]"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold text-[#525252]"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="rounded-2xl bg-[#171717] hover:bg-black text-white px-5 py-2 text-sm font-semibold disabled:opacity-50"
+          >
+            {submitting ? 'Saving...' : 'Save New Schedule'}
           </button>
         </div>
       </form>

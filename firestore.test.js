@@ -2001,4 +2001,461 @@ test("PDF storage attachments, AI evaluation release gating, and private Admin n
   );
 });
 
+test("ScheduledTasks & ScheduleLocks: Admin-only scheduling, strict Member/Outsider denial, and lock isolation", async () => {
+  await seedTeamAndMembers();
+
+  const admin = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const outsider = testEnv.authenticatedContext(OUTSIDER_UID, {
+    email: "eve@other.com",
+    email_verified: true,
+  }).firestore();
+
+  const ts = pastDate(3000);
+  const baseSchedule = {
+    teamId: TEAM_ID,
+    adminUid: ADMIN_UID,
+    title: "Automated Weekly Lab Quiz",
+    description: "Complete before deadline",
+    instructions: "Submit PDF report",
+    category: "Lab",
+    tags: ["ist", "scheduled"],
+    priority: "HIGH",
+    status: "PENDING",
+    createdByUid: ADMIN_UID,
+    createdByName: "Admin Lead",
+    targetMode: "DEPARTMENT",
+    targetDepartments: ["CSE"],
+    targetAcademicYears: [],
+    targetSections: [],
+    targetMemberUids: [],
+    targetMemberNames: [],
+    scheduledPublishAtMillis: Date.now() + 3_600_000,
+    scheduledPublishDate: "2026-12-20",
+    scheduledPublishTime: "09:00",
+    timezone: "Asia/Kolkata",
+    estimatedHours: 2,
+    maxPoints: 100,
+    dueDurationHours: 24,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Member & outsider CANNOT create scheduled tasks
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_member_1").set({
+      ...baseSchedule,
+      createdByUid: MEMBER_A_UID,
+    })
+  );
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_out_1").set(baseSchedule)
+  );
+
+  // Admin CANNOT create with non-PENDING initial status or invalid targetMode
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_bad_status").set({
+      ...baseSchedule,
+      status: "PUBLISHED",
+    })
+  );
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_bad_mode").set({
+      ...baseSchedule,
+      targetMode: "INVALID_MODE",
+    })
+  );
+
+  // Admin CAN create, get, and list PENDING scheduled tasks
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").set(baseSchedule)
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").get()
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").get()
+  );
+
+  // Unpublished scheduled tasks MUST remain invisible and immutable to regular members and outsiders
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").get()
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").get()
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").update({
+      status: "CANCELLED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").delete()
+  );
+  await assertFails(
+    outsider.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").get()
+  );
+
+  // Admin CAN reschedule and cancel a PENDING task
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").update({
+      scheduledPublishDate: "2026-12-21",
+      scheduledPublishTime: "10:30",
+      scheduledPublishAtMillis: Date.now() + 7_200_000,
+      status: "PENDING",
+      failureReason: "",
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").update({
+      status: "CANCELLED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Admin CAN delete a CANCELLED schedule, and CANNOT mutate a PUBLISHED schedule
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_pub").set(baseSchedule)
+  );
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("teams").doc(TEAM_ID)
+      .collection("scheduled_tasks").doc("sched_pub")
+      .update({ status: "PUBLISHED", publishedTaskId: "task_pub_1", publishedAtMillis: Date.now() });
+  });
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_pub").update({
+      status: "PENDING",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_pub").delete()
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_1").delete()
+  );
+
+  // Client access to server-side _schedule_locks is strictly denied
+  await assertFails(
+    admin.collection("_schedule_locks").doc(`${TEAM_ID}_sched_pub`).get()
+  );
+  await assertFails(
+    admin.collection("_schedule_locks").doc(`${TEAM_ID}_sched_pub`).set({
+      teamId: TEAM_ID,
+      scheduleId: "sched_pub",
+      status: "COMPLETED",
+    })
+  );
+  await assertFails(
+    alice.collection("_schedule_locks").doc(`${TEAM_ID}_sched_pub`).get()
+  );
+});
+
+test("Notification forgery prevention, per-admin reminded_admins isolation, and scheduled_tasks whitelist", async () => {
+  await seedTeamAndMembers();
+
+  const owner = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // Promote Bob to Co-Admin so we can test Admin-vs-Admin isolation and Co-Admin publishing powers
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).update({
+      ownerUid: ADMIN_UID,
+      adminUids: [ADMIN_UID, MEMBER_B_UID],
+      updatedAt: pastDate(2500),
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("members").doc(MEMBER_B_UID).update({
+      role: "ADMIN",
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // Seed one published task assigned only to Alice (not Bob)
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_notif_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Notification Security Check",
+      category: "Security",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-12-01",
+      dueDate: "2026-12-05",
+      dueTime: "18:00",
+      estimatedHours: 3,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 1. Member Alice CANNOT forge admin-only notification types or pre-mark read=true or spoof adminUid
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_forge_assign").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_ASSIGNED",
+      title: "Fake Task Assigned",
+      message: "Forged by member",
+      targetType: "TASK",
+      targetId: "task_notif_1",
+      read: false,
+      actorName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_forge_approve").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "SUBMISSION_APPROVED",
+      title: "Self Approved",
+      message: "Forged by member",
+      targetType: "TASK",
+      targetId: "task_notif_1",
+      read: false,
+      actorName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_forge_reminder").set({
+      teamId: TEAM_ID,
+      recipientUid: ADMIN_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_REMINDER",
+      title: "Fake Reminder",
+      message: "Forged",
+      targetType: "SCHEDULED_TASK",
+      targetId: "sched_due_1",
+      read: false,
+      actorName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. Assigned member Alice CAN notify Admin/Co-Admin for SUBMISSION_RECEIVED on her assigned task,
+  //    but CANNOT send SUBMISSION_RECEIVED targeting another regular member or non-existent task
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_sub_valid").set({
+      teamId: TEAM_ID,
+      recipientUid: ADMIN_UID,
+      adminUid: ADMIN_UID,
+      type: "SUBMISSION_RECEIVED",
+      title: "Work Submitted",
+      message: "Alice submitted revision 1",
+      targetType: "TASK",
+      targetId: "task_notif_1",
+      read: false,
+      actorName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_sub_bad_task").set({
+      teamId: TEAM_ID,
+      recipientUid: ADMIN_UID,
+      adminUid: ADMIN_UID,
+      type: "SUBMISSION_RECEIVED",
+      title: "Fake Task",
+      message: "Missing task",
+      targetType: "TASK",
+      targetId: "non_existent_task",
+      read: false,
+      actorName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 3. Scheduled tasks reject arbitrary extra keys on create
+  const validSched = {
+    teamId: TEAM_ID,
+    adminUid: ADMIN_UID,
+    title: "Monthly Audit Review",
+    description: "Review checklists",
+    instructions: "Attach report",
+    category: "Audit",
+    tags: ["monthly"],
+    priority: "HIGH",
+    status: "PENDING",
+    createdByUid: ADMIN_UID,
+    createdByName: "Admin Lead",
+    targetMode: "INDIVIDUAL",
+    targetDepartments: [],
+    targetAcademicYears: [],
+    targetSections: [],
+    targetMemberUids: [MEMBER_A_UID],
+    targetMemberNames: ["Alice"],
+    scheduledPublishAtMillis: Date.now() - 60_000,
+    scheduledPublishDate: "2026-12-03",
+    scheduledPublishTime: "09:00",
+    timezone: "Asia/Kolkata",
+    estimatedHours: 2,
+    maxPoints: 10,
+    dueDurationHours: 24,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertFails(
+    owner.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_extra_key").set({
+      ...validSched,
+      rogueField: "injected",
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_due_1").set(validSched)
+  );
+
+  // 4. reminded_admins & TASK_REMINDER isolation:
+  //    Owner can create own reminder marker & self TASK_REMINDER, CANNOT spoof Bob's reminder or add extra keys
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_due_1")
+      .collection("reminded_admins").doc(ADMIN_UID).set({
+        teamId: TEAM_ID,
+        scheduleId: "sched_due_1",
+        adminUid: ADMIN_UID,
+        createdAt: ts,
+      })
+  );
+  await assertFails(
+    owner.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_due_1")
+      .collection("reminded_admins").doc(MEMBER_B_UID).set({
+        teamId: TEAM_ID,
+        scheduleId: "sched_due_1",
+        adminUid: MEMBER_B_UID,
+        createdAt: ts,
+      })
+  );
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_due_1")
+      .collection("reminded_admins").doc(ADMIN_UID).get()
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_rem_owner").set({
+      teamId: TEAM_ID,
+      recipientUid: ADMIN_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_REMINDER",
+      title: "Scheduled Task Due",
+      message: "Ready for manual publication",
+      targetType: "SCHEDULED_TASK",
+      targetId: "sched_due_1",
+      read: false,
+      actorName: "ISSAC TTM",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  // Admin cannot forge a TASK_REMINDER for another user UID or non-existent schedule
+  await assertFails(
+    owner.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_rem_other").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_B_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_REMINDER",
+      title: "Scheduled Task Due",
+      message: "For someone else",
+      targetType: "SCHEDULED_TASK",
+      targetId: "sched_due_1",
+      read: false,
+      actorName: "ISSAC TTM",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Co-Admin Bob CAN publish task (setting createdByUid = Bob) and send TASK_ASSIGNED with adminUid = team.adminUid
+  await assertSucceeds(
+    bob.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_coadmin_pub").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Monthly Audit Review",
+      category: "Audit",
+      priority: "HIGH",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: MEMBER_B_UID,
+      createdByName: "Bob",
+      startDate: "2026-12-04",
+      dueDate: "2026-12-05",
+      dueTime: "09:00",
+      estimatedHours: 2,
+      loggedHours: 0,
+      progressPercent: 0,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_coadmin_assign").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_ASSIGNED",
+      title: "New Task: Monthly Audit Review",
+      message: "Due 2026-12-05",
+      targetType: "TASK",
+      targetId: "task_coadmin_pub",
+      read: false,
+      actorName: "Bob",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // If scheduled task is marked PUBLISHED, creating a new reminded_admins doc is rejected
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("teams").doc(TEAM_ID)
+      .collection("scheduled_tasks").doc("sched_due_1")
+      .update({ status: "PUBLISHED", publishedTaskId: "task_coadmin_pub", publishedAtMillis: Date.now() });
+  });
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("scheduled_tasks").doc("sched_due_1")
+      .collection("reminded_admins").doc(MEMBER_B_UID).set({
+        teamId: TEAM_ID,
+        scheduleId: "sched_due_1",
+        adminUid: MEMBER_B_UID,
+        createdAt: ts,
+      })
+  );
+});
+
 

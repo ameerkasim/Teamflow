@@ -21,12 +21,18 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.auth.findActivity
 import com.example.data.local.CachedTaskEntity
 import com.example.data.local.TeamFlowLocalDatabase
+import com.example.data.model.ScheduleStatus
+import com.example.data.model.ScheduledTaskItem
 import com.example.data.model.TaskAttachment
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
+import com.example.data.repository.computeScheduledPublishDates
+import com.example.data.repository.filterDuePendingScheduledTasks
 import com.example.ui.components.validateTaskEditorInput
 import com.example.util.AttachmentHelper
+import com.example.util.InviteTokenHelper
+import com.example.util.IstTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -218,6 +224,88 @@ class AuditBugFixesRegressionTest {
         )
         val iconRes = appInfo.metaData.getInt("com.google.firebase.messaging.default_notification_icon")
         assertEquals(R.drawable.ic_notification_ttm, iconRes)
+    }
+
+    @Test
+    fun `scheduled task reminder filter only selects due PENDING tasks`() {
+        val nowMillis = 1_764_800_000_000L
+        val duePending = ScheduledTaskItem(
+            id = "s_due",
+            title = "Due Task",
+            status = ScheduleStatus.PENDING,
+            scheduledPublishAtMillis = nowMillis - 10_000L
+        )
+        val futurePending = ScheduledTaskItem(
+            id = "s_future",
+            title = "Future Task",
+            status = ScheduleStatus.PENDING,
+            scheduledPublishAtMillis = nowMillis + 60_000L
+        )
+        val duePublished = ScheduledTaskItem(
+            id = "s_pub",
+            title = "Already Published",
+            status = ScheduleStatus.PUBLISHED,
+            scheduledPublishAtMillis = nowMillis - 10_000L
+        )
+        val dueCancelled = ScheduledTaskItem(
+            id = "s_cancel",
+            title = "Cancelled",
+            status = ScheduleStatus.CANCELLED,
+            scheduledPublishAtMillis = nowMillis - 10_000L
+        )
+
+        val result = filterDuePendingScheduledTasks(
+            listOf(duePending, futurePending, duePublished, dueCancelled),
+            nowMillis = nowMillis
+        )
+        assertEquals(listOf("s_due"), result.map { it.id })
+    }
+
+    @Test
+    fun `computeScheduledPublishDates handles IST date rollover and explicit dueDate fallback`() {
+        // 2026-12-03 20:15 UTC == 2026-12-04 01:45 IST
+        val nowMillis = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 3, 20, 15, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val durationBased = computeScheduledPublishDates(
+            nowMillis = nowMillis,
+            dueDurationHours = 48.0,
+            dueDate = "",
+            dueTime = ""
+        )
+        assertEquals("2026-12-04", durationBased.startDate)
+        assertEquals("2026-12-06", durationBased.dueDate)
+        assertEquals("01:45", durationBased.dueTime)
+        assertEquals(nowMillis + 48L * 3_600_000L, durationBased.deadlineMillis)
+
+        val explicitFallback = computeScheduledPublishDates(
+            nowMillis = nowMillis,
+            dueDurationHours = null,
+            dueDate = "2026-12-10",
+            dueTime = "17:30"
+        )
+        assertEquals("2026-12-04", explicitFallback.startDate)
+        assertEquals("2026-12-10", explicitFallback.dueDate)
+        assertEquals("17:30", explicitFallback.dueTime)
+        assertEquals(
+            IstTime.parseIstDateTimeToMillis("2026-12-10", "17:30"),
+            explicitFallback.deadlineMillis
+        )
+    }
+
+    @Test
+    fun `invite token helper accepts firebase hosting domains while preserving teamflow web host`() {
+        assertEquals("teamflow.app", InviteTokenHelper.WEB_LINK_HOST)
+        val rawToken = "ValidToken1234567890_AbCd"
+        val webAppUrl = "https://gen-lang-client-0654512471.web.app/invite?token=$rawToken"
+        val firebaseAppUrl = "https://gen-lang-client-0654512471.firebaseapp.com/invite?token=$rawToken"
+
+        assertTrue(InviteTokenHelper.isTeamFlowInviteUrl(webAppUrl))
+        assertTrue(InviteTokenHelper.isTeamFlowInviteUrl(firebaseAppUrl))
+        assertEquals(rawToken, InviteTokenHelper.extractTokenFromInput(webAppUrl))
+        assertEquals(rawToken, InviteTokenHelper.extractTokenFromInput(firebaseAppUrl))
     }
 
     class OversizeFakeProvider : ContentProvider() {

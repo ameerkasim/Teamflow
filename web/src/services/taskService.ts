@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   deleteObject,
   doc,
   getDoc,
@@ -10,6 +11,7 @@ import {
   orderBy,
   query,
   ref,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -18,7 +20,8 @@ import {
   type DocumentData,
   type Unsubscribe,
 } from '../firebase/config-exports';
-import { auth, db, storage } from '../firebase/config';
+import { auth, db, storage, functions } from '../firebase/config';
+import { httpsCallable } from 'firebase/functions';
 import {
   isTeamPrivileged,
   parseAccountStatus,
@@ -28,6 +31,9 @@ import {
   timestampToMillis,
   type ApprovalHistory,
   type DailyUpdate,
+  type ScheduledTask,
+  type ScheduleStatus,
+  type ScheduleTargetMode,
   type DailyUpdateRevision,
   type MemberRole,
   type PointAdjustment,
@@ -54,6 +60,7 @@ import {
 } from '../utils/analyticsAndPoints';
 import { compressImageFileForStorage, MAX_DESCRIPTION_IMAGES } from '../utils/attachments';
 import { parseIstDateTimeToMillis } from '../utils/istTime';
+import { buildManualPublishScheduleMetadata } from '../utils/scheduledTaskUtils';
 import { createNotificationInternal, logActivityInternal } from './teamService';
 
 function optStr(val: string | null | undefined, maxLen: number): string | undefined {
@@ -740,8 +747,8 @@ export async function updateTaskByAdmin(params: {
   };
   const desc = optStr(params.description, 2000);
   const instr = optStr(params.instructions, 2000);
-  if (desc) updates.description = desc;
-  if (instr) updates.instructions = instr;
+  updates.description = desc ?? deleteField();
+  updates.instructions = instr ?? deleteField();
 
   await updateDoc(doc(db, 'teams', params.task.teamId, 'tasks', params.task.id), updates);
 
@@ -1973,8 +1980,6 @@ export async function submitOrReviseDailyUpdate(params: {
   });
 }
 
-import { httpsCallable } from 'firebase/functions';
-import { functions } from '../firebase/config';
 import type { TaskAiEvaluation, AdminAiReviewNote } from '../types/models';
 
 export async function uploadTaskFileAttachment(
@@ -1982,9 +1987,33 @@ export async function uploadTaskFileAttachment(
   taskId: string,
   file: File,
   isReferenceDoc = false,
-  submissionId?: string
+  submissionId?: string,
+  taskContext?: { adminUid?: string; assigneeUids?: string[]; uploaderName?: string }
 ): Promise<TaskAttachment> {
   const uid = requireUserId();
+  if (file.size > 10_485_760) {
+    throw new Error('Maximum file size is 10 MB.');
+  }
+
+  let resolvedAdminUid = taskContext?.adminUid?.trim() || '';
+  let resolvedAssignees = Array.isArray(taskContext?.assigneeUids)
+    ? taskContext.assigneeUids.slice(0, 10)
+    : [];
+  if (!resolvedAdminUid || resolvedAssignees.length === 0) {
+    const taskSnap = await getDoc(doc(db, 'teams', teamId, 'tasks', taskId));
+    if (!taskSnap.exists()) {
+      throw new Error('Parent task not found for attachment upload.');
+    }
+    const taskData = taskSnap.data();
+    resolvedAdminUid = String(taskData.adminUid || resolvedAdminUid);
+    resolvedAssignees = Array.isArray(taskData.assigneeUids)
+      ? taskData.assigneeUids.slice(0, 10)
+      : resolvedAssignees;
+  }
+  if (!resolvedAdminUid || resolvedAssignees.length === 0) {
+    throw new Error('Task metadata is incomplete (missing admin or assignees).');
+  }
+
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const folder = isReferenceDoc ? 'reference_docs' : 'attachments';
   const storagePath = `teams/${teamId}/tasks/${taskId}/${folder}/${Date.now()}_${safeName}`;
@@ -1993,17 +2022,22 @@ export async function uploadTaskFileAttachment(
   await uploadBytes(storageRef, file, { contentType: file.type || 'application/octet-stream' });
   const downloadUrl = await getDownloadURL(storageRef);
 
+  const uploaderName =
+    taskContext?.uploaderName?.trim().slice(0, 80) ||
+    auth.currentUser?.displayName?.trim().slice(0, 80) ||
+    'Member';
+
   const attachmentRef = doc(collection(db, 'teams', teamId, 'tasks', taskId, 'attachments'));
   const data = {
     teamId,
     taskId,
-    adminUid: '',
-    assigneeUids: [],
+    adminUid: resolvedAdminUid,
+    assigneeUids: resolvedAssignees,
     uploaderUid: uid,
-    uploaderName: 'Member',
+    uploaderName,
     fileName: file.name.slice(0, 200),
     mimeType: (file.type || 'application/octet-stream').slice(0, 120),
-    sizeBytes: file.size,
+    sizeBytes: Math.max(0, Math.min(10_485_760, file.size)),
     storagePath,
     downloadUrl,
     isReferenceDoc,
@@ -2017,9 +2051,23 @@ export async function uploadTaskFileAttachment(
 
 export async function triggerAiEvaluation(teamId: string, taskId: string, submissionId: string): Promise<any> {
   requireUserId();
-  const evaluateFn = httpsCallable(functions, 'evaluateTaskSubmission');
-  const res = await evaluateFn({ teamId, taskId, submissionId });
-  return res.data;
+  try {
+    const evaluateFn = httpsCallable(functions, 'evaluateTaskSubmission');
+    const res = await evaluateFn({ teamId, taskId, submissionId });
+    return res.data;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (
+      code.includes('not-found') ||
+      code.includes('unavailable') ||
+      code.includes('unimplemented')
+    ) {
+      throw new Error(
+        'AI evaluation backend service is unavailable on this Firebase Spark Free deployment.'
+      );
+    }
+    throw err;
+  }
 }
 
 export function observeTaskAiEvaluations(
@@ -2099,4 +2147,444 @@ export async function saveAdminPrivateAiNote(
     updatedAt: serverTimestamp(),
   });
 }
+
+// -------------------------------------------------------------
+// AUTOMATED SCHEDULED TASK ASSIGNMENT SYSTEM
+// -------------------------------------------------------------
+
+export function subscribeToScheduledTasks(
+  teamId: string,
+  callback: (tasks: ScheduledTask[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'teams', teamId, 'scheduled_tasks'),
+    orderBy('scheduledPublishAtMillis', 'asc')
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: ScheduledTask[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          teamId,
+          adminUid: d.adminUid || '',
+          title: d.title || '',
+          description: d.description || '',
+          instructions: d.instructions || '',
+          category: d.category || 'General',
+          tags: Array.isArray(d.tags) ? d.tags : [],
+          priority: d.priority || 'MEDIUM',
+          status: (d.status || 'PENDING') as ScheduleStatus,
+          createdByUid: d.createdByUid || '',
+          createdByName: d.createdByName || '',
+          targetMode: (d.targetMode || 'ALL') as ScheduleTargetMode,
+          targetDepartments: d.targetDepartments || [],
+          targetAcademicYears: d.targetAcademicYears || [],
+          targetSections: d.targetSections || [],
+          targetMemberUids: d.targetMemberUids || [],
+          targetMemberNames: d.targetMemberNames || [],
+          scheduledPublishAtMillis: d.scheduledPublishAtMillis || 0,
+          scheduledPublishDate: d.scheduledPublishDate || '',
+          scheduledPublishTime: d.scheduledPublishTime || '',
+          timezone: d.timezone || 'Asia/Kolkata',
+          estimatedHours: Number(d.estimatedHours) || 1,
+          maxPoints: Number(d.maxPoints) || 100,
+          dueDurationHours: d.dueDurationHours ? Number(d.dueDurationHours) : undefined,
+          dueDate: d.dueDate || '',
+          dueTime: d.dueTime || '',
+          publishedTaskId: d.publishedTaskId || '',
+          publishedAtMillis: d.publishedAtMillis ? Number(d.publishedAtMillis) : undefined,
+          failureReason: d.failureReason || '',
+          aiEvaluationConfig: d.aiEvaluationConfig,
+          createdAt: d.createdAt || null,
+          updatedAt: d.updatedAt || null,
+        };
+      });
+      callback(items);
+    },
+    (err) => {
+      console.warn('Failed to subscribe to scheduled tasks:', err);
+      callback([]);
+    }
+  );
+}
+
+export async function createScheduledTask(
+  teamId: string,
+  payload: {
+    title: string;
+    description?: string;
+    instructions?: string;
+    category: string;
+    tags?: string[];
+    priority: TaskPriority;
+    targetMode: ScheduleTargetMode;
+    targetDepartments?: string[];
+    targetAcademicYears?: string[];
+    targetSections?: string[];
+    targetMemberUids?: string[];
+    targetMemberNames?: string[];
+    scheduledPublishAtMillis: number;
+    scheduledPublishDate: string;
+    scheduledPublishTime: string;
+    timezone?: string;
+    estimatedHours: number;
+    maxPoints: number;
+    dueDurationHours?: number;
+    dueDate?: string;
+    dueTime?: string;
+    aiEvaluationConfig?: any;
+    adminUid: string;
+    createdByName: string;
+  }
+): Promise<string> {
+  const uid = requireUserId();
+  const schedRef = doc(collection(db, 'teams', teamId, 'scheduled_tasks'));
+  const scheduleId = schedRef.id;
+
+  const data: Record<string, any> = {
+    teamId,
+    adminUid: payload.adminUid,
+    title: payload.title.trim().slice(0, 120),
+    description: payload.description?.trim().slice(0, 2000) || '',
+    instructions: payload.instructions?.trim().slice(0, 2000) || '',
+    category: payload.category.trim().slice(0, 50) || 'General',
+    tags: Array.isArray(payload.tags) ? payload.tags.slice(0, 10) : [],
+    priority: payload.priority,
+    status: 'PENDING',
+    createdByUid: uid,
+    createdByName: (payload.createdByName.trim().slice(0, 80) || 'Admin'),
+    targetMode: payload.targetMode,
+    targetDepartments: payload.targetDepartments || [],
+    targetAcademicYears: payload.targetAcademicYears || [],
+    targetSections: payload.targetSections || [],
+    targetMemberUids: payload.targetMemberUids || [],
+    targetMemberNames: payload.targetMemberNames || [],
+    scheduledPublishAtMillis: payload.scheduledPublishAtMillis,
+    scheduledPublishDate: payload.scheduledPublishDate,
+    scheduledPublishTime: payload.scheduledPublishTime,
+    timezone: payload.timezone || 'Asia/Kolkata',
+    estimatedHours: Number(payload.estimatedHours) || 1,
+    maxPoints: Number(payload.maxPoints) || 100,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (payload.dueDurationHours) data.dueDurationHours = Number(payload.dueDurationHours);
+  if (payload.dueDate) data.dueDate = payload.dueDate;
+  if (payload.dueTime) data.dueTime = payload.dueTime;
+  if (payload.aiEvaluationConfig) data.aiEvaluationConfig = payload.aiEvaluationConfig;
+
+  await setDoc(schedRef, data);
+
+  await logActivityInternal({
+    teamId,
+    adminUid: payload.adminUid,
+    actorUid: uid,
+    actorName: payload.createdByName.trim() || 'Admin',
+    actorRole: 'ADMIN',
+    action: 'TASK_SCHEDULED',
+    targetType: 'SCHEDULED_TASK',
+    targetId: scheduleId,
+    targetTitle: payload.title,
+    details: `Task "${payload.title}" scheduled for ${payload.scheduledPublishDate} ${payload.scheduledPublishTime} (${payload.targetMode})`,
+  });
+
+  return scheduleId;
+}
+
+export async function rescheduleTask(
+  teamId: string,
+  scheduleId: string,
+  newDate: string,
+  newTime: string,
+  newMillis: number
+): Promise<void> {
+  const schedRef = doc(db, 'teams', teamId, 'scheduled_tasks', scheduleId);
+  await updateDoc(schedRef, {
+    scheduledPublishDate: newDate,
+    scheduledPublishTime: newTime,
+    scheduledPublishAtMillis: newMillis,
+    status: 'PENDING',
+    failureReason: '',
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function cancelScheduledTask(
+  teamId: string,
+  scheduleId: string,
+  taskTitle?: string,
+  actorName?: string
+): Promise<void> {
+  const schedRef = doc(db, 'teams', teamId, 'scheduled_tasks', scheduleId);
+  await updateDoc(schedRef, {
+    status: 'CANCELLED',
+    updatedAt: serverTimestamp(),
+  });
+
+  if (taskTitle && actorName) {
+    const uid = requireUserId();
+    const resolvedTeam = await resolveTeam(teamId);
+    await logActivityInternal({
+      teamId,
+      adminUid: resolvedTeam.adminUid,
+      actorUid: uid,
+      actorName: actorName.trim() || 'Admin',
+      actorRole: teamRoleFor(resolvedTeam, uid),
+      action: 'TASK_SCHEDULE_CANCELLED',
+      targetType: 'SCHEDULED_TASK',
+      targetId: scheduleId,
+      targetTitle: taskTitle,
+      details: `Scheduled task "${taskTitle}" was cancelled by ${actorName}`,
+    });
+  }
+}
+
+export async function deleteScheduledTask(
+  teamId: string,
+  scheduleId: string
+): Promise<void> {
+  const schedRef = doc(db, 'teams', teamId, 'scheduled_tasks', scheduleId);
+  await deleteDoc(schedRef);
+}
+
+export { buildManualPublishScheduleMetadata };
+
+export async function triggerManualPublish(
+  teamId: string,
+  scheduleId: string
+): Promise<{ success: boolean; taskId?: string; reason?: string }> {
+  const uid = requireUserId();
+  const schedRef = doc(db, 'teams', teamId, 'scheduled_tasks', scheduleId);
+  const teamRef = doc(db, 'teams', teamId);
+
+  const teamSnap = await getDoc(teamRef);
+  if (!teamSnap.exists()) return { success: false, reason: 'Team not found' };
+  const teamData = teamSnap.data();
+  const adminUids = Array.isArray(teamData.adminUids) ? teamData.adminUids : [];
+  const isOwner = teamData.ownerUid === uid || teamData.adminUid === uid;
+  const isAdmin = isOwner || adminUids.includes(uid);
+  if (!isAdmin) return { success: false, reason: 'Unauthorized: Only workspace admins can publish tasks.' };
+
+  const membersSnap = await getDocs(collection(db, 'teams', teamId, 'members'));
+  const allMembers = membersSnap.docs.map((d) => ({ uid: d.id, ...d.data() })) as any[];
+  const activeMembers = allMembers.filter((m) => m.accountStatus === 'ACTIVE' && m.role === 'MEMBER');
+
+  const schedSnap = await getDoc(schedRef);
+  if (!schedSnap.exists()) return { success: false, reason: 'Scheduled task not found' };
+  const sched = schedSnap.data() as any;
+  if (sched.status === 'PUBLISHED') return { success: true, taskId: sched.publishedTaskId || '' };
+  if (sched.status !== 'PENDING') return { success: false, reason: `Scheduled task status is ${sched.status}` };
+
+  const targetMode = sched.targetMode || 'ALL';
+  let targetMembers = activeMembers;
+  if (targetMode === 'INDIVIDUAL') {
+    const uids = new Set(((sched.targetMemberUids as string[]) || []));
+    targetMembers = activeMembers.filter((m) => uids.has(m.uid));
+  } else if (targetMode === 'DEPARTMENT') {
+    const depts = new Set(((sched.targetDepartments as string[]) || []).map((d: string) => d.toUpperCase()));
+    targetMembers = activeMembers.filter((m) => {
+      const bioText = `${m.jobTitle || ''} ${m.bio || ''} ${(m.skills || []).join(' ')}`.toUpperCase();
+      return Array.from(depts).some((d: any) => bioText.includes(d));
+    });
+  } else if (targetMode === 'ACADEMIC_YEAR') {
+    const years = new Set(((sched.targetAcademicYears as string[]) || []).map((y: string) => y.toUpperCase()));
+    targetMembers = activeMembers.filter((m) => {
+      const bioText = `${m.jobTitle || ''} ${m.bio || ''} ${(m.skills || []).join(' ')}`.toUpperCase();
+      return Array.from(years).some((y: any) => bioText.includes(y));
+    });
+  } else if (targetMode === 'SECTION') {
+    const secs = new Set(((sched.targetSections as string[]) || []).map((s: string) => s.toUpperCase()));
+    targetMembers = activeMembers.filter((m) => {
+      const bioText = `${m.jobTitle || ''} ${m.bio || ''} ${(m.skills || []).join(' ')}`.toUpperCase();
+      return Array.from(secs).some((s: any) => bioText.includes(s));
+    });
+  }
+
+  if (targetMembers.length === 0) {
+    const failMsg = 'No eligible active members found matching target criteria.';
+    await updateDoc(schedRef, {
+      status: 'FAILED',
+      failureReason: failMsg,
+      updatedAt: serverTimestamp(),
+    });
+    return { success: false, reason: failMsg };
+  }
+
+  const cappedMembers = targetMembers.slice(0, 100);
+  const nowMillis = Date.now();
+  const { deadlineMillis, startDate, dueDate, dueTime } = buildManualPublishScheduleMetadata(nowMillis, {
+    dueDurationHours: sched.dueDurationHours ? Number(sched.dueDurationHours) : undefined,
+    dueDate: sched.dueDate,
+    dueTime: sched.dueTime,
+  });
+
+  const safeTitle = String(sched.title || 'Scheduled Task').trim().slice(0, 120) || 'Scheduled Task';
+  const safeCreatorName = String(sched.createdByName || 'Admin').trim().slice(0, 80) || 'Admin';
+  const taskRef = doc(collection(db, 'teams', teamId, 'tasks'));
+  const taskId = taskRef.id;
+  const assigneeUids = cappedMembers.map((m) => m.uid);
+  const assigneeNames = cappedMembers.map((m) => String(m.displayName || 'Member').slice(0, 80));
+
+  try {
+    let resolvedPublishedTaskId = taskId;
+    await runTransaction(db, async (transaction) => {
+      const freshSchedSnap = await transaction.get(schedRef);
+      if (!freshSchedSnap.exists()) throw new Error('Scheduled task not found');
+      const freshSched = freshSchedSnap.data();
+      if (freshSched.status === 'PUBLISHED') {
+        resolvedPublishedTaskId = String(freshSched.publishedTaskId || '');
+        return;
+      }
+      if (freshSched.status !== 'PENDING') throw new Error(`Scheduled task status is ${freshSched.status}`);
+
+      const taskPayload: Record<string, unknown> = {
+        teamId,
+        adminUid: sched.adminUid,
+        title: safeTitle,
+        description: String(sched.description || '').slice(0, 2000),
+        instructions: String(sched.instructions || '').slice(0, 2000),
+        category: String(sched.category || 'General').slice(0, 50),
+        tags: Array.isArray(sched.tags) ? sched.tags.slice(0, 10) : [],
+        priority: sched.priority || 'MEDIUM',
+        status: 'ASSIGNED',
+        assigneeUids,
+        assigneeNames,
+        createdByUid: uid,
+        createdByName: safeCreatorName,
+        startDate,
+        dueDate: dueDate.slice(0, 20),
+        dueTime: dueTime.slice(0, 12),
+        estimatedHours: Number(sched.estimatedHours) || 1,
+        loggedHours: 0,
+        progressPercent: 0,
+        maxPoints: Number(sched.maxPoints) || 100,
+        archived: false,
+        assignedAtMillis: nowMillis,
+        deadlineAtMillis: deadlineMillis,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (sched.aiEvaluationConfig) {
+        taskPayload.aiEvaluationConfig = sched.aiEvaluationConfig;
+      }
+      transaction.set(taskRef, taskPayload);
+
+      for (const m of cappedMembers) {
+        const assignmentRef = doc(db, 'teams', teamId, 'task_assignments', `${taskId}_${m.uid}`);
+        const assignData: Record<string, unknown> = {
+          teamId,
+          taskId,
+          taskTitle: safeTitle.slice(0, 140),
+          adminUid: sched.adminUid,
+          memberUid: m.uid,
+          memberName: String(m.displayName || 'Member').slice(0, 80),
+          assignmentStatus: 'ASSIGNED',
+          workStatus: 'NOT_STARTED',
+          progressPercent: 0,
+          loggedHours: 0,
+          submissionStatus: 'NOT_SUBMITTED',
+          submissionCount: 0,
+          assignedAtMillis: nowMillis,
+          deadlineAtMillis: deadlineMillis,
+          maxPoints: Number(sched.maxPoints) || 100,
+          autoPoints: 0,
+          finalPoints: 0,
+          approvalStatus: 'NOT_SUBMITTED',
+          proofStatus: 'NONE',
+          proofCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        const mEmail = optStr(m.email, 160);
+        if (mEmail) assignData.memberEmail = mEmail;
+        transaction.set(assignmentRef, assignData);
+
+        const notifRef = doc(collection(db, 'teams', teamId, 'notifications'));
+        transaction.set(notifRef, {
+          teamId,
+          recipientUid: m.uid,
+          adminUid: sched.adminUid,
+          type: 'TASK_ASSIGNED',
+          title: `New Task Assigned: ${safeTitle}`.slice(0, 120),
+          message: `You have been assigned task "${safeTitle}". Due ${dueDate} ${dueTime} IST.`.slice(0, 500),
+          targetType: 'TASK',
+          targetId: taskId,
+          read: false,
+          actorName: safeCreatorName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      transaction.update(schedRef, {
+        status: 'PUBLISHED',
+        publishedTaskId: taskId,
+        publishedAtMillis: nowMillis,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    return { success: true, taskId: resolvedPublishedTaskId };
+  } catch (err: any) {
+    return { success: false, reason: err?.message || 'Transaction failed during publication.' };
+  }
+}
+
+export async function checkAndSendAdminRemindersForDueScheduledTasks(
+  teamId: string,
+  adminUid: string,
+  scheduledTasks: ScheduledTask[]
+): Promise<void> {
+  const now = Date.now();
+  const dueTasks = scheduledTasks.filter(
+    (t) => t.status === 'PENDING' && t.scheduledPublishAtMillis <= now
+  );
+  if (dueTasks.length === 0) return;
+
+  for (const task of dueTasks) {
+    const reminderRef = doc(db, 'teams', teamId, 'scheduled_tasks', task.id, 'reminded_admins', adminUid);
+    const notifRef = doc(collection(db, 'teams', teamId, 'notifications'));
+    try {
+      await runTransaction(db, async (transaction) => {
+        const reminderSnap = await transaction.get(reminderRef);
+        if (reminderSnap.exists()) return;
+
+        const schedRef = doc(db, 'teams', teamId, 'scheduled_tasks', task.id);
+        const schedSnap = await transaction.get(schedRef);
+        if (!schedSnap.exists()) return;
+        const schedData = schedSnap.data() as any;
+        if (schedData.status !== 'PENDING') return;
+
+        transaction.set(reminderRef, {
+          teamId,
+          scheduleId: task.id,
+          adminUid,
+          createdAt: serverTimestamp(),
+        });
+
+        transaction.set(notifRef, {
+          teamId,
+          recipientUid: adminUid,
+          adminUid: schedData.adminUid || adminUid,
+          type: 'TASK_REMINDER',
+          title: 'Scheduled Task Reminder',
+          message: `Scheduled task "${schedData.title || task.title}" is due for manual publication.`,
+          targetType: 'SCHEDULED_TASK',
+          targetId: task.id,
+          read: false,
+          actorName: 'System',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    } catch (err) {
+      console.warn('Failed to process admin reminder transaction:', err);
+    }
+  }
+}
+
 

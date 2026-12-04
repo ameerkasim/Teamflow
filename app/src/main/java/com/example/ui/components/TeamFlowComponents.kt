@@ -9,18 +9,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -127,6 +131,102 @@ fun OfflineBanner(isOnline: Boolean) {
         }
     }
 }
+
+@Composable
+fun ScheduledTaskReminderBanner(
+    pendingCount: Int,
+    onViewScheduled: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (pendingCount <= 0) return
+
+    Card(
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = SoftOrangeContainer),
+        border = BorderStroke(1.25.dp, SoftOrange),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = modifier.testTag("scheduled_task_reminder_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = SoftOrangeText,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = "Due scheduled task reminder",
+                            tint = PureWhite,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Scheduled Tasks Ready for Publication ($pendingCount)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlack
+                    )
+                    Text(
+                        text = if (pendingCount == 1) {
+                            "One scheduled task is due for manual publication. Review and publish it to notify assigned members."
+                        } else {
+                            "$pendingCount scheduled tasks are due for manual publication. Review and publish them to notify assigned members."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftOrangeText
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = onViewScheduled,
+                    shape = TeamFlowButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SoftOrangeText,
+                        contentColor = PureWhite
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 48.dp)
+                        .testTag("view_pending_scheduled_tasks_button")
+                ) {
+                    Text(
+                        text = "View Pending Tasks",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 fun TaskStatusBadge(status: TaskStatus, modifier: Modifier = Modifier) {

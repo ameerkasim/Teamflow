@@ -639,6 +639,7 @@ private fun WorkspaceMainScaffold(
 
     var selectedTaskId by rememberSaveable(bundle.team.id) { mutableStateOf<String?>(null) }
     var adminSection by rememberSaveable(bundle.team.id) { mutableStateOf(AdminNavSection.DASHBOARD) }
+    var tasksShowScheduledTab by rememberSaveable(bundle.team.id) { mutableStateOf(false) }
     var adminTeamTab by rememberSaveable(bundle.team.id) { mutableIntStateOf(0) }
     var memberTab by rememberSaveable(bundle.team.id) { mutableStateOf(MemberNavTab.HOME) }
     var memberAlertsSubTab by rememberSaveable(bundle.team.id) { mutableIntStateOf(0) } // 0 = Notifications, 1 = Announcements
@@ -706,6 +707,13 @@ private fun WorkspaceMainScaffold(
                 showMemberWorkspace = false
                 memberTab = MemberNavTab.ALERTS
                 memberAlertsSubTab = 1
+            }
+        } else if (target.targetType.equals("SCHEDULED_TASK", ignoreCase = true)) {
+            selectedTaskId = null
+            viewModel.selectTask(null)
+            if (bundle.isAdmin) {
+                tasksShowScheduledTab = true
+                adminSection = AdminNavSection.TASKS
             }
         } else if (target.targetType.equals("JOIN_REQUEST", ignoreCase = true)) {
             selectedTaskId = null
@@ -894,6 +902,9 @@ private fun WorkspaceMainScaffold(
                         NavigationDrawerItem(
                             selected = isSelected,
                             onClick = {
+                                if (section == AdminNavSection.TASKS) {
+                                    tasksShowScheduledTab = false
+                                }
                                 adminSection = section
                                 if (!isExpandedScreen) {
                                     scope.launch { drawerState.close() }
@@ -1050,7 +1061,17 @@ private fun WorkspaceMainScaffold(
                                 onCreateTaskClick = { showCreateTaskDialog = true },
                                 onOpenTask = openTaskDetail,
                                 onGoToApprovals = { adminSection = AdminNavSection.APPROVALS },
-                                onGoToTasks = { adminSection = AdminNavSection.TASKS },
+                                onGoToTasks = {
+                                    tasksShowScheduledTab = false
+                                    adminSection = AdminNavSection.TASKS
+                                },
+                                onViewPendingScheduledTasks = {
+                                    tasksShowScheduledTab = true
+                                    adminSection = AdminNavSection.TASKS
+                                },
+                                onCheckDueScheduledReminders = {
+                                    viewModel.checkDueScheduledTaskReminders(bundle.team.id, bundle.scheduledTasks)
+                                },
                                 onGoToAnnouncements = { adminSection = AdminNavSection.ANNOUNCEMENTS },
                                 onGoToJoinRequests = {
                                     adminTeamTab = 1
@@ -1060,10 +1081,23 @@ private fun WorkspaceMainScaffold(
 
                             AdminNavSection.TASKS -> TasksScreen(
                                 bundle = bundle,
+                                initialShowScheduledTab = tasksShowScheduledTab,
                                 onCreateTaskClick = { showCreateTaskDialog = true },
                                 onOpenTask = openTaskDetail,
                                 onQuickStartTask = { task ->
                                     viewModel.updateMemberTaskStatus(task, TaskStatus.IN_PROGRESS, 25L, task.loggedHours)
+                                },
+                                onRescheduleScheduled = { sched, newDate, newTime, newMillis ->
+                                    viewModel.rescheduleTask(bundle.team.id, sched.id, newDate, newTime, newMillis)
+                                },
+                                onCancelScheduled = { sched ->
+                                    viewModel.cancelScheduledTask(bundle.team.id, sched.id, sched.title)
+                                },
+                                onPublishScheduledNow = { sched ->
+                                    viewModel.publishScheduledTaskNow(bundle.team.id, sched.id)
+                                },
+                                onDeleteScheduled = { sched ->
+                                    viewModel.deleteScheduledTask(bundle.team.id, sched.id)
                                 }
                             )
 
@@ -1307,6 +1341,10 @@ private fun WorkspaceMainScaffold(
                                 onOpenTarget = { targetType, targetId ->
                                     when (targetType) {
                                         "ANNOUNCEMENT" -> adminSection = AdminNavSection.ANNOUNCEMENTS
+                                        "SCHEDULED_TASK" -> {
+                                            tasksShowScheduledTab = true
+                                            adminSection = AdminNavSection.TASKS
+                                        }
                                         "JOIN_REQUEST" -> {
                                             adminTeamTab = 1
                                             adminSection = AdminNavSection.TEAM
@@ -1789,7 +1827,14 @@ private fun WorkspaceMainScaffold(
         TaskEditorDialog(
             initialTask = null,
             members = bundle.members,
+            teamId = bundle.team.id,
+            adminUid = bundle.team.adminUid,
+            createdByName = effectiveName,
             onDismiss = { showCreateTaskDialog = false },
+            onSchedule = { scheduledTask ->
+                viewModel.createScheduledTask(scheduledTask)
+                showCreateTaskDialog = false
+            },
             onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est, _, pendingImgUris ->
                 viewModel.createTask(
                     bundle.team,
