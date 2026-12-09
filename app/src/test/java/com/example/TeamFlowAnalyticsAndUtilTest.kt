@@ -29,13 +29,22 @@ import com.example.data.local.CachedTaskEntity
 import com.example.data.local.TeamFlowLocalDatabase
 import com.example.ui.screens.filterTasksForList
 import com.example.ui.screens.matchesGlobalSearch
+import com.example.data.model.ReportType
+import com.example.data.model.Team
+import com.example.data.model.WorkPreviewItem
+import com.example.data.model.WorkspaceType
 import com.example.util.LeaderboardPeriod
 import com.example.util.LocalNotificationHelper
+import com.example.util.OfficeReportGenerator
 import com.example.util.PdfReportGenerator
 import com.example.util.PointsCalculator
+import com.example.util.ProfileFieldHelper
+import com.example.util.ProofGridFilter
+import com.example.util.WorkPreviewFilter
 import com.google.firebase.Timestamp
 import java.io.File
 import java.util.Date
+import java.util.zip.ZipFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -306,7 +315,7 @@ class TeamFlowAnalyticsAndUtilTest {
             status = TaskStatus.IN_PROGRESS.name,
             assigneeUids = listOf("u1"),
             assigneeNames = listOf("Rohan Verma"),
-            dueDate = "2026-12-01"
+            dueDate = "2099-12-01"
         )
         val task2 = TaskItem(
             id = "t2",
@@ -315,7 +324,7 @@ class TeamFlowAnalyticsAndUtilTest {
             status = TaskStatus.ASSIGNED.name,
             assigneeUids = listOf("u2"),
             assigneeNames = emptyList(),
-            dueDate = "2026-12-02"
+            dueDate = "2099-12-02"
         )
         val task3 = TaskItem(
             id = "t3",
@@ -325,7 +334,7 @@ class TeamFlowAnalyticsAndUtilTest {
             assigneeUids = listOf("u1"),
             assigneeNames = listOf("Rohan Verma"),
             archived = true,
-            dueDate = "2026-12-03"
+            dueDate = "2099-12-03"
         )
         val allTasks = listOf(task1, task2, task3)
 
@@ -649,5 +658,209 @@ class TeamFlowAnalyticsAndUtilTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `office report generator creates valid docx and xlsx zip packages`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = context.cacheDir
+        val team = Team(
+            id = "team_office",
+            name = "CSE Skill Cell",
+            workspaceType = WorkspaceType.COLLEGE.name
+        )
+        val tasks = listOf(
+            TaskItem(
+                id = "t1",
+                teamId = team.id,
+                title = "Build Jetpack UI",
+                category = "Mobile",
+                status = TaskStatus.APPROVED.name,
+                dueDate = "2026-12-20",
+                dueTime = "18:00",
+                progressPercent = 100L,
+                loggedHours = 3.5,
+                assigneeNames = listOf("Ananya")
+            )
+        )
+        val perf = AnalyticsCalculator.computeMemberPerformance(
+            members = listOf(TeamMember(uid = "u1", displayName = "Ananya", role = MemberRole.MEMBER.name)),
+            tasks = tasks,
+            dailyUpdates = emptyList(),
+            approvalHistory = emptyList()
+        )
+
+        val docxFile = File(cacheDir, "test_report.docx").apply { delete() }
+        OfficeReportGenerator.writeWorkspaceDocxToFile(
+            outFile = docxFile,
+            team = team,
+            reportType = ReportType.TASK_SUMMARY,
+            dateRangeLabel = "All Time",
+            tasks = tasks,
+            dailyUpdates = emptyList(),
+            memberPerformance = perf,
+            generatedByName = "Admin"
+        )
+        assertTrue(docxFile.exists() && docxFile.length() > 100L)
+        ZipFile(docxFile).use { zip ->
+            assertNotNull(zip.getEntry("[Content_Types].xml"))
+            assertNotNull(zip.getEntry("word/document.xml"))
+        }
+
+        val xlsxFile = File(cacheDir, "test_report.xlsx").apply { delete() }
+        OfficeReportGenerator.writeWorkspaceXlsxToFile(
+            outFile = xlsxFile,
+            team = team,
+            reportType = ReportType.TASK_SUMMARY,
+            dateRangeLabel = "All Time",
+            tasks = tasks,
+            dailyUpdates = emptyList(),
+            memberPerformance = perf,
+            generatedByName = "Admin"
+        )
+        assertTrue(xlsxFile.exists() && xlsxFile.length() > 100L)
+        ZipFile(xlsxFile).use { zip ->
+            assertNotNull(zip.getEntry("[Content_Types].xml"))
+            assertNotNull(zip.getEntry("xl/workbook.xml"))
+            assertNotNull(zip.getEntry("xl/worksheets/sheet1.xml"))
+        }
+    }
+
+    @Test
+    fun `analytics progress metrics calculate accurate completion and status counts`() {
+        val tasks = listOf(
+            TaskItem(id = "1", status = TaskStatus.ASSIGNED.name, assigneeUids = listOf("m1")),
+            TaskItem(id = "2", status = TaskStatus.IN_PROGRESS.name, assigneeUids = listOf("m1")),
+            TaskItem(id = "3", status = TaskStatus.SUBMITTED.name, assigneeUids = listOf("m1")),
+            TaskItem(id = "4", status = TaskStatus.APPROVED.name, assigneeUids = listOf("m1", "m2")),
+            TaskItem(id = "5", status = TaskStatus.CANCELLED.name, assigneeUids = listOf("m1")),
+            TaskItem(id = "6", status = TaskStatus.APPROVED.name, archived = true, assigneeUids = listOf("m1"))
+        )
+
+        val overall = AnalyticsCalculator.computeTaskProgressMetrics(tasks)
+        assertEquals(4, overall.totalTasks)
+        assertEquals(1, overall.pendingCount)
+        assertEquals(1, overall.inProgressCount)
+        assertEquals(1, overall.submittedCount)
+        assertEquals(1, overall.approvedCount)
+        assertEquals(25, overall.completionPercent)
+
+        val memberTwo = AnalyticsCalculator.computeTaskProgressMetrics(tasks, memberUid = "m2")
+        assertEquals(1, memberTwo.totalTasks)
+        assertEquals(100, memberTwo.completionPercent)
+    }
+
+    @Test
+    fun `attachment helper allows multi format docs and resolves mime types safely`() {
+        val allowedNames = listOf(
+            "diagram.png", "photo.jpg", "banner.webp", "anim.gif",
+            "spec.pdf", "notes.doc", "notes.docx", "slides.ppt", "slides.pptx",
+            "sheet.xls", "sheet.xlsx", "readme.txt", "data.csv", "bundle.zip", "letter.rtf"
+        )
+        allowedNames.forEach { name ->
+            assertTrue("Expected allowed: $name", AttachmentHelper.isFileAllowed("application/octet-stream", name))
+            assertFalse(AttachmentHelper.resolveMimeType("application/octet-stream", name) == "application/octet-stream")
+        }
+        assertFalse(AttachmentHelper.isFileAllowed("application/octet-stream", "malware.exe"))
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            AttachmentHelper.resolveMimeType(null, "deck.pptx")
+        )
+    }
+
+    @Test
+    fun `work preview filter matches user name workspace name and task title`() {
+        val items = listOf(
+            WorkPreviewItem(
+                id = "1",
+                teamId = "t_cse",
+                teamName = "CSE III Year",
+                workspaceType = WorkspaceType.CLASS,
+                taskId = "task_1",
+                taskTitle = "REST API Integration",
+                submissionId = "sub_1",
+                memberUid = "u1",
+                memberName = "Karthik Raja",
+                submittedAtMillis = 1000L,
+                reviewStatus = SubmissionReviewStatus.PENDING,
+                workCompleted = "Done"
+            ),
+            WorkPreviewItem(
+                id = "2",
+                teamId = "t_college",
+                teamName = "College Skill Cell",
+                workspaceType = WorkspaceType.COLLEGE,
+                taskId = "task_2",
+                taskTitle = "Resume Workshop",
+                submissionId = "sub_2",
+                memberUid = "u2",
+                memberName = "Priya Devi",
+                submittedAtMillis = 2000L,
+                reviewStatus = SubmissionReviewStatus.APPROVED,
+                workCompleted = "Done"
+            )
+        )
+
+        assertEquals(2, WorkPreviewFilter.filter(items, "").size)
+        assertEquals(listOf("1"), WorkPreviewFilter.filter(items, "Karthik").map { it.id })
+        assertEquals(listOf("2"), WorkPreviewFilter.filter(items, "Skill Cell").map { it.id })
+        assertEquals(listOf("1"), WorkPreviewFilter.filter(items, "REST API").map { it.id })
+        assertTrue(WorkPreviewFilter.filter(items, "Nonexistent").isEmpty())
+    }
+
+    @Test
+    fun `task status bar computation counts Assigned, In Progress, Submitted, and Approved while excluding cancelled or archived`() {
+        val tasks = listOf(
+            TaskItem(id = "b1", status = TaskStatus.ASSIGNED.name, assigneeUids = listOf("m1"), estimatedHours = 3.0),
+            TaskItem(id = "b2", status = TaskStatus.IN_PROGRESS.name, assigneeUids = listOf("m1"), estimatedHours = 5.0, loggedHours = 3.0),
+            TaskItem(id = "b3", status = TaskStatus.SUBMITTED.name, assigneeUids = listOf("m2"), estimatedHours = 4.0, loggedHours = 3.5),
+            TaskItem(id = "b4", status = TaskStatus.APPROVED.name, assigneeUids = listOf("m1"), estimatedHours = 2.0, loggedHours = 2.0),
+            TaskItem(id = "b5", status = TaskStatus.APPROVED.name, assigneeUids = listOf("m2"), estimatedHours = 2.0, loggedHours = 1.5),
+            TaskItem(id = "b6", status = TaskStatus.CANCELLED.name, assigneeUids = listOf("m1")),
+            TaskItem(id = "b7", status = TaskStatus.APPROVED.name, assigneeUids = listOf("m1"), archived = true)
+        )
+
+        val summary = AnalyticsCalculator.computeTaskStatusBarData(tasks, memberUid = null)
+        assertEquals(5, summary.totalActiveTasks)
+        assertEquals(listOf("Assigned", "In Progress", "Submitted", "Approved"), summary.bars.map { it.label })
+        assertEquals(1, summary.bars.first { it.stageKey == "ASSIGNED" }.count)
+        assertEquals(1, summary.bars.first { it.stageKey == "IN_PROGRESS" }.count)
+        assertEquals(1, summary.bars.first { it.stageKey == "SUBMITTED" }.count)
+        assertEquals(2, summary.bars.first { it.stageKey == "APPROVED" }.count)
+        assertEquals(2, summary.maxCount)
+        assertEquals(40, summary.overallCompletionPercent)
+
+        val scopedM1 = AnalyticsCalculator.computeTaskStatusBarData(tasks, memberUid = "m1")
+        assertEquals(3, scopedM1.totalActiveTasks)
+        assertEquals(1, scopedM1.bars.first { it.stageKey == "ASSIGNED" }.count)
+        assertEquals(1, scopedM1.bars.first { it.stageKey == "IN_PROGRESS" }.count)
+        assertEquals(0, scopedM1.bars.first { it.stageKey == "SUBMITTED" }.count)
+        assertEquals(1, scopedM1.bars.first { it.stageKey == "APPROVED" }.count)
+    }
+
+    @Test
+    fun `profile field helper merges academic year cleanly and proof grid filter dedupes and paginates`() {
+        assertEquals("3rd Year", ProfileFieldHelper.extractYearFromSkills(listOf("Kotlin", "3rd Year")))
+        assertEquals(listOf("4th Year", "Kotlin"), ProfileFieldHelper.mergeYearIntoSkills("4th Year", listOf("Kotlin", "2nd Year")))
+        assertEquals(listOf("Compose"), ProfileFieldHelper.mergeYearIntoSkills("", listOf("3rd Year", "Compose")))
+
+        val attachments = buildList {
+            add(TaskAttachment(id = "ref_1", uploaderName = "Admin", fileName = "brief.pdf", isReferenceDoc = true))
+            repeat(30) { idx ->
+                add(
+                    TaskAttachment(
+                        id = if (idx == 1) "att_0" else "att_$idx",
+                        uploaderName = if (idx % 2 == 0) "Karthik" else "Meera",
+                        fileName = "proof_$idx.png",
+                        isReferenceDoc = false
+                    )
+                )
+            }
+        }
+        assertEquals(24, ProofGridFilter.filterAndPaginate(attachments, "", limit = 24).size)
+        val dedupedAll = ProofGridFilter.filterAndPaginate(attachments, "", limit = Int.MAX_VALUE)
+        assertEquals(29, dedupedAll.size)
+        assertTrue(ProofGridFilter.filterAndPaginate(attachments, "meera", Int.MAX_VALUE).all { it.uploaderName == "Meera" })
+        assertTrue(ProofGridFilter.filterAndPaginate(attachments, "unknown", Int.MAX_VALUE).isEmpty())
     }
 }

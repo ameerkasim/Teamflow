@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -15,15 +16,20 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  deleteObject,
+  getDownloadURL,
+  ref as storageRef,
   type Unsubscribe,
   type User,
   signInWithPopup,
   signInWithRedirect,
   signOut,
 } from '../firebase/config-exports';
+import { uploadBytes, uploadBytesResumable } from 'firebase/storage';
 import {
   parseAccountStatus,
   parseMemberRole,
+  parseWorkspaceType,
   teamRoleFor,
   effectiveOwnerUid,
   effectiveOwnerEmail,
@@ -47,7 +53,10 @@ import {
   type TeamReport,
   type UserProfile,
   type WorkspaceJoinRequest,
+  type WorkspaceSharedFile,
+  type WorkspaceType,
 } from '../types/models';
+import { validateProfilePhotoFile, validateTaskOrWorkspaceFile } from '../utils/attachments';
 import {
   buildDeepLinkUrl,
   buildWebLinkUrl,
@@ -57,6 +66,10 @@ import {
   maskEmail,
 } from '../utils/inviteTokens';
 import { formatMillisIst } from '../utils/istTime';
+import {
+  syncWebFcmTokenNotificationState,
+  unregisterWebFcmToken,
+} from './pushNotificationService';
 
 export interface GeneratedInvitationResult {
   invitation: TeamInvitation;
@@ -141,6 +154,7 @@ function mapTeam(id: string, data: DocumentData): Team {
     id,
     name: String(data.name || ''),
     description: data.description ?? null,
+    workspaceType: parseWorkspaceType(data.workspaceType),
     timezone: String(data.timezone || 'Asia/Kolkata'),
     adminUid: String(data.adminUid || ''),
     adminEmail: String(data.adminEmail || ''),
@@ -231,7 +245,7 @@ function requireUserId(auth: { currentUser: User | null }): string {
   return uid;
 }
 
-import { auth, db, googleProvider } from '../firebase/config';
+import { auth, db, googleProvider, storage } from '../firebase/config';
 
 export async function signInWithGoogle(): Promise<User> {
   try {
@@ -248,6 +262,12 @@ export async function signInWithGoogle(): Promise<User> {
 }
 
 export async function signOutUser(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  try {
+    await unregisterWebFcmToken(uid);
+  } catch {
+    // Best-effort token cleanup before Firebase sign-out
+  }
   await signOut(auth);
 }
 
@@ -492,11 +512,11 @@ export async function updateUserProfile(params: {
   const phone = optStr(params.phone, 40);
   const jobTitle = optStr(params.jobTitle, 80);
   const bio = optStr(params.bio, 400);
-  if (phone) updates.phone = phone;
-  if (jobTitle) updates.jobTitle = jobTitle;
-  if (bio) updates.bio = bio;
+  updates.phone = phone ?? deleteField();
+  updates.jobTitle = jobTitle ?? deleteField();
+  updates.bio = bio ?? deleteField();
   const cleanSkills = params.skills.map((s) => s.trim()).filter(Boolean).slice(0, 15);
-  if (cleanSkills.length > 0) updates.skills = cleanSkills;
+  updates.skills = cleanSkills;
   if (params.activeTeamId) updates.activeTeamId = params.activeTeamId;
 
   await updateDoc(doc(db, 'users', params.uid), updates);
@@ -508,12 +528,20 @@ export async function updateUserProfile(params: {
       if (mSnap.exists() && mSnap.data().accountStatus === 'ACTIVE') {
         await updateDoc(mRef, {
           displayName: cleanName,
+          jobTitle: jobTitle ?? deleteField(),
+          skills: cleanSkills,
           updatedAt: serverTimestamp(),
         });
       }
     } catch {
       // Non-fatal
     }
+  }
+
+  try {
+    await syncWebFcmTokenNotificationState(params.uid, params.notificationsEnabled);
+  } catch {
+    // Non-fatal
   }
 }
 
@@ -837,6 +865,7 @@ export function subscribeReports(
 export async function createWorkspace(params: {
   name: string;
   description?: string;
+  workspaceType?: WorkspaceType;
   weeklyTargetHours: number;
   creatorName: string;
   creatorEmail: string;
@@ -851,9 +880,11 @@ export async function createWorkspace(params: {
   const teamRef = doc(collection(db, 'teams'));
   const teamId = teamRef.id;
   const targetHours = Math.max(1, Math.min(168, Math.round(params.weeklyTargetHours || 40)));
+  const resolvedWorkspaceType: WorkspaceType = params.workspaceType === 'COLLEGE' ? 'COLLEGE' : 'CLASS';
 
   const teamPayload: Record<string, unknown> = {
     name: cleanName,
+    workspaceType: resolvedWorkspaceType,
     timezone: 'Asia/Kolkata',
     adminUid: uid,
     adminEmail: normalizedEmail,
@@ -1020,14 +1051,14 @@ export async function acceptInvitationByToken(params: {
 
   const nowMillis = Date.now();
   const teamUpdates: Record<string, unknown> = {
-    memberUids: Array.from(new Set([...team.memberUids, uid])).slice(0, 25),
+    memberUids: Array.from(new Set([...team.memberUids, uid])).slice(0, 250),
     updatedAt: serverTimestamp(),
   };
   if (canPromoteAdmin) {
-    teamUpdates.adminUids = Array.from(new Set([...effectiveAdminUids(team), uid])).slice(0, 25);
+    teamUpdates.adminUids = Array.from(new Set([...effectiveAdminUids(team), uid])).slice(0, 50);
     teamUpdates.pendingAdminEmails = team.pendingAdminEmails
       .filter((e) => e.toLowerCase() !== cleanEmail)
-      .slice(0, 25);
+      .slice(0, 50);
   }
   await updateDoc(doc(db, 'teams', team.id), teamUpdates);
 
@@ -1170,14 +1201,14 @@ export async function acceptTeamInvitation(params: {
   const grantedRole: MemberRole = canPromoteAdmin ? 'ADMIN' : 'MEMBER';
 
   const teamUpdates: Record<string, unknown> = {
-    memberUids: Array.from(new Set([...params.team.memberUids, uid])).slice(0, 25),
+    memberUids: Array.from(new Set([...params.team.memberUids, uid])).slice(0, 250),
     updatedAt: serverTimestamp(),
   };
   if (canPromoteAdmin) {
-    teamUpdates.adminUids = Array.from(new Set([...effectiveAdminUids(params.team), uid])).slice(0, 25);
+    teamUpdates.adminUids = Array.from(new Set([...effectiveAdminUids(params.team), uid])).slice(0, 50);
     teamUpdates.pendingAdminEmails = params.team.pendingAdminEmails
       .filter((e) => e.toLowerCase() !== cleanEmail)
-      .slice(0, 25);
+      .slice(0, 50);
   }
   await updateDoc(doc(db, 'teams', params.team.id), teamUpdates);
 
@@ -1297,8 +1328,8 @@ export async function generateInvitation(params: {
   }
 
   const updatedEmails = Array.from(new Set([...params.team.memberEmails, cleanEmail]));
-  if (updatedEmails.length > 25) {
-    throw new Error('Workspace member limit (25) reached.');
+  if (updatedEmails.length > 250) {
+    throw new Error('Workspace member limit (250) reached.');
   }
 
   const teamUpdates: Record<string, unknown> = {
@@ -1308,7 +1339,7 @@ export async function generateInvitation(params: {
   if (assignedRole === 'ADMIN') {
     teamUpdates.pendingAdminEmails = Array.from(
       new Set([...params.team.pendingAdminEmails, cleanEmail])
-    ).slice(0, 25);
+    ).slice(0, 50);
   }
   await updateDoc(doc(db, 'teams', params.team.id), teamUpdates);
 
@@ -1679,8 +1710,8 @@ export async function approveJoinRequest(params: {
   const teamRef = doc(db, 'teams', params.team.id);
 
   await updateDoc(teamRef, {
-    memberUids: Array.from(new Set([...params.team.memberUids, params.request.applicantUid])).slice(0, 25),
-    memberEmails: Array.from(new Set([...params.team.memberEmails, cleanEmail])).slice(0, 25),
+    memberUids: Array.from(new Set([...params.team.memberUids, params.request.applicantUid])).slice(0, 250),
+    memberEmails: Array.from(new Set([...params.team.memberEmails, cleanEmail])).slice(0, 250),
     updatedAt: serverTimestamp(),
   });
 
@@ -1812,13 +1843,13 @@ export async function refreshInvitation(params: {
 
   const cleanEmail = params.invitation.email.trim().toLowerCase();
   const teamUpdates: Record<string, unknown> = {
-    memberEmails: Array.from(new Set([...params.team.memberEmails, cleanEmail])).slice(0, 25),
+    memberEmails: Array.from(new Set([...params.team.memberEmails, cleanEmail])).slice(0, 250),
     updatedAt: serverTimestamp(),
   };
   if (parseMemberRole(params.invitation.role) === 'ADMIN' && isTeamOwner(params.team, uid)) {
     teamUpdates.pendingAdminEmails = Array.from(
       new Set([...params.team.pendingAdminEmails, cleanEmail])
-    ).slice(0, 25);
+    ).slice(0, 50);
   }
   await updateDoc(doc(db, 'teams', params.team.id), teamUpdates);
 
@@ -1944,11 +1975,11 @@ async function pruneUnjoinedEmailsFromTeamInternal(
   });
 
   const updates: Record<string, unknown> = {
-    memberEmails: Array.from(new Set(filteredMemberEmails)).slice(0, 25),
+    memberEmails: Array.from(new Set(filteredMemberEmails)).slice(0, 250),
     updatedAt: serverTimestamp(),
   };
   if (currentPendingAdmins.length !== filteredPendingAdmins.length) {
-    updates.pendingAdminEmails = Array.from(new Set(filteredPendingAdmins)).slice(0, 25);
+    updates.pendingAdminEmails = Array.from(new Set(filteredPendingAdmins)).slice(0, 50);
   }
   await updateDoc(teamRef, updates);
 }
@@ -2096,7 +2127,7 @@ export async function updateMemberRole(params: {
   const currentAdmins = effectiveAdminUids(params.team);
   const updatedAdmins =
     params.newRole === 'ADMIN'
-      ? Array.from(new Set([...currentAdmins, params.member.uid])).slice(0, 25)
+      ? Array.from(new Set([...currentAdmins, params.member.uid])).slice(0, 50)
       : currentAdmins.filter((a) => a !== params.member.uid);
 
   await updateDoc(doc(db, 'teams', params.team.id), {
@@ -2159,7 +2190,7 @@ export async function transferOwnership(params: {
 
   const mergedAdmins = Array.from(
     new Set([...effectiveAdminUids(params.team), params.targetMember.uid, uid])
-  ).slice(0, 25);
+  ).slice(0, 50);
 
   await updateDoc(doc(db, 'teams', params.team.id), {
     ownerUid: params.targetMember.uid,
@@ -2236,10 +2267,10 @@ export async function updateMemberAccountStatus(params: {
     if (tSnap.exists()) {
       const uids = Array.from(
         new Set([...((tSnap.data().memberUids as string[]) || []), params.memberUid])
-      ).slice(0, 25);
+      ).slice(0, 250);
       const emails = mEmail
-        ? Array.from(new Set([...((tSnap.data().memberEmails as string[]) || []), mEmail])).slice(0, 25)
-        : ((tSnap.data().memberEmails as string[]) || []).slice(0, 25);
+        ? Array.from(new Set([...((tSnap.data().memberEmails as string[]) || []), mEmail])).slice(0, 250)
+        : ((tSnap.data().memberEmails as string[]) || []).slice(0, 250);
       await updateDoc(teamRef, {
         memberUids: uids,
         memberEmails: emails,
@@ -2390,6 +2421,7 @@ export async function updateTeamSettings(params: {
   team: Team;
   name: string;
   description?: string;
+  workspaceType?: WorkspaceType;
   timezone: string;
   weeklyTargetHours: number;
   allowSelfRevision: boolean;
@@ -2412,6 +2444,9 @@ export async function updateTeamSettings(params: {
     allowSelfRevision: params.allowSelfRevision,
     updatedAt: serverTimestamp(),
   };
+  if (params.workspaceType) {
+    updates.workspaceType = params.workspaceType === 'COLLEGE' ? 'COLLEGE' : 'CLASS';
+  }
   const desc = optStr(params.description, 400);
   if (desc) updates.description = desc;
 
@@ -2429,6 +2464,218 @@ export async function updateTeamSettings(params: {
     targetTitle: cleanName,
     details: `Updated workspace settings (target ${targetHours}h/week, timezone ${params.timezone})`,
   });
+}
+
+export async function deleteWorkspace(params: {
+  team: Team;
+  actorName?: string;
+}): Promise<string | null> {
+  const uid = requireUserId(auth);
+  if (!isTeamOwner(params.team, uid)) {
+    throw new Error('Only the Workspace Owner can permanently delete this workspace.');
+  }
+
+  const teamRef = doc(db, 'teams', params.team.id);
+
+  // 1. Delete shared_files + Storage objects before deleting the root team doc
+  try {
+    const sharedSnap = await getDocs(collection(db, 'teams', params.team.id, 'shared_files'));
+    for (const d of sharedSnap.docs) {
+      const storagePath = String(d.data().storagePath || '').trim();
+      const downloadUrl = String(d.data().downloadUrl || '').trim();
+      try {
+        if (storagePath) {
+          await deleteObject(storageRef(storage, storagePath));
+        } else if (downloadUrl) {
+          await deleteObject(storageRef(storage, downloadUrl));
+        }
+      } catch {
+        // Best-effort Storage cleanup
+      }
+      try {
+        await deleteDoc(d.ref);
+      } catch {
+        // Best-effort Firestore cleanup
+      }
+    }
+  } catch {
+    // Best-effort subcollection cleanup
+  }
+
+  // 2. Delete tasks, description images, and attachments + Storage objects
+  try {
+    const tasksSnap = await getDocs(collection(db, 'teams', params.team.id, 'tasks'));
+    for (const taskDoc of tasksSnap.docs) {
+      const descUrls = Array.isArray(taskDoc.data().descriptionImageUrls)
+        ? (taskDoc.data().descriptionImageUrls as string[])
+        : [];
+      for (const url of descUrls) {
+        if (!url) continue;
+        try {
+          await deleteObject(storageRef(storage, url));
+        } catch {
+          // Best-effort Storage cleanup
+        }
+      }
+      try {
+        const attachSnap = await getDocs(
+          collection(db, 'teams', params.team.id, 'tasks', taskDoc.id, 'attachments')
+        );
+        for (const attDoc of attachSnap.docs) {
+          const storagePath = String(attDoc.data().storagePath || '').trim();
+          const downloadUrl = String(attDoc.data().downloadUrl || '').trim();
+          try {
+            if (storagePath) {
+              await deleteObject(storageRef(storage, storagePath));
+            } else if (downloadUrl) {
+              await deleteObject(storageRef(storage, downloadUrl));
+            }
+          } catch {
+            // Best-effort
+          }
+          try {
+            await deleteDoc(attDoc.ref);
+          } catch {
+            // Best-effort
+          }
+        }
+      } catch {
+        // Best-effort
+      }
+      try {
+        await deleteDoc(taskDoc.ref);
+      } catch {
+        // Best-effort
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 3. Delete invitations & invite_links lookup docs
+  try {
+    const invSnap = await getDocs(collection(db, 'teams', params.team.id, 'invitations'));
+    for (const invDoc of invSnap.docs) {
+      const tHash = String(invDoc.data().tokenHash || '').trim();
+      if (tHash) {
+        try {
+          await deleteDoc(doc(db, 'invite_links', tHash));
+        } catch {
+          // Best-effort
+        }
+      }
+      try {
+        await deleteDoc(invDoc.ref);
+      } catch {
+        // Best-effort
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 4. Delete standard deletable subcollections
+  for (const subName of ['join_requests', 'announcements', 'daily_updates', 'reports'] as const) {
+    try {
+      const subSnap = await getDocs(collection(db, 'teams', params.team.id, subName));
+      for (const d of subSnap.docs) {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Best-effort
+        }
+      }
+    } catch {
+      // Best-effort
+    }
+  }
+
+  // 5. Delete notifications scoped to the current user (rules require recipientUid == uid)
+  try {
+    const notifSnap = await getDocs(
+      query(collection(db, 'teams', params.team.id, 'notifications'), where('recipientUid', '==', uid))
+    );
+    for (const d of notifSnap.docs) {
+      try {
+        await deleteDoc(d.ref);
+      } catch {
+        // Best-effort
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 6. Delete non-approved task_assignments
+  try {
+    const assignSnap = await getDocs(collection(db, 'teams', params.team.id, 'task_assignments'));
+    for (const d of assignSnap.docs) {
+      if (d.data().approvalStatus !== 'APPROVED') {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Best-effort
+        }
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 7. Delete pending/cancelled/failed scheduled_tasks
+  try {
+    const schedSnap = await getDocs(collection(db, 'teams', params.team.id, 'scheduled_tasks'));
+    for (const d of schedSnap.docs) {
+      const status = String(d.data().status || '');
+      if (status === 'PENDING' || status === 'CANCELLED' || status === 'FAILED') {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Best-effort
+        }
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 8. Delete non-owner member docs (rules forbid deleting the Owner member doc while team exists)
+  try {
+    const membersSnap = await getDocs(collection(db, 'teams', params.team.id, 'members'));
+    for (const d of membersSnap.docs) {
+      const role = String(d.data().role || '');
+      if (d.id !== uid && role !== 'OWNER') {
+        try {
+          await deleteDoc(d.ref);
+        } catch {
+          // Best-effort
+        }
+      }
+    }
+  } catch {
+    // Best-effort
+  }
+
+  // 9. Delete root team document (strictly Owner-only in firestore.rules)
+  await deleteDoc(teamRef);
+
+  // 10. Resolve next workspace and update users/{uid}.activeTeamId
+  const remainingSnap = await getDocs(
+    query(collection(db, 'teams'), where('memberUids', 'array-contains', uid))
+  );
+  const nextTeamDoc = remainingSnap.docs.find((d) => d.id !== params.team.id);
+  const nextTeamId = nextTeamDoc ? nextTeamDoc.id : null;
+
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      activeTeamId: nextTeamId || deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Best-effort if user doc hasn't been created yet
+  }
+
+  return nextTeamId;
 }
 
 // --- Announcements, Notifications, Reports ---
@@ -2467,7 +2714,7 @@ export async function publishAnnouncement(params: {
     priority: params.priority,
     pinned: params.pinned,
     readByUids: [uid],
-    memberUids: params.team.memberUids.slice(0, 25),
+    memberUids: params.team.memberUids.slice(0, 250),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -2530,7 +2777,7 @@ export async function markAnnouncementRead(
   const currentUid = requireUserId(auth);
   if (currentUid !== uid || announcement.readByUids.includes(uid)) return;
   await updateDoc(doc(db, 'teams', teamId, 'announcements', announcement.id), {
-    readByUids: Array.from(new Set([...announcement.readByUids, uid])).slice(0, 25),
+    readByUids: Array.from(new Set([...announcement.readByUids, uid])).slice(0, 250),
     updatedAt: serverTimestamp(),
   });
 }
@@ -2640,9 +2887,120 @@ export async function deleteReport(
   });
 }
 
-import { ref as storageRef, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { storage } from '../firebase/config';
-import { validateProfilePhotoFile } from '../utils/attachments';
+export function subscribeWorkspaceSharedFiles(
+  teamId: string,
+  uid: string,
+  onData: (files: WorkspaceSharedFile[]) => void
+): Unsubscribe {
+  if (!teamId || !uid) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'teams', teamId, 'shared_files'),
+    orderBy('createdAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<WorkspaceSharedFile, 'id'>),
+        }))
+      );
+    },
+    () => onData([])
+  );
+}
+
+export async function uploadWorkspaceSharedFile(params: {
+  team: Team;
+  file: File;
+  uploaderName: string;
+  description?: string;
+}): Promise<WorkspaceSharedFile> {
+  const uid = requireUserId(auth);
+  if (!isTeamPrivileged(params.team, uid)) {
+    throw new Error('Only workspace Owner or Admin can upload shared files.');
+  }
+  const { fileName, mimeType } = validateTaskOrWorkspaceFile(params.file);
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `teams/${params.team.id}/shared_files/${Date.now()}_${safeName}`;
+  const fileStorageRef = storageRef(storage, storagePath);
+
+  await uploadBytes(fileStorageRef, params.file, { contentType: mimeType });
+  const downloadUrl = await getDownloadURL(fileStorageRef);
+
+  const docRef = doc(collection(db, 'teams', params.team.id, 'shared_files'));
+  const cleanDesc = optStr(params.description, 400);
+  const wsType = parseWorkspaceType(params.team.workspaceType);
+  const payload: Record<string, unknown> = {
+    teamId: params.team.id,
+    adminUid: params.team.adminUid,
+    uploaderUid: uid,
+    uploaderName: (params.uploaderName.trim() || 'Admin').slice(0, 80),
+    fileName,
+    mimeType,
+    sizeBytes: Math.max(1, Math.min(10_485_760, params.file.size)),
+    storagePath,
+    downloadUrl,
+    workspaceType: wsType,
+    createdAt: serverTimestamp(),
+  };
+  if (cleanDesc) payload.description = cleanDesc;
+
+  await setDoc(docRef, payload);
+
+  await logActivityInternal({
+    teamId: params.team.id,
+    adminUid: params.team.adminUid,
+    actorUid: uid,
+    actorName: params.uploaderName,
+    actorRole: teamRoleFor(params.team, uid),
+    action: 'SHARED_FILE_UPLOADED',
+    targetType: 'WORKSPACE',
+    targetId: docRef.id,
+    targetTitle: fileName,
+    details: `Shared file "${fileName}" in ${wsType} workspace`,
+  });
+
+  return {
+    id: docRef.id,
+    ...(payload as Omit<WorkspaceSharedFile, 'id'>),
+  };
+}
+
+export async function deleteWorkspaceSharedFile(
+  team: Team,
+  sharedFile: WorkspaceSharedFile,
+  actorName: string
+): Promise<void> {
+  const uid = requireUserId(auth);
+  if (!isTeamPrivileged(team, uid)) {
+    throw new Error('Only workspace Owner or Admin can remove shared files.');
+  }
+  await deleteDoc(doc(db, 'teams', team.id, 'shared_files', sharedFile.id));
+  if (sharedFile.storagePath) {
+    try {
+      await deleteObject(storageRef(storage, sharedFile.storagePath));
+    } catch {
+      // Ignore best-effort storage deletion error
+    }
+  }
+  await logActivityInternal({
+    teamId: team.id,
+    adminUid: team.adminUid,
+    actorUid: uid,
+    actorName,
+    actorRole: teamRoleFor(team, uid),
+    action: 'SHARED_FILE_DELETED',
+    targetType: 'WORKSPACE',
+    targetId: sharedFile.id,
+    targetTitle: sharedFile.fileName,
+    details: `Removed shared file "${sharedFile.fileName}"`,
+  });
+}
 
 export async function uploadUserProfilePhoto(
   userId: string,

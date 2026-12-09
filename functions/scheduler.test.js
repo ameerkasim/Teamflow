@@ -292,5 +292,40 @@ describe("Atomic Scheduled Task Publication & Idempotency", () => {
     const second = await publishSingleScheduledTask(db, "team_1", "sched_1", publishMillis + 60000);
     assert.strictEqual(second.success, false);
   });
+
+  test("Preserves estimatedHours=0 with accessWindowExpiresAtMillis=0 and populates startTime & manualPriority", async () => {
+    const db = createInMemoryFirestore({
+      "teams/team_1": { name: "ISSAC Lab", adminUid: "admin_1" },
+      "teams/team_1/members/stu_1": {
+        uid: "stu_1",
+        displayName: "Alice",
+        email: "alice@issac.edu",
+        role: "MEMBER",
+        accountStatus: "ACTIVE",
+      },
+      "teams/team_1/scheduled_tasks/sched_zero": {
+        teamId: "team_1",
+        adminUid: "admin_1",
+        title: "Open Window Reading",
+        category: "Reading",
+        priority: "LOW",
+        status: "PENDING",
+        createdByUid: "admin_1",
+        createdByName: "Prof. Issac",
+        targetMode: "ALL",
+        dueDurationHours: 24,
+        estimatedHours: 0,
+        maxPoints: 20,
+      },
+    });
+    const publishMillis = Date.UTC(2026, 4, 1, 3, 30, 0);
+    const res = await publishSingleScheduledTask(db, "team_1", "sched_zero", publishMillis);
+    assert.strictEqual(res.success, true);
+    const created = db.store.get(`teams/team_1/tasks/${res.taskId}`);
+    assert.strictEqual(created.estimatedHours, 0);
+    assert.strictEqual(created.accessWindowExpiresAtMillis, 0);
+    assert.strictEqual(created.manualPriority, "LOW");
+    assert.strictEqual(created.startTime, "09:00");
+  });
 });
 

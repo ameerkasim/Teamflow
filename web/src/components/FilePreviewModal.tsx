@@ -1,5 +1,15 @@
-import React, { useState } from 'react';
-import { X, Download, ZoomIn, ZoomOut, RotateCcw, FileText, Image as ImageIcon, AlertCircle, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Download,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  FileText,
+  Image as ImageIcon,
+  AlertCircle,
+  Loader2,
+} from 'lucide-react';
 import { type TaskAttachment } from '../types/models';
 import { PdfPreviewModal } from './PdfPreviewModal';
 
@@ -10,6 +20,13 @@ interface FilePreviewModalProps {
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
+function isInlineTextAttachment(name: string, mime: string): boolean {
+  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/rtf') {
+    return true;
+  }
+  return /\.(txt|csv|json|md|log|rtf)$/i.test(name);
+}
+
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   open,
   attachment,
@@ -18,16 +35,65 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 }) => {
   const [scale, setScale] = useState(1);
   const [downloading, setDownloading] = useState(false);
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [loadingText, setLoadingText] = useState(false);
+  const [textError, setTextError] = useState<string | null>(null);
+
+  const mime = (attachment?.mimeType || '').toLowerCase();
+  const name = attachment?.fileName || 'attachment';
+  const url =
+    attachment?.downloadUrl ||
+    (attachment?.previewBase64 ? `data:${attachment.mimeType};base64,${attachment.previewBase64}` : '');
+  const isPdf = mime.includes('pdf') || name.toLowerCase().endsWith('.pdf');
+  const isImage = mime.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(name);
+  const isText = isInlineTextAttachment(name, mime);
+
+  useEffect(() => {
+    setScale(1);
+    setTextContent(null);
+    setTextError(null);
+    if (!open || !attachment || !isText) {
+      setLoadingText(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingText(true);
+
+    async function loadText() {
+      try {
+        if (attachment?.previewBase64 && !attachment.downloadUrl) {
+          const decoded = atob(attachment.previewBase64);
+          if (!cancelled) setTextContent(decoded);
+          return;
+        }
+        if (!url) {
+          throw new Error('No preview source URL available.');
+        }
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (!cancelled) {
+          setTextContent(text.slice(0, 200_000));
+        }
+      } catch {
+        if (!cancelled) {
+          setTextError('Could not load inline text preview. Please download the file to inspect it.');
+        }
+      } finally {
+        if (!cancelled) setLoadingText(false);
+      }
+    }
+
+    void loadText();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, attachment?.id, attachment?.downloadUrl, attachment?.previewBase64, isText, url]);
 
   if (!open || !attachment) return null;
 
-  const mime = (attachment.mimeType || '').toLowerCase();
-  const name = attachment.fileName || 'attachment';
-  const url = attachment.downloadUrl || (attachment.previewBase64 ? `data:${attachment.mimeType};base64,${attachment.previewBase64}` : '');
-  const isPdf = mime.includes('pdf') || name.toLowerCase().endsWith('.pdf');
-  const isImage = mime.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(name);
-
-  // If PDF, delegate to PdfPreviewModal
+  // If PDF with URL, delegate to PdfPreviewModal
   if (isPdf && attachment.downloadUrl) {
     return (
       <PdfPreviewModal
@@ -67,7 +133,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6">
       <div className="w-full max-w-4xl h-[85vh] flex flex-col rounded-3xl bg-white border border-[#EBE7E5] shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[#EBE7E5] flex items-center justify-between bg-[#F7F4F3] shrink-0">
@@ -147,15 +213,42 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 className="max-h-[65vh] object-contain rounded-xl shadow-lg bg-white"
               />
             </div>
+          ) : isText ? (
+            loadingText ? (
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#525252]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#3478E8]" />
+                Loading text preview...
+              </div>
+            ) : textError || textContent === null ? (
+              <div className="max-w-md rounded-3xl bg-white border border-[#EBE7E5] p-8 text-center space-y-4 shadow-sm">
+                <div className="h-14 w-14 rounded-2xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center mx-auto">
+                  <AlertCircle className="h-7 w-7" />
+                </div>
+                <p className="text-xs text-[#777777]">{textError || 'Unable to render text preview.'}</p>
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="inline-flex items-center gap-2 rounded-2xl bg-[#3478E8] text-white px-5 py-2.5 text-xs font-bold hover:bg-[#2563EB]"
+                >
+                  <Download className="h-4 w-4" /> Download File
+                </button>
+              </div>
+            ) : (
+              <div className="w-full h-full rounded-2xl bg-white border border-[#EBE7E5] p-5 overflow-auto shadow-xs self-stretch">
+                <pre className="text-xs font-mono text-[#171717] whitespace-pre-wrap break-words leading-relaxed">
+                  {textContent || '(Empty file)'}
+                </pre>
+              </div>
+            )
           ) : (
             <div className="max-w-md rounded-3xl bg-white border border-[#EBE7E5] p-8 text-center space-y-4 shadow-sm">
               <div className="h-14 w-14 rounded-2xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center mx-auto">
                 <AlertCircle className="h-7 w-7" />
               </div>
               <div>
-                <h4 className="text-base font-bold text-[#171717]">Preview Not Available</h4>
+                <h4 className="text-base font-bold text-[#171717]">Preview In External App</h4>
                 <p className="text-xs text-[#777777] mt-1">
-                  Direct inline preview is not supported for this file format ({name}). You can download it securely to inspect it locally.
+                  Browser inline rendering is not supported for {name}. Download the file to open it in Office or your archive viewer.
                 </p>
               </div>
               <button

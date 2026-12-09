@@ -4,6 +4,7 @@ import {
   REPORT_TYPE_LABELS,
   type ApprovalHistory,
   type DailyUpdate,
+  type ReportFormat,
   type ReportType,
   type TaskItem,
   type Team,
@@ -11,16 +12,14 @@ import {
   type TeamReport,
 } from '../types/models';
 import { deleteReport, saveGeneratedReport } from '../services/teamService';
-import {
-  computeMemberPerformance,
-  computeWeeklyBreakdowns,
-} from '../utils/analyticsAndPoints';
-import { formatTimestamp, weekDatesMondayToSunday } from '../utils/istTime';
-import { generateAndDownloadReportPdf } from '../utils/reportExport';
-import { MemberPerformanceChart, WeeklyProductivityChart } from '../components/Charts';
+import { computeMemberPerformance } from '../utils/analyticsAndPoints';
+import { formatTimestamp } from '../utils/istTime';
+import { generateAndDownloadReport } from '../utils/reportExport';
+import { MemberDeliveryProgressList, TaskProgressOverview } from '../components/Charts';
 
 interface ReportsPageProps {
   team: Team;
+  uid: string;
   currentUserName: string;
   isPrivileged: boolean;
   members: TeamMember[];
@@ -39,8 +38,11 @@ const REPORT_TYPES: ReportType[] = [
   'TEAM_PERFORMANCE',
 ];
 
+const REPORT_FORMATS: ReportFormat[] = ['PDF', 'DOCX', 'XLSX'];
+
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   team,
+  uid,
   currentUserName,
   isPrivileged,
   members,
@@ -51,22 +53,18 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   onShowToast,
 }) => {
   const [reportType, setReportType] = useState<ReportType>('WEEKLY_TEAM');
+  const [reportFormat, setReportFormat] = useState<ReportFormat>('PDF');
   const [customTitle, setCustomTitle] = useState('');
   const [dateRangeLabel, setDateRangeLabel] = useState('Current Week (IST)');
   const [targetMemberUid, setTargetMemberUid] = useState('');
   const [generating, setGenerating] = useState(false);
 
-  const weekDates = useMemo(() => weekDatesMondayToSunday(0), []);
-  const breakdowns = useMemo(
-    () => computeWeeklyBreakdowns(weekDates, tasks, dailyUpdates),
-    [weekDates, tasks, dailyUpdates]
-  );
   const memberPerf = useMemo(
     () => computeMemberPerformance(members, tasks, dailyUpdates, approvalHistory),
     [members, tasks, dailyUpdates, approvalHistory]
   );
 
-  const handleGeneratePdf = async (e: React.FormEvent) => {
+  const handleGenerateReport = async (e: React.FormEvent) => {
     e.preventDefault();
     setGenerating(true);
     try {
@@ -80,17 +78,20 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           ? `${targetMem.displayName} — Performance Report`
           : `${team.name} — ${REPORT_TYPE_LABELS[reportType]}`);
 
-      const res = generateAndDownloadReportPdf({
-        team,
-        reportType,
-        title: finalTitle,
-        dateRangeLabel: dateRangeLabel.trim() || 'IST Workspace Period',
-        tasks,
-        dailyUpdates,
-        members,
-        targetMember: targetMem,
-        generatedByName: currentUserName,
-      });
+      const res = await generateAndDownloadReport(
+        {
+          team,
+          reportType,
+          title: finalTitle,
+          dateRangeLabel: dateRangeLabel.trim() || 'IST Workspace Period',
+          tasks,
+          dailyUpdates,
+          members,
+          targetMember: targetMem,
+          generatedByName: currentUserName,
+        },
+        reportFormat
+      );
 
       if (isPrivileged) {
         await saveGeneratedReport({
@@ -108,7 +109,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           generatedByName: currentUserName,
         });
       }
-      onShowToast(`Report exported: ${res.fileName}`, 'success');
+      onShowToast(`${res.format} report exported: ${res.fileName}`, 'success');
       setCustomTitle('');
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Report generation failed.', 'error');
@@ -119,20 +120,20 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Charts Grid */}
+      {/* Horizontal Progress Overview Bars */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <div className="xl:col-span-6">
-          <WeeklyProductivityChart breakdowns={breakdowns} />
+        <div className="xl:col-span-7">
+          <TaskProgressOverview tasks={tasks} memberUid={isPrivileged ? null : uid} />
         </div>
-        <div className="xl:col-span-6">
-          <MemberPerformanceChart members={memberPerf} />
+        <div className="xl:col-span-5">
+          <MemberDeliveryProgressList members={memberPerf} />
         </div>
       </div>
 
-      {/* PDF Generator & Saved Reports */}
+      {/* Multi-Format Report Generator & Saved Reports */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <form
-          onSubmit={handleGeneratePdf}
+          onSubmit={handleGenerateReport}
           className="lg:col-span-5 rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xs"
         >
           <div className="flex items-center gap-2.5">
@@ -140,12 +141,32 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <FileBarChart2 className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-[#171717]">Export A4 PDF Report</h3>
+              <h3 className="text-sm font-bold text-[#171717]">Export Report ({reportFormat})</h3>
               <p className="text-xs text-[#777777]">
                 {isPrivileged
-                  ? 'Generates PDF & saves metadata to shared Firestore'
-                  : 'Generates & downloads your workspace PDF locally'}
+                  ? 'Generates PDF, Word (.docx), or Excel (.xlsx) & logs report metadata'
+                  : 'Generates & downloads your workspace report locally'}
               </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#525252] mb-1.5">Download Format</label>
+            <div className="grid grid-cols-3 gap-2">
+              {REPORT_FORMATS.map((fmt) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => setReportFormat(fmt)}
+                  className={`rounded-2xl py-2 text-xs font-bold border transition ${
+                    reportFormat === fmt
+                      ? 'bg-[#171717] text-[#C8DE75] border-[#171717]'
+                      : 'bg-[#F7F4F3] text-[#525252] border-[#EBE7E5] hover:bg-[#EBE7E5]'
+                  }`}
+                >
+                  {fmt}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -216,7 +237,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#171717] hover:bg-black text-white py-3 text-sm font-semibold disabled:opacity-50"
           >
             <Download className="h-4 w-4 text-[#C8DE75]" />
-            {generating ? 'Generating PDF...' : 'Generate & Download PDF'}
+            {generating ? `Generating ${reportFormat}...` : `Generate & Download ${reportFormat}`}
           </button>
         </form>
 
@@ -229,11 +250,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           {!isPrivileged ? (
             <p className="rounded-2xl bg-[#F7F4F3] p-5 text-xs text-[#777777]">
               Workspace report history is restricted to Owners &amp; Admins. Use the generator on
-              the left to download your local PDF report anytime.
+              the left to download PDF, DOCX, or XLSX reports anytime.
             </p>
           ) : reports.length === 0 ? (
             <p className="rounded-2xl bg-[#F7F4F3] p-6 text-center text-xs text-[#777777]">
-              No reports exported yet. Generate your first PDF report to record it here.
+              No reports exported yet. Generate your first report to record it here.
             </p>
           ) : (
             <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">

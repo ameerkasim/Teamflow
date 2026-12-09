@@ -620,6 +620,8 @@ test("TaskAssignments & Member Deletion: independent per-assignee state, no memb
       approvalStatus: "NOT_SUBMITTED",
       proofStatus: "NONE",
       proofCount: 0,
+      seen: false,
+      seenAtMillis: 0,
       createdAt: ts,
       updatedAt: ts,
     })
@@ -646,14 +648,54 @@ test("TaskAssignments & Member Deletion: independent per-assignee state, no memb
       approvalStatus: "NOT_SUBMITTED",
       proofStatus: "NONE",
       proofCount: 0,
+      seen: false,
+      seenAtMillis: 0,
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Alice can submit her own assignment but cannot read/edit Bob's or tamper with finalPoints / APPROVED status
+  // Alice can mark ONLY her own assignment Seen once; Bob cannot read or mark Alice's assignment Seen
   await assertFails(
     bob.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).get()
+  );
+  await assertFails(
+    bob.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      seen: true,
+      seenAtMillis: Date.now(),
+      updatedAt: pastDate(1800),
+    })
+  );
+  const aliceSeenAtMillis = assignedAt + 60_000;
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      seen: true,
+      seenAt: pastDate(1800),
+      seenAtMillis: aliceSeenAtMillis,
+      updatedAt: pastDate(1800),
+    })
+  );
+  // Original seenAtMillis cannot be overwritten later by the member
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      seen: true,
+      seenAtMillis: aliceSeenAtMillis + 90_000,
+      updatedAt: pastDate(1700),
+    })
+  );
+  // Admin can read team-wide task_assignments including Alice (Seen) and Bob (Not Seen)
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("task_assignments").get()
+  );
+
+  // Alice can submit her own assignment while preserving original seenAtMillis, and cannot tamper with finalPoints / APPROVED status or erase seen
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
+      seen: false,
+      seenAtMillis: 0,
+      workStatus: "SUBMITTED",
+      updatedAt: pastDate(1550),
+    })
   );
   await assertSucceeds(
     alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_multi_${MEMBER_A_UID}`).update({
@@ -1122,6 +1164,14 @@ test("RBAC: Co-Admin vs Owner powers, ownership transfer, member directory read,
       updatedAt: pastDate(400),
     })
   );
+
+  // Former owner and regular member CANNOT delete the workspace, while the current Owner CAN delete it
+  await assertFails(owner.collection("teams").doc(TEAM_ID).delete());
+  await assertFails(
+    testEnv.authenticatedContext(MEMBER_B_UID, { email: "bob@teamflow.app", email_verified: true })
+      .firestore().collection("teams").doc(TEAM_ID).delete()
+  );
+  await assertSucceeds(alice.collection("teams").doc(TEAM_ID).delete());
 });
 
 test("FCM Device Tokens & Push Notifications: owner-only token registration, toggle, cleanup, and member-scoped alerts", async () => {
@@ -1155,26 +1205,38 @@ test("FCM Device Tokens & Push Notifications: owner-only token registration, tog
     })
   );
 
-  // Invalid platform or extra ghost field is rejected
+  // Unsupported platform is rejected
   await assertFails(
     alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).set({
       userId: MEMBER_A_UID,
       token: "fcm_token_valid_sample_1234567890",
-      platform: "WEB",
+      platform: "IOS_UNSUPPORTED",
       notificationsEnabled: true,
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Owner registers device token successfully
+  // Owner registers ANDROID & WEB device tokens successfully
   await assertSucceeds(
     alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).set({
       userId: MEMBER_A_UID,
       token: "fcm_token_valid_sample_1234567890",
       platform: "ANDROID",
       notificationsEnabled: true,
-      appVersion: "1.0",
+      appVersion: "1.0.6",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  const webTokenHashA = "w".repeat(64);
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(webTokenHashA).set({
+      userId: MEMBER_A_UID,
+      token: "fcm_web_token_valid_sample_1234567890",
+      platform: "WEB",
+      notificationsEnabled: true,
+      appVersion: "1.0.6",
       createdAt: ts,
       updatedAt: ts,
     })
@@ -1207,12 +1269,15 @@ test("FCM Device Tokens & Push Notifications: owner-only token registration, tog
     bob.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).delete()
   );
 
-  // Owner deletes own token on sign-out
+  // Owner deletes own Android & Web tokens on sign-out
   await assertSucceeds(
     alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(tokenHashA).delete()
   );
+  await assertSucceeds(
+    alice.collection("users").doc(MEMBER_A_UID).collection("fcm_tokens").doc(webTokenHashA).delete()
+  );
 
-  // Team notifications for TASK_ASSIGNED & SUBMISSION_APPROVED remain recipient-isolated
+  // Team notifications for TASK_ASSIGNED, TASK_UPDATED & SUBMISSION_APPROVED remain recipient-isolated
   await assertSucceeds(
     admin.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_assign_1").set({
       teamId: TEAM_ID,
@@ -1223,6 +1288,54 @@ test("FCM Device Tokens & Push Notifications: owner-only token registration, tog
       message: "Priority: HIGH • Due 2026-12-01 at 18:00",
       targetType: "TASK",
       targetId: "task_1",
+      read: false,
+      actorName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_update_1").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_UPDATED",
+      title: "Task Updated: Build FCM",
+      message: "Deadline updated to 2026-12-02 at 18:00",
+      targetType: "TASK",
+      targetId: "task_1",
+      read: false,
+      actorName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_cancel_1").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "TASK_CANCELLED",
+      title: "Task Cancelled: Build FCM",
+      message: "Cancelled by Admin Lead",
+      targetType: "TASK",
+      targetId: "task_1",
+      read: false,
+      actorName: "Admin Lead",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    admin.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_join_reject_1").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "JOIN_REQUEST_REJECTED",
+      title: "Join Request Declined",
+      message: "Your request was declined",
+      targetType: "TEAM",
+      targetId: TEAM_ID,
       read: false,
       actorName: "Admin Lead",
       createdAt: ts,
@@ -2457,5 +2570,480 @@ test("Notification forgery prevention, per-admin reminded_admins isolation, and 
       })
   );
 });
+
+test("Manual maxPoints, admin obtainedMarks grading without auto-approval, member self-grade block, and seen receipts", async () => {
+  await seedTeamAndMembers();
+  const owner = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+  const assignedAt = Date.now() - 3_600_000;
+  const deadlineAt = Date.now() + 86_400_000;
+
+  // 1. Admin creates task with explicit manual maxPoints = 100 and custom tags/priority
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_graded_1").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Graded Report Task",
+      category: "Engineering",
+      tags: ["sprint", "qa"],
+      priority: "URGENT",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-12-01",
+      dueDate: "2026-12-05",
+      dueTime: "18:00",
+      estimatedHours: 4,
+      loggedHours: 0,
+      progressPercent: 0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      maxPoints: 100,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin creates assignment with seen = false and maxPoints = 100
+  const assignRefAdmin = owner.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_graded_1_${MEMBER_A_UID}`);
+  await assertSucceeds(
+    assignRefAdmin.set({
+      teamId: TEAM_ID,
+      taskId: "task_graded_1",
+      taskTitle: "Graded Report Task",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assignmentStatus: "ASSIGNED",
+      workStatus: "NOT_STARTED",
+      progressPercent: 0,
+      loggedHours: 0,
+      submissionStatus: "NOT_SUBMITTED",
+      submissionCount: 0,
+      assignedAtMillis: assignedAt,
+      deadlineAtMillis: deadlineAt,
+      maxPoints: 100,
+      autoPoints: 0,
+      finalPoints: 0,
+      approvalStatus: "NOT_SUBMITTED",
+      proofStatus: "NONE",
+      proofCount: 0,
+      seen: false,
+      seenAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. Assignee Alice marks task seen once (Green Tick read receipt)
+  const assignRefAlice = alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_graded_1_${MEMBER_A_UID}`);
+  await assertSucceeds(
+    assignRefAlice.update({
+      seen: true,
+      seenAt: pastDate(4000),
+      seenAtMillis: Date.now() - 4000,
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // Alice CANNOT re-modify seenAtMillis once seen == true
+  await assertFails(
+    assignRefAlice.update({
+      seen: true,
+      seenAt: pastDate(3500),
+      seenAtMillis: Date.now() - 1000,
+      updatedAt: pastDate(3500),
+    })
+  );
+
+  // 3. Alice CANNOT include obtainedMarks on submission creation
+  const subRefAlice = alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_graded_1").collection("submissions").doc("sub_alice_forged");
+  await assertFails(
+    subRefAlice.set({
+      teamId: TEAM_ID,
+      taskId: "task_graded_1",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assigneeUids: [MEMBER_A_UID],
+      revisionNumber: 1,
+      workCompleted: "Completed full QA sweep",
+      progressPercent: 100,
+      hoursSpent: 3,
+      submittedAtMillis: Date.now() - 3000,
+      obtainedMarks: 100,
+      reviewStatus: "PENDING",
+      createdAt: pastDate(3000),
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Valid submission by Alice (PENDING)
+  const subRefAliceOk = alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_graded_1").collection("submissions").doc("sub_alice_1");
+  await assertSucceeds(
+    subRefAliceOk.set({
+      teamId: TEAM_ID,
+      taskId: "task_graded_1",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assigneeUids: [MEMBER_A_UID],
+      revisionNumber: 1,
+      workCompleted: "Completed full QA sweep",
+      progressPercent: 100,
+      hoursSpent: 3,
+      submittedAtMillis: Date.now() - 3000,
+      reviewStatus: "PENDING",
+      createdAt: pastDate(3000),
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Alice CANNOT self-grade assignment obtainedMarks
+  await assertFails(
+    assignRefAlice.update({
+      obtainedMarks: 95,
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // 4. Admin saves obtainedMarks = 85 WITHOUT approving (reviewStatus & approvalStatus stay PENDING)
+  const subRefAdmin = owner.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_graded_1").collection("submissions").doc("sub_alice_1");
+  await assertSucceeds(
+    subRefAdmin.update({
+      obtainedMarks: 85,
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    assignRefAdmin.update({
+      obtainedMarks: 85,
+      approvalStatus: "PENDING",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Out-of-bounds obtainedMarks (> 10000 or < 0) rejected
+  await assertFails(
+    subRefAdmin.update({
+      obtainedMarks: 10001,
+      updatedAt: pastDate(1500),
+    })
+  );
+});
+
+test("v1.0.9 rules: task manualPriority/startTime/accessWindow lock, LEADERBOARD_MANUAL adjustments, and Daily Update Admin review + attachments", async () => {
+  await seedTeamAndMembers();
+  const owner = testEnv.authenticatedContext(ADMIN_UID, {
+    email: "admin@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const alice = testEnv.authenticatedContext(MEMBER_A_UID, {
+    email: "alice@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const bob = testEnv.authenticatedContext(MEMBER_B_UID, {
+    email: "bob@teamflow.app",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(5000);
+  const now = Date.now();
+
+  // 1. Task with manualPriority, startTime, estimatedHours = 0 (no access window lock), and locked expired task
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_open").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Open Window Task",
+      category: "Engineering",
+      priority: "LOW",
+      manualPriority: "LOW",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-12-09",
+      startTime: "09:00",
+      dueDate: "2026-12-10",
+      dueTime: "18:00",
+      estimatedHours: 0,
+      loggedHours: 0,
+      progressPercent: 0,
+      assignedAtMillis: now - 7_200_000,
+      deadlineAtMillis: now + 86_400_000,
+      accessWindowExpiresAtMillis: 0,
+      maxPoints: 50,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Expired unopened task blocks Alice from marking seen or starting or submitting
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_locked").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      title: "Expired Unopened Task",
+      category: "Engineering",
+      priority: "MEDIUM",
+      manualPriority: "MEDIUM",
+      status: "ASSIGNED",
+      assigneeUids: [MEMBER_A_UID],
+      assigneeNames: ["Alice"],
+      createdByUid: ADMIN_UID,
+      createdByName: "Admin Lead",
+      startDate: "2026-12-09",
+      startTime: "09:00",
+      dueDate: "2026-12-10",
+      dueTime: "18:00",
+      estimatedHours: 1,
+      loggedHours: 0,
+      progressPercent: 0,
+      assignedAtMillis: now - 7_200_000,
+      deadlineAtMillis: now + 86_400_000,
+      accessWindowExpiresAtMillis: now - 60_000,
+      maxPoints: 50,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_v109_locked_${MEMBER_A_UID}`).set({
+      teamId: TEAM_ID,
+      taskId: "task_v109_locked",
+      taskTitle: "Expired Unopened Task",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assignmentStatus: "ASSIGNED",
+      workStatus: "NOT_STARTED",
+      progressPercent: 0,
+      loggedHours: 0,
+      submissionStatus: "NOT_SUBMITTED",
+      submissionCount: 0,
+      assignedAtMillis: now - 7_200_000,
+      deadlineAtMillis: now + 86_400_000,
+      maxPoints: 50,
+      autoPoints: 0,
+      finalPoints: 0,
+      approvalStatus: "NOT_SUBMITTED",
+      proofStatus: "NONE",
+      proofCount: 0,
+      seen: false,
+      seenAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("task_assignments").doc(`task_v109_locked_${MEMBER_A_UID}`).update({
+      seen: true,
+      seenAtMillis: now,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_locked").update({
+      status: "IN_PROGRESS",
+      progressPercent: 10,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_locked").collection("submissions").doc("sub_locked").set({
+      teamId: TEAM_ID,
+      taskId: "task_v109_locked",
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      assigneeUids: [MEMBER_A_UID],
+      revisionNumber: 1,
+      workCompleted: "Late attempt",
+      progressPercent: 100,
+      hoursSpent: 1,
+      reviewStatus: "PENDING",
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Member cannot set manualPriority directly
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_open").update({
+      manualPriority: "URGENT",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // If Alice already opened & saw the task before window expiry, she CAN continue updating it
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("teams").doc(TEAM_ID)
+      .collection("task_assignments").doc(`task_v109_locked_${MEMBER_A_UID}`)
+      .update({ seen: true, seenAtMillis: now - 120_000 });
+  });
+  await assertSucceeds(
+    alice.collection("teams").doc(TEAM_ID).collection("tasks").doc("task_v109_locked").update({
+      status: "IN_PROGRESS",
+      progressPercent: 25,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // 2. LEADERBOARD_MANUAL point adjustments (positive & negative delta by admin allowed; member blocked; immutable)
+  const lbAdjRef = owner.collection("teams").doc(TEAM_ID).collection("point_adjustments").doc("adj_lb_1");
+  await assertSucceeds(
+    lbAdjRef.set({
+      teamId: TEAM_ID,
+      taskId: "LEADERBOARD_MANUAL",
+      taskTitle: "Leaderboard Manual Adjustment",
+      adjustmentType: "LEADERBOARD_MANUAL",
+      deltaPoints: -5,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      adminUid: ADMIN_UID,
+      previousPoints: 20,
+      originalAutoPoints: 0,
+      adjustedPoints: 15,
+      finalPoints: 15,
+      reason: "Late daily update penalty deduction",
+      adjustedByUid: ADMIN_UID,
+      adjustedByName: "Admin Lead",
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("point_adjustments").doc("adj_lb_forge").set({
+      teamId: TEAM_ID,
+      taskId: "LEADERBOARD_MANUAL",
+      taskTitle: "Leaderboard Manual Adjustment",
+      adjustmentType: "LEADERBOARD_MANUAL",
+      deltaPoints: 100,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      adminUid: ADMIN_UID,
+      previousPoints: 15,
+      originalAutoPoints: 0,
+      adjustedPoints: 115,
+      finalPoints: 115,
+      reason: "Self bonus",
+      adjustedByUid: MEMBER_A_UID,
+      adjustedByName: "Alice",
+      createdAt: pastDate(900),
+    })
+  );
+  await assertFails(lbAdjRef.update({ deltaPoints: 50 }));
+
+  // 3. Daily Update with timeliness, attachment metadata & Admin Approve/Reject workflow
+  const duRefAlice = alice.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("du_v109_1");
+  const duRefOwner = owner.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("du_v109_1");
+  const duRefBob = bob.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("du_v109_1");
+
+  // Member cannot pre-approve on create
+  await assertFails(
+    alice.collection("teams").doc(TEAM_ID).collection("daily_updates").doc("du_v109_forged").set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      date: "2026-12-09",
+      completedToday: "Done",
+      hoursWorked: 4,
+      revisionCount: 1,
+      submittedAtMillis: now - 3000,
+      approvalStatus: "APPROVED",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Member creates valid daily update with attachment metadata and PENDING status
+  await assertSucceeds(
+    duRefAlice.set({
+      teamId: TEAM_ID,
+      adminUid: ADMIN_UID,
+      memberUid: MEMBER_A_UID,
+      memberName: "Alice",
+      date: "2026-12-09",
+      completedToday: "Completed sprint verification and uploaded summary PDF",
+      hoursWorked: 6.5,
+      revisionCount: 1,
+      submittedAtMillis: now - 3000,
+      approvalStatus: "PENDING",
+      attachmentName: "daily_summary.pdf",
+      attachmentUrl: "https://firebasestorage.googleapis.com/v0/b/demo/o/daily_summary.pdf",
+      attachmentStoragePath: `teams/${TEAM_ID}/daily_updates/du_v109_1_daily_summary.pdf`,
+      attachmentMimeType: "application/pdf",
+      attachmentSizeBytes: 120400,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Member cannot self-approve own daily update, and fellow member Bob cannot review it
+  await assertFails(
+    duRefAlice.update({
+      approvalStatus: "APPROVED",
+      reviewFeedback: "Self approved",
+      reviewedByUid: MEMBER_A_UID,
+      reviewedByName: "Alice",
+      reviewedAtMillis: now,
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertFails(
+    duRefBob.update({
+      approvalStatus: "APPROVED",
+      reviewFeedback: "Peer approved",
+      reviewedByUid: MEMBER_B_UID,
+      reviewedByName: "Bob",
+      reviewedAtMillis: now,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Admin approves Daily Update and dispatches DAILY_UPDATE_APPROVED notification
+  await assertSucceeds(
+    duRefOwner.update({
+      approvalStatus: "APPROVED",
+      reviewFeedback: "Solid work and clear proof attached.",
+      reviewedByUid: ADMIN_UID,
+      reviewedByName: "Admin Lead",
+      reviewedAtMillis: now,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    owner.collection("teams").doc(TEAM_ID).collection("notifications").doc("notif_du_approved").set({
+      teamId: TEAM_ID,
+      recipientUid: MEMBER_A_UID,
+      adminUid: ADMIN_UID,
+      type: "DAILY_UPDATE_APPROVED",
+      title: "Daily Update Approved (2026-12-09)",
+      message: "Solid work and clear proof attached.",
+      targetType: "DAILY_UPDATE",
+      targetId: "du_v109_1",
+      read: false,
+      actorName: "Admin Lead",
+      createdAt: pastDate(1400),
+      updatedAt: pastDate(1400),
+    })
+  );
+});
+
+
 
 

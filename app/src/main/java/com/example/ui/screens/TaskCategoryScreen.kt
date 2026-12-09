@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,11 +28,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.PointAdjustment
+import com.example.data.model.ReportFormat
 import com.example.data.model.ReportType
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
@@ -73,14 +78,17 @@ import com.example.data.model.TaskAttachment
 import com.example.data.model.TaskItem
 import com.example.data.model.TaskStatus
 import com.example.data.model.TaskSubmission
+import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ManualPointsAdjustmentDialog
 import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.PillBadge
+import com.example.ui.components.PreviewableFile
 import com.example.ui.components.ReviewStatusBadge
 import com.example.ui.components.ReviewSubmissionDialog
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.TaskPriorityBadge
+import com.example.ui.components.TaskSeenStatusBadge
+import com.example.ui.components.TaskSeenSummaryBadge
 import com.example.ui.components.TaskStatusBadge
 import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
@@ -106,6 +114,7 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AttachmentHelper
 import com.example.util.IstTime
+import com.example.util.OfficeReportGenerator
 import com.example.util.PdfReportGenerator
 import com.example.util.PointsCalculator
 import com.example.util.TaskCategorySummary
@@ -130,7 +139,9 @@ fun TaskCategoryScreen(
         fileName: String
     ) -> Unit,
     onShowMessage: (String, Boolean) -> Unit,
-    onSystemBackToDashboard: () -> Unit = {}
+    onSystemBackToDashboard: () -> Unit = {},
+    onReviewSubmissionAsync: ((TaskItem, TaskSubmission, SubmissionReviewStatus, String, Double?, String?, (Result<Unit>) -> Unit) -> Unit)? = null,
+    onSaveSubmissionObtainedMarks: (TaskItem, TaskSubmission, Double, (Result<Unit>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(Unit)) }
 ) {
     if (!bundle.isAdmin) {
         TeamFlowEmptyState(
@@ -204,7 +215,9 @@ fun TaskCategoryScreen(
             onReviewSubmission = onReviewSubmission,
             onAdjustMemberPoints = onAdjustMemberPoints,
             onSaveTaskReport = onSaveTaskReport,
-            onShowMessage = onShowMessage
+            onShowMessage = onShowMessage,
+            onReviewSubmissionAsync = onReviewSubmissionAsync,
+            onSaveSubmissionObtainedMarks = onSaveSubmissionObtainedMarks
         )
         return
     }
@@ -392,11 +405,24 @@ fun TaskCategoryScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(8.dp))
-                            TaskPriorityBadge(task.parsedPriority)
+                            TaskStatusBadge(task.parsedStatus)
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val seenSummary = remember(task.id, summary.assignments, bundle.members) {
+                            PointsCalculator.summarizeTaskSeen(
+                                task = task,
+                                storedAssignments = summary.assignments,
+                                members = bundle.members
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             TaskStatusBadge(task.parsedStatus)
+                            if (seenSummary.totalAssignees > 0) {
+                                TaskSeenSummaryBadge(summary = seenSummary)
+                            }
                             PillBadge(task.category, SoftBlueContainer, AccentBlue)
                             PillBadge(
                                 text = "Max ${PointsCalculator.formatPoints(summary.maxAvailablePoints)}",
@@ -471,7 +497,9 @@ private fun TaskCategoryDetailView(
         fileName: String
     ) -> Unit,
     onShowMessage: (String, Boolean) -> Unit,
-    onSystemBack: () -> Unit = onBack
+    onSystemBack: () -> Unit = onBack,
+    onReviewSubmissionAsync: ((TaskItem, TaskSubmission, SubmissionReviewStatus, String, Double?, String?, (Result<Unit>) -> Unit) -> Unit)? = null,
+    onSaveSubmissionObtainedMarks: (TaskItem, TaskSubmission, Double, (Result<Unit>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(Unit)) }
 ) {
     BackHandler { onSystemBack() }
 
@@ -480,6 +508,9 @@ private fun TaskCategoryDetailView(
     var inspectingAssignment by remember { mutableStateOf<TaskAssignment?>(null) }
     var adjustingAssignment by remember { mutableStateOf<TaskAssignment?>(null) }
     var reviewingPair by remember { mutableStateOf<Pair<TaskAssignment, TaskSubmission>?>(null) }
+    var reviewSubmitting by remember { mutableStateOf(false) }
+    var reviewDialogError by remember { mutableStateOf<String?>(null) }
+    var selectedReportFormat by rememberSaveable { mutableStateOf(ReportFormat.PDF) }
 
     LazyColumn(
         modifier = Modifier
@@ -504,7 +535,7 @@ private fun TaskCategoryDetailView(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(task.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = PrimaryBlack)
-                    Text("${task.category} • ${task.parsedPriority.label} Priority", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
+                    Text("Category: ${task.category}", style = MaterialTheme.typography.bodySmall, color = SecondaryText)
                 }
                 TaskStatusBadge(task.parsedStatus)
             }
@@ -547,16 +578,64 @@ private fun TaskCategoryDetailView(
                         color = SecondaryText
                     )
 
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReportFormat.entries.forEach { fmt ->
+                            val selected = selectedReportFormat == fmt
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedReportFormat = fmt },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SoftBackground,
+                                    labelColor = PrimaryBlack,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                ),
+                                label = { Text(fmt.label) },
+                                modifier = Modifier.testTag("task_report_format_${fmt.extension}")
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
-                            PdfReportGenerator.generateTaskSpecificReportUri(
-                                context = context,
-                                team = bundle.team,
-                                summary = summary,
-                                submissions = submissions,
-                                attachments = attachments,
-                                generatedByName = currentUserName
-                            ).onSuccess { uri ->
+                            val result = when (selectedReportFormat) {
+                                ReportFormat.PDF -> PdfReportGenerator.generateTaskSpecificReportUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    summary = summary,
+                                    submissions = submissions,
+                                    attachments = attachments,
+                                    generatedByName = currentUserName
+                                )
+                                ReportFormat.DOCX -> OfficeReportGenerator.generateTaskDocxUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    summary = summary,
+                                    submissions = submissions,
+                                    attachments = attachments,
+                                    generatedByName = currentUserName
+                                )
+                                ReportFormat.XLSX -> OfficeReportGenerator.generateTaskXlsxUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    summary = summary,
+                                    submissions = submissions,
+                                    attachments = attachments,
+                                    generatedByName = currentUserName
+                                )
+                            }
+                            result.onSuccess { uri ->
                                 onSaveTaskReport(
                                     ReportType.TASK_SUMMARY,
                                     "Task Report: ${task.title}",
@@ -565,12 +644,16 @@ private fun TaskCategoryDetailView(
                                     1L,
                                     summary.approvedCount.toLong(),
                                     summary.assignments.sumOf { it.loggedHours },
-                                    uri.lastPathSegment ?: "task_report.pdf"
+                                    uri.lastPathSegment ?: "task_report.${selectedReportFormat.extension}"
                                 )
-                                PdfReportGenerator.openPdf(context, uri)
-                                onShowMessage("Task report PDF generated and saved.", false)
+                                if (selectedReportFormat == ReportFormat.PDF) {
+                                    PdfReportGenerator.openPdf(context, uri)
+                                } else {
+                                    OfficeReportGenerator.openReport(context, uri, selectedReportFormat)
+                                }
+                                onShowMessage("Task report (${selectedReportFormat.extension.uppercase()}) generated and saved.", false)
                             }.onFailure { err ->
-                                onShowMessage(err.localizedMessage ?: "Failed to generate task report PDF.", true)
+                                onShowMessage(err.localizedMessage ?: "Failed to generate task report.", true)
                             }
                         },
                         shape = TeamFlowButtonShape,
@@ -579,9 +662,13 @@ private fun TaskCategoryDetailView(
                             .fillMaxWidth()
                             .testTag("download_task_report_button")
                     ) {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (selectedReportFormat == ReportFormat.PDF) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Text("Download Task Report (A4 PDF)")
+                        Text("Download Task Report (${selectedReportFormat.extension.uppercase()})")
                     }
                 }
             }
@@ -660,6 +747,20 @@ private fun TaskCategoryDetailView(
                             )
                         }
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TaskSeenStatusBadge(status = assignment.effectiveSeenStatus)
+                            Text(
+                                if (assignment.effectiveSeenAtMillis > 0L) {
+                                    "Viewed ${IstTime.formatMillisIst(assignment.effectiveSeenAtMillis)}"
+                                } else "Not viewed yet",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SecondaryText
+                            )
+                        }
+
                         Text(
                             "Work: ${assignment.parsedWorkStatus.label} (${assignment.progressPercent}%) • Submissions: ${assignment.parsedSubmissionStatus.label} (${assignment.submissionCount}) • Proofs: $memberProofCount",
                             style = MaterialTheme.typography.bodySmall,
@@ -672,8 +773,9 @@ private fun TaskCategoryDetailView(
                                 color = AccentBlue
                             )
                         }
+                        val obtainedMarks = PointsCalculator.effectiveObtainedMarks(assignment)
                         Text(
-                            "Auto: ${PointsCalculator.formatPoints(assignment.autoPoints)} • Manual: ${assignment.manualAdjustedPoints?.let { PointsCalculator.formatPoints(it) } ?: "None"} • Final: ${PointsCalculator.formatPoints(assignment.finalPoints)}",
+                            "Marks: ${PointsCalculator.formatObtainedOverTotal(obtainedMarks, summary.maxAvailablePoints)} • Auto: ${PointsCalculator.formatPoints(assignment.autoPoints)} • Final: ${PointsCalculator.formatPoints(assignment.finalPoints)}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = PrimaryBlack
@@ -764,10 +866,45 @@ private fun TaskCategoryDetailView(
             taskTitle = "${task.title} (${assignment.memberName})",
             submission = sub,
             estimatedAutoPoints = assignment.autoPoints,
-            onDismiss = { reviewingPair = null },
+            maxPoints = summary.maxAvailablePoints,
+            isSubmitting = reviewSubmitting,
+            externalError = reviewDialogError,
+            onSaveObtainedMarks = { marks ->
+                reviewSubmitting = true
+                reviewDialogError = null
+                onSaveSubmissionObtainedMarks(task, sub, marks) { res ->
+                    reviewSubmitting = false
+                    res.onSuccess {
+                        reviewDialogError = null
+                        reviewingPair = null
+                    }.onFailure { err ->
+                        reviewDialogError = err.localizedMessage ?: "Failed to save obtained marks."
+                    }
+                }
+            },
+            onDismiss = {
+                if (!reviewSubmitting) {
+                    reviewDialogError = null
+                    reviewingPair = null
+                }
+            },
             onReview = { decision, fb, manualPts, reason ->
-                onReviewSubmission(task, sub, decision, fb, manualPts, reason)
-                reviewingPair = null
+                if (onReviewSubmissionAsync != null) {
+                    reviewSubmitting = true
+                    reviewDialogError = null
+                    onReviewSubmissionAsync(task, sub, decision, fb, manualPts, reason) { res ->
+                        reviewSubmitting = false
+                        res.onSuccess {
+                            reviewDialogError = null
+                            reviewingPair = null
+                        }.onFailure { err ->
+                            reviewDialogError = err.localizedMessage ?: "Failed to review submission."
+                        }
+                    }
+                } else {
+                    onReviewSubmission(task, sub, decision, fb, manualPts, reason)
+                    reviewingPair = null
+                }
             }
         )
     }
@@ -787,6 +924,7 @@ private fun MemberAssignmentDetailDialog(
 ) {
     val context = LocalContext.current
     val latestPending = submissions.firstOrNull { it.parsedReviewStatus == SubmissionReviewStatus.PENDING }
+    var previewFile by remember { mutableStateOf<PreviewableFile?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -824,8 +962,10 @@ private fun MemberAssignmentDetailDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = SecondaryText
                         )
+                        val obtainedMarks = PointsCalculator.effectiveObtainedMarks(assignment)
+                        val maxPts = PointsCalculator.effectiveMaxPoints(task)
                         Text(
-                            "Points — Auto: ${PointsCalculator.formatPoints(assignment.autoPoints)} • Manual: ${assignment.manualAdjustedPoints?.let { PointsCalculator.formatPoints(it) } ?: "None"} • Final: ${PointsCalculator.formatPoints(assignment.finalPoints)}",
+                            "Marks: ${PointsCalculator.formatObtainedOverTotal(obtainedMarks, maxPts)} • Auto: ${PointsCalculator.formatPoints(assignment.autoPoints)} • Final: ${PointsCalculator.formatPoints(assignment.finalPoints)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = SoftLavenderText,
                             fontWeight = FontWeight.Bold
@@ -908,6 +1048,25 @@ private fun MemberAssignmentDetailDialog(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = {
+                                            previewFile = PreviewableFile(
+                                                fileName = att.fileName,
+                                                mimeType = att.mimeType,
+                                                sizeBytes = att.sizeBytes,
+                                                downloadUrl = att.downloadUrl,
+                                                previewBase64 = att.previewBase64
+                                            )
+                                        },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = PureWhite, contentColor = PrimaryBlack),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Preview")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
                                             AttachmentHelper.openOrShareAttachment(context, att, shareOnly = false)
                                                 .onFailure { err -> onShowMessage(err.localizedMessage ?: "Unable to open proof", true) }
                                         },
@@ -918,7 +1077,7 @@ private fun MemberAssignmentDetailDialog(
                                     ) {
                                         Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Open / Save")
+                                        Text("Open")
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -985,4 +1144,12 @@ private fun MemberAssignmentDetailDialog(
             TextButton(onClick = onDismiss, shape = TeamFlowButtonShape) { Text("Close", color = SecondaryText) }
         }
     )
+
+    previewFile?.let { file ->
+        AttachmentPreviewDialog(
+            file = file,
+            onDismiss = { previewFile = null },
+            onShowMessage = onShowMessage
+        )
+    }
 }

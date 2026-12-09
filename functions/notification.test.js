@@ -1,7 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
+  PUSH_ELIGIBLE_TYPES,
   channelIdForType,
+  buildWebPushLink,
   validateNotificationDispatch,
   deduplicateTokenDocs,
   buildFcmMulticastMessage,
@@ -10,9 +12,22 @@ const {
 
 test("channelIdForType maps assignment, approval, and alert channels consistently", () => {
   assert.strictEqual(channelIdForType("TASK_ASSIGNED"), "teamflow_task_assignments");
+  assert.strictEqual(channelIdForType("TASK_ASSIGNMENT_UPDATED"), "teamflow_task_assignments");
+  assert.strictEqual(channelIdForType("SCHEDULED_TASK_PUBLISHED"), "teamflow_task_assignments");
   assert.strictEqual(channelIdForType("SUBMISSION_APPROVED"), "teamflow_task_approvals");
   assert.strictEqual(channelIdForType("SUBMISSION_RECEIVED"), "teamflow_task_approvals");
+  assert.strictEqual(channelIdForType("SUBMISSION_REJECTED"), "teamflow_task_approvals");
+  assert.strictEqual(channelIdForType("CHANGES_REQUESTED"), "teamflow_task_approvals");
+  assert.strictEqual(channelIdForType("TASK_REJECTED"), "teamflow_task_approvals");
   assert.strictEqual(channelIdForType("ANNOUNCEMENT"), "teamflow_alerts");
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("TASK_REMINDER"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("SCHEDULED_TASK_PUBLISHED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("TASK_CANCELLED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("JOIN_REQUEST_REJECTED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("DAILY_UPDATE_APPROVED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("DAILY_UPDATE_REJECTED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("DAILY_UPDATE_REVIEWED"));
+  assert.ok(PUSH_ELIGIBLE_TYPES.has("LEADERBOARD_ADJUSTED"));
 });
 
 test("validateNotificationDispatch enforces workspace isolation and active assignee checks", () => {
@@ -119,7 +134,14 @@ test("deduplicateTokenDocs removes empty and duplicate tokens while keeping refs
   );
 });
 
-test("buildFcmMulticastMessage sets high-priority Android notification and string data extras", () => {
+test("buildFcmMulticastMessage sets high-priority Android + WebPush payloads and deep link", () => {
+  const expectedLink = buildWebPushLink({
+    notificationId: "notif_1",
+    teamId: "team_1",
+    taskId: "task_42",
+    type: "TASK_ASSIGNED",
+    targetType: "TASK",
+  });
   const msg = buildFcmMulticastMessage({
     tokens: ["token_abcdef_123456"],
     notificationId: "notif_1",
@@ -138,6 +160,12 @@ test("buildFcmMulticastMessage sets high-priority Android notification and strin
   assert.strictEqual(msg.notification.title, "New Task Assigned: Audit FCM");
   assert.strictEqual(msg.android.priority, "high");
   assert.strictEqual(msg.android.notification.channelId, "teamflow_task_assignments");
+  assert.strictEqual(msg.android.notification.tag, "teamflow_notif_1");
+  assert.strictEqual(msg.webpush.headers.Urgency, "high");
+  assert.strictEqual(msg.webpush.notification.icon, "/assets/issac-ttm-logo-192.png");
+  assert.strictEqual(msg.webpush.notification.tag, "teamflow_notif_1");
+  assert.strictEqual(msg.webpush.fcmOptions.link, expectedLink);
+  assert.strictEqual(msg.data.link, expectedLink);
   assert.strictEqual(msg.data.teamId, "team_1");
   assert.strictEqual(msg.data.workspaceId, "team_1");
   assert.strictEqual(msg.data.taskId, "task_42");

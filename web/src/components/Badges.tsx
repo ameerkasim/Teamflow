@@ -1,19 +1,24 @@
 import React from 'react';
+import { CheckCheck, CheckCircle2, EyeOff } from 'lucide-react';
 import {
   parseAccountStatus,
   parseAnnouncementPriority,
+  parseDailyUpdateApprovalStatus,
   parseInvitationStatus,
   parseJoinRequestStatus,
   parseMemberRole,
   parseSubmissionReviewStatus,
   parseTaskPriority,
   parseTaskStatus,
+  parseWorkspaceType,
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   REVIEW_STATUS_LABELS,
   MEMBER_ROLE_LABELS,
+  WORKSPACE_TYPE_LABELS,
   type TeamMember,
 } from '../types/models';
+import { computeDailyUpdateTimeliness } from '../utils/istTime';
 
 export interface PillBadgeProps {
   label: string;
@@ -53,7 +58,78 @@ export const TaskStatusBadge: React.FC<{ status: string }> = ({ status }) => {
   return <PillBadge label={TASK_STATUS_LABELS[s]} bgClass={st.bg} textClass={st.text} dotColor={st.dot} />;
 };
 
-export const TaskPriorityBadge: React.FC<{ priority: string }> = ({ priority }) => {
+export const TaskSeenStatusBadge: React.FC<{ status: 'NOT_SEEN' | 'SEEN' | 'SUBMITTED' }> = ({ status }) => {
+  if (status === 'NOT_SEEN') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#FEE2E2] text-[#B91C1C]">
+        <span className="h-2 w-2 rounded-full bg-[#DC2626] shrink-0" />
+        Not Seen
+      </span>
+    );
+  }
+  if (status === 'SUBMITTED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#ECF7D4] text-[#3F6212]">
+        <CheckCheck className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
+        Submitted
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#ECF7D4] text-[#3F6212]">
+      <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
+      Seen
+    </span>
+  );
+};
+
+export const TaskSeenSummaryBadge: React.FC<{
+  summary: {
+    totalAssignees: number;
+    seenCount: number;
+    submittedCount: number;
+    notSeenCount: number;
+    viewedOrSubmittedCount: number;
+    ownerBadgeText: string;
+  };
+}> = ({ summary }) => {
+  if (summary.totalAssignees <= 0) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#EBE7E5] text-[#525252]">
+        <EyeOff className="h-3.5 w-3.5 text-[#525252] shrink-0" />
+        {summary.ownerBadgeText}
+      </span>
+    );
+  }
+  if (summary.notSeenCount === 0) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#ECF7D4] text-[#3F6212]">
+        <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
+        {summary.ownerBadgeText}
+      </span>
+    );
+  }
+  if (summary.viewedOrSubmittedCount === 0) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#FEE2E2] text-[#B91C1C]">
+        <span className="h-2 w-2 rounded-full bg-[#DC2626] shrink-0" />
+        {summary.ownerBadgeText}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-tight whitespace-nowrap bg-[#E8F1FD] text-[#1D4ED8]">
+      <span className="h-2 w-2 rounded-full bg-[#16A34A] shrink-0" />
+      {summary.ownerBadgeText}
+    </span>
+  );
+};
+
+export const TaskPriorityBadge: React.FC<{
+  priority: string;
+  escalated?: boolean;
+  reason?: string;
+}> = ({ priority, escalated = false, reason }) => {
   const p = parseTaskPriority(priority);
   const styles: Record<typeof p, { bg: string; text: string }> = {
     LOW: { bg: 'bg-[#EBE7E5]', text: 'text-[#525252]' },
@@ -62,7 +138,37 @@ export const TaskPriorityBadge: React.FC<{ priority: string }> = ({ priority }) 
     URGENT: { bg: 'bg-[#FEE2E2]', text: 'text-[#B91C1C]' },
   };
   const st = styles[p];
-  return <PillBadge label={TASK_PRIORITY_LABELS[p]} bgClass={st.bg} textClass={st.text} />;
+  const label = escalated ? `${TASK_PRIORITY_LABELS[p]} ↑` : TASK_PRIORITY_LABELS[p];
+  return (
+    <span title={escalated && reason ? `Auto-escalated: ${reason}` : undefined}>
+      <PillBadge label={label} bgClass={st.bg} textClass={st.text} />
+    </span>
+  );
+};
+
+export const DailyUpdateApprovalBadge: React.FC<{ status?: string | null }> = ({ status }) => {
+  const s = parseDailyUpdateApprovalStatus(status);
+  if (s === 'APPROVED') {
+    return <PillBadge label="Approved" bgClass="bg-[#ECF7D4]" textClass="text-[#3F6212]" dotColor="#65A30D" />;
+  }
+  if (s === 'REJECTED') {
+    return <PillBadge label="Rejected" bgClass="bg-[#FEE2E2]" textClass="text-[#B91C1C]" dotColor="#DC2626" />;
+  }
+  return <PillBadge label="Pending Approval" bgClass="bg-[#FEF3C7]" textClass="text-[#B45309]" dotColor="#D97706" />;
+};
+
+export const DailyUpdateTimelinessBadge: React.FC<{
+  date: string;
+  submittedMillis: number;
+}> = ({ date, submittedMillis }) => {
+  const st = computeDailyUpdateTimeliness(date, submittedMillis);
+  if (st === 'SUBMITTED_ON_TIME') {
+    return <PillBadge label="On Time (≤4 PM IST)" bgClass="bg-[#ECF7D4]" textClass="text-[#3F6212]" />;
+  }
+  if (st === 'SUBMITTED_LATE') {
+    return <PillBadge label="Late (>4 PM IST)" bgClass="bg-[#FEE2E2]" textClass="text-[#B91C1C]" />;
+  }
+  return <PillBadge label="Not Submitted" bgClass="bg-[#EBE7E5]" textClass="text-[#525252]" />;
 };
 
 export const ReviewStatusBadge: React.FC<{ status: string }> = ({ status }) => {
@@ -85,6 +191,15 @@ export const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
     MEMBER: { bg: 'bg-[#EBE7E5]', text: 'text-[#444444]' },
   };
   return <PillBadge label={MEMBER_ROLE_LABELS[r]} bgClass={styles[r].bg} textClass={styles[r].text} />;
+};
+
+export const WorkspaceTypeBadge: React.FC<{ workspaceType?: string | null }> = ({ workspaceType }) => {
+  const wt = parseWorkspaceType(workspaceType);
+  return wt === 'COLLEGE' ? (
+    <PillBadge label={WORKSPACE_TYPE_LABELS.COLLEGE} bgClass="bg-[#171717]" textClass="text-white" dotColor="#C8DE75" />
+  ) : (
+    <PillBadge label={WORKSPACE_TYPE_LABELS.CLASS} bgClass="bg-[#E8F1FD]" textClass="text-[#1D4ED8]" dotColor="#3478E8" />
+  );
 };
 
 export const AccountStatusBadge: React.FC<{ status: string }> = ({ status }) => {

@@ -239,6 +239,16 @@ async function publishSingleScheduledTask(db, teamId, scheduleId, nowMillis = Da
     const istOffset = 5.5 * 60 * 60 * 1000;
     const istNow = new Date(nowMillis + istOffset);
     const startDate = `${istNow.getUTCFullYear()}-${String(istNow.getUTCMonth() + 1).padStart(2, "0")}-${String(istNow.getUTCDate()).padStart(2, "0")}`;
+    const startTime = scheduleData.startTime
+      ? String(scheduleData.startTime).slice(0, 12)
+      : `${String(istNow.getUTCHours()).padStart(2, "0")}:${String(istNow.getUTCMinutes()).padStart(2, "0")}`;
+    const rawEst = Number(scheduleData.estimatedHours);
+    const parsedEstHours =
+      Number.isFinite(rawEst) && rawEst >= 0
+        ? Math.min(500, Math.round(rawEst * 100) / 100)
+        : 1;
+    const accessWindowExpiresAtMillis =
+      parsedEstHours > 0 ? Math.round(nowMillis + parsedEstHours * 3600 * 1000) : 0;
 
     const assigneeUids = targets.map((t) => t.uid);
     const assigneeNames = targets.map((t) => t.displayName);
@@ -257,19 +267,22 @@ async function publishSingleScheduledTask(db, teamId, scheduleId, nowMillis = Da
       category: scheduleData.category || "General",
       tags: Array.isArray(scheduleData.tags) ? scheduleData.tags : [],
       priority: scheduleData.priority || "MEDIUM",
+      manualPriority: scheduleData.priority || "MEDIUM",
       status: "ASSIGNED",
       assigneeUids,
       assigneeNames,
       createdByUid: scheduleData.createdByUid,
       createdByName: scheduleData.createdByName,
       startDate,
+      startTime,
       dueDate,
       dueTime,
-      estimatedHours: Number(scheduleData.estimatedHours) || 1,
+      estimatedHours: parsedEstHours,
       loggedHours: 0,
       progressPercent: 0,
       assignedAtMillis: nowMillis,
       deadlineAtMillis,
+      accessWindowExpiresAtMillis,
       maxPoints: Number(scheduleData.maxPoints) || 100,
       archived: false,
       createdAt: FieldValue.serverTimestamp(),

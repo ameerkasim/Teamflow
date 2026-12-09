@@ -205,13 +205,21 @@ object InviteTokenHelper {
         val trimmed = rawInput?.trim()?.takeIf { it.isNotBlank() } ?: return null
         if (trimmed.contains("://") || trimmed.contains("token=")) {
             if (!isTeamFlowInviteUrl(trimmed)) return null
-            val match = Regex("[?&]token=([A-Za-z0-9_\\-=]+)").find(trimmed)
-            val regexToken = match?.groupValues?.getOrNull(1)?.trim()
-            if (!regexToken.isNullOrBlank() && regexToken.length in 16..128) return regexToken
 
-            return runCatching {
+            val uriToken = runCatching {
                 extractTokenFromUri(Uri.parse(trimmed))
-            }.getOrNull()?.takeIf { it.length in 16..128 }
+            }.getOrNull()?.trim()?.takeIf { it.length in 16..128 }
+            if (!uriToken.isNullOrBlank()) return uriToken
+
+            val match = Regex("[?&]token=([^&#\\s]+)").find(trimmed)
+            val rawQueryToken = match?.groupValues?.getOrNull(1)?.trim()
+            if (!rawQueryToken.isNullOrBlank()) {
+                val decoded = runCatching { Uri.decode(rawQueryToken) }.getOrDefault(rawQueryToken).trim()
+                if (decoded.length in 16..128 && decoded.matches(Regex("^[A-Za-z0-9_\\-=]+$"))) {
+                    return decoded
+                }
+            }
+            return null
         }
         return if (trimmed.length in 16..128 && trimmed.matches(Regex("^[A-Za-z0-9_\\-=]+$"))) {
             trimmed

@@ -25,9 +25,11 @@ import { ReportsPage } from './pages/ReportsPage';
 import { AnnouncementsPage } from './pages/AnnouncementsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { MemberPortfolioPage, SettingsProfilePage } from './pages/SettingsAndPortfolioPage';
+import { WorkPreviewPage } from './pages/WorkPreviewPage';
 import {
   createWorkspace,
   generateInvitation,
+  markNotificationRead,
   publishAnnouncement,
   signOutUser,
 } from './services/teamService';
@@ -50,6 +52,7 @@ import {
   resolveGoToSectionShortcut,
 } from './utils/keyboardShortcuts';
 import { type DailyUpdate, type TaskItem } from './types/models';
+import { resolveWebNotificationSection } from './services/pushNotificationService';
 
 function readInitialInviteToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -110,6 +113,71 @@ export function App() {
       setActiveSection('dashboard');
     }
   }, [state.isPrivileged, activeSection]);
+
+  // Route incoming push notification deep links (?notifTeamId=... or SW click message)
+  useEffect(() => {
+    const target = state.pendingPushRoute;
+    if (!target || !state.authUser || !state.workspacesLoaded || state.teams.length === 0) {
+      return;
+    }
+
+    if (target.teamId && state.activeTeam?.id !== target.teamId) {
+      const targetTeam = state.teams.find((t) => t.id === target.teamId);
+      if (targetTeam) {
+        void state.selectWorkspace(targetTeam.id);
+        return;
+      }
+    }
+
+    const activeWs = state.activeTeam;
+    if (activeWs && target.notificationId) {
+      void markNotificationRead(activeWs.id, target.notificationId).catch(() => {});
+    }
+
+    const decision = resolveWebNotificationSection({
+      targetType: target.targetType,
+      type: target.type,
+      taskId: target.taskId,
+      isPrivileged: state.isPrivileged,
+    });
+    setPortfolioMemberUid(null);
+    setSelectedTaskId(decision.taskId || null);
+    if (decision.openScheduledTab) {
+      setTasksInitialTab('SCHEDULED');
+    }
+    setActiveSection(decision.section);
+
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const paramKey of [
+        'notifTeamId',
+        'notifTaskId',
+        'notifType',
+        'notifTargetType',
+        'notifId',
+      ]) {
+        if (url.searchParams.has(paramKey)) {
+          url.searchParams.delete(paramKey);
+          changed = true;
+        }
+      }
+      if (changed) {
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+
+    state.consumePendingPushRoute();
+  }, [
+    state.pendingPushRoute,
+    state.authUser,
+    state.workspacesLoaded,
+    state.teams,
+    state.activeTeam,
+    state.isPrivileged,
+    state.selectWorkspace,
+    state.consumePendingPushRoute,
+  ]);
 
   const clearGoChord = useCallback(() => {
     if (goChordTimerRef.current !== null) {
@@ -515,6 +583,7 @@ export function App() {
             announcements={state.announcements}
             approvalHistory={state.approvalHistory}
             pointTransactions={state.pointTransactions}
+            pointAdjustments={state.pointAdjustments}
             joinRequests={state.joinRequests}
             onNavigate={navigateTo}
             onOpenScheduledTasks={openScheduledTasks}
@@ -535,6 +604,7 @@ export function App() {
           <TasksPage
             tasks={state.tasks}
             scheduledTasks={state.scheduledTasks}
+            storedAssignments={state.taskAssignments}
             members={state.members}
             uid={state.uid}
             isPrivileged={state.isPrivileged}
@@ -619,13 +689,29 @@ export function App() {
             onShowToast={state.showToast}
           />
         );
+      case 'work_preview':
+        return (
+          <WorkPreviewPage
+            team={activeTeam}
+            uid={state.uid}
+            isPrivileged={state.isPrivileged}
+            tasks={state.tasks}
+            members={state.members}
+            onSelectTask={openTaskDetail}
+            onShowToast={state.showToast}
+          />
+        );
       case 'leaderboard':
         return (
           <LeaderboardPage
             team={activeTeam}
             members={state.members}
             pointTransactions={state.pointTransactions}
+            pointAdjustments={state.pointAdjustments}
             uid={state.uid}
+            isPrivileged={state.isPrivileged}
+            currentUserName={state.currentUserName}
+            onShowToast={state.showToast}
           />
         );
       case 'daily_updates':
@@ -633,11 +719,13 @@ export function App() {
           <DailyUpdatesPage
             team={activeTeam}
             uid={state.uid}
+            currentUserName={state.currentUserName}
             isPrivileged={state.isPrivileged}
             dailyUpdates={state.dailyUpdates}
             myTodayUpdate={state.myTodayUpdate}
             members={state.members}
             onOpenLogModal={(existing) => setDailyModalState({ open: true, existing })}
+            onShowToast={state.showToast}
           />
         );
       case 'team':
@@ -664,8 +752,12 @@ export function App() {
             teams={state.teams}
             uid={state.uid}
             currentUserName={state.currentUserName}
+            isOwner={state.isOwner}
             isPrivileged={state.isPrivileged}
             members={state.members}
+            tasks={state.tasks}
+            announcements={state.announcements}
+            sharedFiles={state.sharedFiles}
             invitations={state.invitations}
             joinRequests={state.joinRequests}
             activityLogs={state.activityLogs}
@@ -675,6 +767,11 @@ export function App() {
             onOpenJoinByToken={() => setJoinTokenOpen(true)}
             onOpenInviteMember={() => setInviteMemberOpen(true)}
             onViewPortfolio={openMemberPortfolio}
+            onWorkspaceDeleted={(nextTeamId) => {
+              void state.selectWorkspace(nextTeamId || '');
+              setSelectedTaskId(null);
+              setActiveSection('dashboard');
+            }}
             onShowToast={state.showToast}
           />
         );
@@ -682,6 +779,7 @@ export function App() {
         return (
           <ReportsPage
             team={activeTeam}
+            uid={state.uid}
             currentUserName={state.currentUserName}
             isPrivileged={state.isPrivileged}
             members={state.members}
@@ -707,6 +805,7 @@ export function App() {
         return (
           <NotificationsPage
             teamId={activeTeam.id}
+            isPrivileged={state.isPrivileged}
             notifications={state.notifications}
             onNavigate={navigateTo}
             onOpenScheduledTasks={openScheduledTasks}
@@ -792,6 +891,12 @@ export function App() {
                 10,
                 calculateMaxPoints(payload.scheduledPublishAtMillis, expectedDeadline) || 100
               );
+              const finalScheduledMaxPoints =
+                payload.maxPointsOverride !== undefined &&
+                payload.maxPointsOverride !== null &&
+                payload.maxPointsOverride > 0
+                  ? payload.maxPointsOverride
+                  : computedMaxPoints;
               await createScheduledTask(activeTeam.id, {
                 title: payload.title,
                 description: payload.description,
@@ -810,7 +915,7 @@ export function App() {
                 scheduledPublishTime: payload.scheduledPublishTime,
                 timezone: 'Asia/Kolkata',
                 estimatedHours: payload.estimatedHours,
-                maxPoints: computedMaxPoints,
+                maxPoints: finalScheduledMaxPoints,
                 dueDurationHours: durationHrs,
                 dueDate: payload.dueDate,
                 dueTime: payload.dueTime,
@@ -827,7 +932,7 @@ export function App() {
                 ...payload,
                 createdByName: state.currentUserName,
               });
-              state.showToast('Task created & assigned!', 'success');
+              state.showToast('Task created successfully!', 'success');
             }
           }}
         />
@@ -994,7 +1099,7 @@ export function App() {
           <kbd className="rounded bg-[#C8DE75] text-[#171717] px-1.5 py-0.5 text-[11px] font-extrabold">
             G
           </kbd>
-          <span>Press D Dashboard · T Tasks · W Workspace · R Reports · ? Help</span>
+          <span>Press D Dashboard · T Tasks · P Preview · W Workspace · R Reports · ? Help</span>
         </div>
       )}
 

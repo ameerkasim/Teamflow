@@ -18,6 +18,7 @@ import {
   type Announcement,
   type ApprovalHistory,
   type DailyUpdate,
+  type PointAdjustment,
   type PointTransaction,
   type ScheduledTask,
   type TaskItem,
@@ -26,19 +27,19 @@ import {
   type WorkspaceJoinRequest,
 } from '../types/models';
 import {
-  computeLast30DaysProductivity,
   computeLeaderboard,
   computeTeamAnalytics,
+  effectiveTaskPriority,
   formatPoints,
 } from '../utils/analyticsAndPoints';
 import { isTaskOverdue, todayDate } from '../utils/istTime';
 import {
   AnnouncementPriorityBadge,
   MemberAvatarBadge,
-  TaskPriorityBadge,
+  PillBadge,
   TaskStatusBadge,
 } from '../components/Badges';
-import { TaskStatusDistributionChart, ThirtyDayProductivityBarChart } from '../components/Charts';
+import { TaskStatusBarChart } from '../components/Charts';
 import { type NavSectionId } from '../components/Layout';
 import { ScheduledTaskReminderBanner } from '../components/ScheduledTaskReminderBanner';
 import { checkAndSendAdminRemindersForDueScheduledTasks } from '../services/taskService';
@@ -56,6 +57,7 @@ interface DashboardPageProps {
   announcements: Announcement[];
   approvalHistory: ApprovalHistory[];
   pointTransactions: PointTransaction[];
+  pointAdjustments?: PointAdjustment[];
   joinRequests: WorkspaceJoinRequest[];
   onNavigate: (section: NavSectionId) => void;
   onOpenScheduledTasks?: () => void;
@@ -77,6 +79,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   myTodayUpdate,
   announcements,
   pointTransactions,
+  pointAdjustments = [],
   joinRequests,
   onNavigate,
   onOpenScheduledTasks,
@@ -101,10 +104,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   }, [scheduledTasks]);
 
   const analytics = useMemo(() => computeTeamAnalytics(members, tasks), [members, tasks]);
-  const summary30 = useMemo(() => computeLast30DaysProductivity(tasks, 30), [tasks]);
   const leaderboard = useMemo(
-    () => computeLeaderboard('LIFETIME', pointTransactions, members, activeTeam),
-    [pointTransactions, members, activeTeam]
+    () =>
+      computeLeaderboard('LIFETIME', pointTransactions, members, activeTeam, Date.now(), pointAdjustments),
+    [pointTransactions, members, activeTeam, pointAdjustments]
   );
 
   const visibleTasks = useMemo(() => {
@@ -118,7 +121,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         .filter(
           (t) =>
             isTaskOverdue(t) ||
-            t.priority === 'URGENT' ||
+            effectiveTaskPriority(t).effectivePriority === 'URGENT' ||
             parseTaskStatus(t.status) === 'BLOCKED' ||
             parseTaskStatus(t.status) === 'REJECTED'
         )
@@ -355,15 +358,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <div className="xl:col-span-7">
-          <ThirtyDayProductivityBarChart summary={summary30} />
-        </div>
-        <div className="xl:col-span-5">
-          <TaskStatusDistributionChart analytics={analytics} />
-        </div>
-      </div>
+      {/* Task Status Vertical Bar Chart */}
+      <TaskStatusBarChart tasks={tasks} memberUid={isPrivileged ? null : uid} />
 
       {/* Attention / Announcements / Top Leaderboard Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
@@ -397,7 +393,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-[#171717] truncate">{task.title}</span>
-                    <TaskPriorityBadge priority={task.priority} />
+                    <PillBadge label={task.category} bgClass="bg-white" textClass="text-[#525252]" />
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-[#777777]">
                     <span>

@@ -17,6 +17,9 @@ private val Context.teamFlowDataStore: DataStore<Preferences> by preferencesData
 
 class WorkspacePreferences(private val context: Context) {
     private val appContext = context.applicationContext
+    private val fastPrefs by lazy {
+        appContext.getSharedPreferences(FAST_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private fun activeTeamKey(uid: String) = stringPreferencesKey("active_team_id_$uid")
     private fun appDownloadUrlKey(teamId: String) = stringPreferencesKey("app_download_url_$teamId")
@@ -79,8 +82,19 @@ class WorkspacePreferences(private val context: Context) {
         return appContext.teamFlowDataStore.data.firstOrNull()?.get(key) ?: true
     }
 
+    fun isNotificationsEnabledFast(uid: String): Boolean {
+        if (uid.isBlank()) return true
+        return fastPrefs.getBoolean("$FAST_KEY_NOTIF_PREFIX$uid", true)
+    }
+
+    fun saveNotificationsEnabledFast(uid: String, enabled: Boolean) {
+        if (uid.isBlank()) return
+        fastPrefs.edit().putBoolean("$FAST_KEY_NOTIF_PREFIX$uid", enabled).apply()
+    }
+
     suspend fun saveNotificationsEnabled(uid: String, enabled: Boolean) {
         if (uid.isBlank()) return
+        saveNotificationsEnabledFast(uid, enabled)
         val key = notificationsEnabledKey(uid)
         appContext.teamFlowDataStore.edit { prefs ->
             prefs[key] = enabled
@@ -117,5 +131,30 @@ class WorkspacePreferences(private val context: Context) {
                 prefs[key] = tokenHash
             }
         }
+    }
+
+    fun savePendingFcmToken(token: String?) {
+        val clean = token?.trim().orEmpty()
+        if (clean.length < 10) {
+            fastPrefs.edit().remove(FAST_KEY_PENDING_TOKEN).apply()
+        } else {
+            fastPrefs.edit().putString(FAST_KEY_PENDING_TOKEN, clean).apply()
+        }
+    }
+
+    fun getPendingFcmToken(): String? {
+        return fastPrefs.getString(FAST_KEY_PENDING_TOKEN, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun consumePendingFcmToken(): String? {
+        val pending = getPendingFcmToken() ?: return null
+        fastPrefs.edit().remove(FAST_KEY_PENDING_TOKEN).apply()
+        return pending
+    }
+
+    companion object {
+        private const val FAST_PREFS_NAME = "teamflow_fast_notif_prefs"
+        private const val FAST_KEY_NOTIF_PREFIX = "notifications_enabled_"
+        private const val FAST_KEY_PENDING_TOKEN = "pending_fcm_token"
     }
 }

@@ -9,10 +9,19 @@ import {
   type TaskSubmission,
   type Team,
 } from '../types/models';
-import { fetchSubmissionsForTask, reviewSubmission } from '../services/taskService';
-import { formatPoints } from '../utils/analyticsAndPoints';
+import {
+  fetchSubmissionsForTask,
+  reviewSubmission,
+  saveSubmissionObtainedMarks,
+} from '../services/taskService';
+import {
+  effectiveMaxPoints,
+  effectiveTaskPriority,
+  formatObtainedOverTotal,
+  formatPoints,
+} from '../utils/analyticsAndPoints';
 import { formatMillisIst, formatTimestamp } from '../utils/istTime';
-import { ReviewStatusBadge } from '../components/Badges';
+import { ReviewStatusBadge, TaskPriorityBadge } from '../components/Badges';
 import { ReviewSubmissionModal } from '../components/TaskModals';
 
 interface ApprovalsPageProps {
@@ -53,27 +62,47 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
     [tasks]
   );
 
-  const loadQueue = async () => {
+  const submittedTasksKey = useMemo(
+    () => submittedTasks.map((t) => `${t.id}:${t.updatedAt}`).join('|'),
+    [submittedTasks]
+  );
+
+  const loadQueue = async (isCancelled?: () => boolean) => {
     setLoading(true);
     try {
-      const entries: PendingQueueEntry[] = [];
-      for (const task of submittedTasks) {
-        const subs = await fetchSubmissionsForTask(team.id, task.id, team.adminUid, isPrivileged, uid);
-        subs
-          .filter((s) => s.reviewStatus === 'PENDING')
-          .forEach((submission) => entries.push({ task, submission }));
-      }
-      setQueue(entries);
+      const perTaskEntries = await Promise.all(
+        submittedTasks.map(async (task) => {
+          const subs = await fetchSubmissionsForTask(
+            team.id,
+            task.id,
+            team.adminUid,
+            isPrivileged,
+            uid
+          );
+          return subs
+            .filter((s) => s.reviewStatus === 'PENDING')
+            .map((submission) => ({ task, submission }));
+        })
+      );
+      if (isCancelled && isCancelled()) return;
+      setQueue(perTaskEntries.flat());
     } catch (err: unknown) {
+      if (isCancelled && isCancelled()) return;
       onShowToast(err instanceof Error ? err.message : 'Failed to load approval queue.', 'error');
     } finally {
-      setLoading(false);
+      if (!isCancelled || !isCancelled()) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    void loadQueue();
-  }, [team.id, submittedTasks.map((t) => `${t.id}:${t.updatedAt}`).join('|')]);
+    let cancelled = false;
+    void loadQueue(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [team.id, team.adminUid, isPrivileged, uid, submittedTasksKey]);
 
   const handleReviewDecision = async (payload: {
     decision: SubmissionReviewStatus;
@@ -93,6 +122,25 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
       team,
     });
     onShowToast(`Submission ${payload.decision.toLowerCase()}.`, 'success');
+    await loadQueue();
+  };
+
+  const handleSaveMarks = async (obtainedMarks: number) => {
+    if (!activeReview) return;
+    const saved = await saveSubmissionObtainedMarks({
+      team,
+      task: activeReview.task,
+      submission: activeReview.submission,
+      obtainedMarks,
+      actorName: currentUserName,
+    });
+    setActiveReview((prev) =>
+      prev ? { ...prev, submission: { ...prev.submission, obtainedMarks: saved } } : prev
+    );
+    onShowToast(
+      `Saved obtained marks: ${formatObtainedOverTotal(saved, effectiveMaxPoints(activeReview.task))} (Pending).`,
+      'success'
+    );
     await loadQueue();
   };
 
@@ -133,7 +181,7 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
           </button>
           <button
             type="button"
-            onClick={loadQueue}
+            onClick={() => void loadQueue()}
             className="h-9 w-9 rounded-2xl border border-[#EBE7E5] flex items-center justify-center text-[#525252] hover:bg-[#F7F4F3]"
             title="Refresh queue"
           >
@@ -168,9 +216,24 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
                         {submission.memberName} • Rev #{submission.revisionNumber}
                       </span>
                       <ReviewStatusBadge status={submission.reviewStatus} />
+                      {(() => {
+                        const pr = effectiveTaskPriority(task);
+                        return (
+                          <TaskPriorityBadge
+                            priority={pr.effectivePriority}
+                            escalated={pr.escalated}
+                            reason={pr.escalationReason}
+                          />
+                        );
+                      })()}
                       <span className="inline-flex items-center gap-1 rounded-full bg-[#E6D9F5] text-[#5B21B6] px-2.5 py-0.5 text-[11px] font-bold">
                         <Sparkles className="h-3 w-3" /> Auto {formatPoints(submission.autoCalculatedPoints)}
                       </span>
+                      {submission.obtainedMarks != null && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#ECF7D4] text-[#3F6212] px-2.5 py-0.5 text-[11px] font-bold">
+                          Marks: {formatObtainedOverTotal(submission.obtainedMarks, effectiveMaxPoints(task))}
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-base font-bold text-[#171717]">{task.title}</h3>
                     <p className="text-sm text-[#525252]">{submission.workCompleted}</p>
@@ -265,6 +328,7 @@ export const ApprovalsPage: React.FC<ApprovalsPageProps> = ({
           task={activeReview.task}
           submission={activeReview.submission}
           onClose={() => setActiveReview(null)}
+          onSaveObtainedMarks={handleSaveMarks}
           onReview={handleReviewDecision}
           onShowToast={onShowToast}
         />

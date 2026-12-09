@@ -341,4 +341,61 @@ class TeamFlowInviteAndWorkspaceTest {
             TeamRepository.buildPersonalWorkspaceName(null, null)
         )
     }
+
+    @Test
+    fun `qr scanner helper decodes transparent png, tall padded phone screenshot, tiny qr, and rejects invalid formats`() {
+        val rawToken = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        val webInvite = "https://gen-lang-client-0654512471.web.app/invite?token=$rawToken"
+
+        // 1. Transparent PNG background (dark modules on alpha=0 transparent pixels)
+        val transparentQr = com.example.util.QrCodeGenerator.generateQrBitmap(
+            content = webInvite,
+            sizePx = 320,
+            darkColor = android.graphics.Color.BLACK,
+            lightColor = android.graphics.Color.TRANSPARENT
+        )!!
+        val transparentResult = com.example.util.QrCodeScannerHelper.decodeTeamFlowInviteFromBitmap(transparentQr)
+        assertTrue("Transparent PNG QR should decode cleanly", transparentResult.isSuccess)
+        assertEquals(rawToken, transparentResult.getOrNull())
+
+        // 2. Tall 1080x2200 phone screenshot with dark UI chrome and an inner QR card in upper-middle half
+        val screenshot = android.graphics.Bitmap.createBitmap(1080, 2200, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(screenshot)
+        canvas.drawColor(android.graphics.Color.rgb(244, 242, 240))
+        val headerPaint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(23, 23, 23) }
+        canvas.drawRect(0f, 0f, 1080f, 160f, headerPaint)
+        val embeddedQr = com.example.util.QrCodeGenerator.generateQrBitmap(
+            content = InviteTokenHelper.buildDeepLinkUrl(rawToken),
+            sizePx = 420
+        )!!
+        canvas.drawBitmap(embeddedQr, 330f, 480f, null)
+
+        val screenshotResult = com.example.util.QrCodeScannerHelper.decodeTeamFlowInviteFromBitmap(screenshot)
+        assertTrue("Tall padded mobile screenshot should decode cleanly", screenshotResult.isSuccess)
+        assertEquals(rawToken, screenshotResult.getOrNull())
+
+        // 3. Tiny low-res QR (110x110) upscaled cleanly
+        val tinyQr = com.example.util.QrCodeGenerator.generateQrBitmap(webInvite, sizePx = 110)!!
+        val tinyResult = com.example.util.QrCodeScannerHelper.decodeTeamFlowInviteFromBitmap(tinyQr)
+        assertTrue("Small QR thumbnail should upscale and decode", tinyResult.isSuccess)
+        assertEquals(rawToken, tinyResult.getOrNull())
+
+        // 4. Magic-byte format sniffing for JPEG/PNG/WEBP vs unknown
+        assertEquals(
+            com.example.util.QrCodeScannerHelper.DetectedImageFormat.JPEG,
+            com.example.util.QrCodeScannerHelper.sniffImageFormat(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()))
+        )
+        assertEquals(
+            com.example.util.QrCodeScannerHelper.DetectedImageFormat.PNG,
+            com.example.util.QrCodeScannerHelper.sniffImageFormat(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        )
+        assertEquals(
+            com.example.util.QrCodeScannerHelper.DetectedImageFormat.WEBP,
+            com.example.util.QrCodeScannerHelper.sniffImageFormat("RIFF0000WEBP".toByteArray())
+        )
+        assertEquals(
+            com.example.util.QrCodeScannerHelper.DetectedImageFormat.UNKNOWN,
+            com.example.util.QrCodeScannerHelper.sniffImageFormat("%PDF-1.7".toByteArray())
+        )
+    }
 }

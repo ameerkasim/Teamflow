@@ -34,11 +34,17 @@ import androidx.compose.material.icons.outlined.AddBusiness
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Apartment
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,23 +84,26 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatus
 import com.example.data.model.JoinRequestStatus
 import com.example.data.model.MemberRole
+import com.example.data.model.TaskAttachment
 import com.example.data.model.Team
 import com.example.data.model.TeamInvitation
 import com.example.data.model.TeamMember
 import com.example.data.model.WorkspaceJoinRequest
+import com.example.data.model.WorkspaceSharedFile
+import com.example.data.model.WorkspaceType
 import com.example.data.repository.GeneratedInvitationResult
+import com.example.ui.components.AttachmentPreviewDialog
 import com.example.ui.components.ConfirmationDialog
 import com.example.ui.components.InspectMemberPortfolioDialog
 import com.example.ui.components.InviteMemberDialog
 import com.example.ui.components.JoinRequestItemCard
 import com.example.ui.components.JoinRequestsActivityLogCard
-import com.example.ui.components.JoinRequestsExportCsvDialog
-import com.example.ui.components.JoinRequestsExportSectionCard
 import com.example.ui.components.JoinRequestsStatusVisualizerCard
 import com.example.ui.components.LegacyInvitationHistoryCard
 import com.example.ui.components.LegacyInvitationHistoryHeader
 import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
+import com.example.ui.components.PreviewableFile
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShareableWorkspaceInviteCard
 import com.example.ui.components.TeamFlowButtonShape
@@ -102,6 +111,7 @@ import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
 import com.example.ui.components.WorkspaceInviteQrDialog
 import com.example.ui.components.WorkspaceMemberCard
+import com.example.ui.components.WorkspaceTypeBadge
 import com.example.ui.theme.PrimaryBlack
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
@@ -118,9 +128,10 @@ import com.example.ui.theme.SoftOrangeText
 import com.example.ui.theme.SoftPeach
 import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
+import com.example.util.AttachmentHelper
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
-import com.example.util.JoinRequestsCsvExporter
+import com.example.util.PreparedAttachment
 
 @Composable
 fun WorkspaceScreen(
@@ -134,7 +145,7 @@ fun WorkspaceScreen(
     initialTab: Int = 0,
     onSelectTeam: (String) -> Unit = {},
     onAcceptInvite: (Team) -> Unit = {},
-    onCreateWorkspace: (name: String, description: String?, weeklyTargetHours: Long) -> Unit = { _, _, _ -> },
+    onCreateWorkspace: (name: String, description: String?, weeklyTargetHours: Long, workspaceType: WorkspaceType) -> Unit = { _, _, _, _ -> },
     onJoinByToken: (String) -> Unit = {},
     onUpdateTeamSettings: (
         team: Team,
@@ -142,8 +153,12 @@ fun WorkspaceScreen(
         description: String?,
         timezone: String,
         weeklyTargetHours: Long,
-        allowSelfRevision: Boolean
-    ) -> Unit = { _, _, _, _, _, _ -> },
+        allowSelfRevision: Boolean,
+        workspaceType: WorkspaceType
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteWorkspace: (Team) -> Unit = {},
+    onUploadSharedFile: (PreparedAttachment, String?) -> Unit = { _, _ -> },
+    onDeleteSharedFile: (WorkspaceSharedFile) -> Unit = {},
     onSaveAppDownloadUrl: (String) -> Unit = {},
     onGenerateInvite: (name: String, email: String, role: MemberRole, expiresInDays: Long) -> Unit = { _, _, _, _ -> },
     onClearGeneratedInvite: () -> Unit = {},
@@ -164,9 +179,10 @@ fun WorkspaceScreen(
     val context = LocalContext.current
     val team = bundle.team
     var selectedTab by rememberSaveable(team.id, bundle.isAdmin) {
-        mutableIntStateOf(if (bundle.isAdmin) initialTab.coerceIn(0, 3) else initialTab.coerceIn(0, 1))
+        val mappedInitial = if (bundle.isAdmin && initialTab >= 2) initialTab + 1 else initialTab
+        mutableIntStateOf(if (bundle.isAdmin) mappedInitial.coerceIn(0, 4) else initialTab.coerceIn(0, 2))
     }
-    if (!bundle.isAdmin && selectedTab > 1) {
+    if (!bundle.isAdmin && selectedTab > 2) {
         selectedTab = 0
     }
 
@@ -176,8 +192,8 @@ fun WorkspaceScreen(
     var showAuditLogsDialog by remember { mutableStateOf(false) }
     var showInviteDialog by remember { mutableStateOf(false) }
     var showQrCodeDialog by remember { mutableStateOf(false) }
-    var showCsvExportDialog by remember { mutableStateOf(false) }
-    var pendingCsvContentForSave by remember { mutableStateOf("") }
+    var previewingSharedFile by remember { mutableStateOf<PreviewableFile?>(null) }
+    var confirmingDeleteSharedFile by remember { mutableStateOf<WorkspaceSharedFile?>(null) }
 
     var inspectingMember by remember { mutableStateOf<TeamMember?>(null) }
     var confirmingStatusChange by remember { mutableStateOf<Pair<TeamMember, AccountStatus>?>(null) }
@@ -188,20 +204,26 @@ fun WorkspaceScreen(
     var confirmingRevokeShareableTokenHash by remember { mutableStateOf<String?>(null) }
     var confirmingDeleteInvite by remember { mutableStateOf<TeamInvitation?>(null) }
     var confirmingClearHistory by remember { mutableStateOf(false) }
+    var confirmingDeleteWorkspace by rememberSaveable(team.id) { mutableStateOf(false) }
 
-    val csvCreateDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        if (uri != null) {
-            val res = JoinRequestsCsvExporter.writeCsvToUri(
-                context = context,
-                uri = uri,
-                csvContent = pendingCsvContentForSave
-            )
-            onNotifyMessage(
-                if (res.isSuccess) "Join requests CSV exported successfully"
-                else res.exceptionOrNull()?.localizedMessage ?: "Failed to save join requests CSV"
-            )
+    val sharedFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            var uploadedCount = 0
+            uris.take(5).forEach { uri ->
+                AttachmentHelper.prepareFromUri(context, uri)
+                    .onSuccess { prepared ->
+                        onUploadSharedFile(prepared, null)
+                        uploadedCount += 1
+                    }
+                    .onFailure { err ->
+                        onNotifyMessage(err.localizedMessage ?: "Unsupported file selected")
+                    }
+            }
+            if (uploadedCount > 0) {
+                onNotifyMessage("Uploading $uploadedCount shared file(s)…")
+            }
         }
     }
 
@@ -291,6 +313,7 @@ fun WorkspaceScreen(
                 selectedTab = selectedTab,
                 isAdmin = bundle.isAdmin,
                 memberCount = bundle.members.size,
+                sharedFilesCount = bundle.sharedFiles.size,
                 pendingJoinRequestsCount = bundle.pendingJoinRequestsCount,
                 hasActiveInviteUrl = activeShareableUrl != null,
                 onSelectTab = { selectedTab = it }
@@ -332,7 +355,7 @@ fun WorkspaceScreen(
                             JoinRequestsStatusVisualizerCard(
                                 joinRequests = sortedJoinRequests,
                                 title = "Pending Join Requests",
-                                onOpenWaitingList = { selectedTab = 2 },
+                                onOpenWaitingList = { selectedTab = 3 },
                                 modifier = Modifier.widthIn(max = 820.dp)
                             )
                         }
@@ -390,7 +413,85 @@ fun WorkspaceScreen(
                 }
             }
 
-            2 -> if (bundle.isAdmin) {
+            2 -> {
+                item {
+                    WorkspaceSharedFilesHeaderCard(
+                        team = team,
+                        fileCount = bundle.sharedFiles.size,
+                        canUpload = bundle.isAdmin,
+                        isBusy = isBusy,
+                        onUploadClick = {
+                            sharedFilePickerLauncher.launch(AttachmentHelper.SUPPORTED_OPEN_DOCUMENT_MIME_TYPES)
+                        }
+                    )
+                }
+
+                if (bundle.sharedFiles.isEmpty()) {
+                    item {
+                        TeamFlowEmptyState(
+                            title = "No Shared Files Yet",
+                            subtitle = if (bundle.isAdmin) {
+                                "Upload study guides, circulars, spreadsheets, or documents for ${team.name} members."
+                            } else {
+                                "Shared workspace documents uploaded by your Admin will appear here."
+                            },
+                            actionLabel = if (bundle.isAdmin) "Upload Shared Files" else null,
+                            onAction = if (bundle.isAdmin) {
+                                { sharedFilePickerLauncher.launch(AttachmentHelper.SUPPORTED_OPEN_DOCUMENT_MIME_TYPES) }
+                            } else null,
+                            modifier = Modifier.widthIn(max = 820.dp)
+                        )
+                    }
+                } else {
+                    items(bundle.sharedFiles, key = { it.id }) { sharedFile ->
+                        WorkspaceSharedFileCard(
+                            sharedFile = sharedFile,
+                            canDelete = bundle.isAdmin,
+                            onPreview = {
+                                previewingSharedFile = PreviewableFile(
+                                    fileName = sharedFile.fileName,
+                                    mimeType = sharedFile.mimeType,
+                                    sizeBytes = sharedFile.sizeBytes,
+                                    downloadUrl = sharedFile.downloadUrl
+                                )
+                            },
+                            onOpenExternal = {
+                                val res = AttachmentHelper.openOrShareAttachment(
+                                    context = context,
+                                    attachment = TaskAttachment(
+                                        fileName = sharedFile.fileName,
+                                        mimeType = sharedFile.mimeType,
+                                        sizeBytes = sharedFile.sizeBytes,
+                                        downloadUrl = sharedFile.downloadUrl
+                                    ),
+                                    shareOnly = false
+                                )
+                                if (res.isFailure) {
+                                    onNotifyMessage(res.exceptionOrNull()?.localizedMessage ?: "Unable to open file")
+                                }
+                            },
+                            onShare = {
+                                val res = AttachmentHelper.openOrShareAttachment(
+                                    context = context,
+                                    attachment = TaskAttachment(
+                                        fileName = sharedFile.fileName,
+                                        mimeType = sharedFile.mimeType,
+                                        sizeBytes = sharedFile.sizeBytes,
+                                        downloadUrl = sharedFile.downloadUrl
+                                    ),
+                                    shareOnly = true
+                                )
+                                if (res.isFailure) {
+                                    onNotifyMessage(res.exceptionOrNull()?.localizedMessage ?: "Unable to share file")
+                                }
+                            },
+                            onDelete = { confirmingDeleteSharedFile = sharedFile }
+                        )
+                    }
+                }
+            }
+
+            3 -> if (bundle.isAdmin) {
                 item {
                     ShareableWorkspaceInviteCard(
                         workspaceName = team.name,
@@ -414,13 +515,6 @@ fun WorkspaceScreen(
                         modifier = Modifier
                             .widthIn(max = 820.dp)
                             .testTag("workspace_join_requests_status_visualizer")
-                    )
-                }
-
-                item {
-                    JoinRequestsExportSectionCard(
-                        sortedJoinRequests = sortedJoinRequests,
-                        onOpenExportDialog = { showCsvExportDialog = true }
                     )
                 }
 
@@ -496,17 +590,27 @@ fun WorkspaceScreen(
                 }
             }
 
-            3 -> if (bundle.isAdmin) {
+            4 -> if (bundle.isAdmin) {
                 item {
                     WorkspaceSettingsFormCard(
                         team = team,
                         roleLabel = bundle.currentUserRole.label,
                         auditLogCount = bundle.activityLogs.size,
-                        onSaveSettings = { name, desc, tz, hrs, selfRev ->
-                            onUpdateTeamSettings(team, name, desc, tz, hrs, selfRev)
+                        isBusy = isBusy,
+                        onSaveSettings = { name, desc, tz, hrs, selfRev, wsType ->
+                            onUpdateTeamSettings(team, name, desc, tz, hrs, selfRev, wsType)
                         },
                         onOpenAuditLogs = { showAuditLogsDialog = true }
                     )
+                }
+                if (bundle.isOwner) {
+                    item {
+                        WorkspaceDangerZoneCard(
+                            workspaceName = team.name,
+                            isBusy = isBusy,
+                            onRequestDeleteWorkspace = { confirmingDeleteWorkspace = true }
+                        )
+                    }
                 }
             }
         }
@@ -522,18 +626,25 @@ fun WorkspaceScreen(
         )
     }
 
-    if (showCsvExportDialog) {
-        JoinRequestsExportCsvDialog(
-            workspaceName = team.name,
-            sortedJoinRequests = sortedJoinRequests,
-            filteredJoinRequests = filteredJoinRequests,
-            joinRequestStatusFilter = joinRequestStatusFilter,
-            onDismiss = { showCsvExportDialog = false },
-            onSaveCsvRequested = { csvContent, fileName ->
-                pendingCsvContentForSave = csvContent
-                csvCreateDocumentLauncher.launch(fileName)
+    previewingSharedFile?.let { file ->
+        AttachmentPreviewDialog(
+            file = file,
+            onDismiss = { previewingSharedFile = null },
+            onShowMessage = { msg, _ -> onNotifyMessage(msg) }
+        )
+    }
+
+    confirmingDeleteSharedFile?.let { file ->
+        ConfirmationDialog(
+            title = "Delete Shared File?",
+            message = "Remove '${file.fileName}' from ${team.name} Shared Files?",
+            confirmLabel = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteSharedFile(file)
+                confirmingDeleteSharedFile = null
             },
-            onNotifyMessage = onNotifyMessage
+            onDismiss = { confirmingDeleteSharedFile = null }
         )
     }
 
@@ -567,9 +678,9 @@ fun WorkspaceScreen(
     if (showCreateWorkspaceDialog) {
         CreateWorkspaceDialog(
             onDismiss = { showCreateWorkspaceDialog = false },
-            onCreate = { name, desc, hrs ->
+            onCreate = { name, desc, hrs, wsType ->
                 showCreateWorkspaceDialog = false
-                onCreateWorkspace(name, desc, hrs)
+                onCreateWorkspace(name, desc, hrs, wsType)
             }
         )
     }
@@ -702,6 +813,20 @@ fun WorkspaceScreen(
         )
     }
 
+    if (confirmingDeleteWorkspace && bundle.isOwner) {
+        ConfirmationDialog(
+            title = "Delete Workspace?",
+            message = "Are you sure you want to delete this workspace? This action may permanently remove its associated data and cannot be undone.",
+            confirmLabel = "Delete Workspace",
+            isDestructive = true,
+            onConfirm = {
+                confirmingDeleteWorkspace = false
+                onDeleteWorkspace(team)
+            },
+            onDismiss = { confirmingDeleteWorkspace = false }
+        )
+    }
+
     inspectingMember?.let { member ->
         InspectMemberPortfolioDialog(
             member = member,
@@ -800,11 +925,17 @@ private fun WorkspaceHeroOverviewCard(
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    PillBadge(
-                        text = bundle.currentUserRole.label.uppercase(),
-                        containerColor = roleBg,
-                        contentColor = roleFg
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        WorkspaceTypeBadge(team.parsedWorkspaceType)
+                        PillBadge(
+                            text = bundle.currentUserRole.label.uppercase(),
+                            containerColor = roleBg,
+                            contentColor = roleFg
+                        )
+                    }
                 }
             }
 
@@ -931,8 +1062,9 @@ private fun WorkspaceSectionTabsRow(
     selectedTab: Int,
     isAdmin: Boolean,
     memberCount: Int,
+    sharedFilesCount: Int,
     pendingJoinRequestsCount: Int,
-    hasActiveInviteUrl: Boolean,
+    @Suppress("UNUSED_PARAMETER") hasActiveInviteUrl: Boolean,
     onSelectTab: (Int) -> Unit
 ) {
     Row(
@@ -988,19 +1120,41 @@ private fun WorkspaceSectionTabsRow(
             modifier = Modifier.testTag("workspace_tab_members")
         )
 
+        FilterChip(
+            selected = selectedTab == 2,
+            onClick = { onSelectTab(2) },
+            label = {
+                Text(
+                    text = "Shared Files ($sharedFilesCount)",
+                    fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Medium
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = PrimaryBlack,
+                selectedLabelColor = PureWhite,
+                containerColor = PureWhite,
+                labelColor = PrimaryBlack
+            ),
+            border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selectedTab == 2,
+                borderColor = SoftBorder
+            ),
+            modifier = Modifier.testTag("workspace_tab_files")
+        )
+
         if (isAdmin) {
             FilterChip(
-                selected = selectedTab == 2,
-                onClick = { onSelectTab(2) },
+                selected = selectedTab == 3,
+                onClick = { onSelectTab(3) },
                 label = {
                     val labelText = when {
                         pendingJoinRequestsCount > 0 -> "Invites & Requests • $pendingJoinRequestsCount"
-                        hasActiveInviteUrl -> "Invites & Requests"
                         else -> "Invites & Requests"
                     }
                     Text(
                         text = labelText,
-                        fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Medium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
@@ -1011,19 +1165,19 @@ private fun WorkspaceSectionTabsRow(
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
-                    selected = selectedTab == 2,
-                    borderColor = if (pendingJoinRequestsCount > 0 && selectedTab != 2) SoftOrangeText.copy(alpha = 0.35f) else SoftBorder
+                    selected = selectedTab == 3,
+                    borderColor = if (pendingJoinRequestsCount > 0 && selectedTab != 3) SoftOrangeText.copy(alpha = 0.35f) else SoftBorder
                 ),
                 modifier = Modifier.testTag("workspace_tab_requests")
             )
 
             FilterChip(
-                selected = selectedTab == 3,
-                onClick = { onSelectTab(3) },
+                selected = selectedTab == 4,
+                onClick = { onSelectTab(4) },
                 label = {
                     Text(
                         text = "Workspace Settings",
-                        fontWeight = if (selectedTab == 3) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (selectedTab == 4) FontWeight.Bold else FontWeight.Medium
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
@@ -1034,11 +1188,179 @@ private fun WorkspaceSectionTabsRow(
                 ),
                 border = FilterChipDefaults.filterChipBorder(
                     enabled = true,
-                    selected = selectedTab == 3,
+                    selected = selectedTab == 4,
                     borderColor = SoftBorder
                 ),
                 modifier = Modifier.testTag("workspace_tab_settings")
             )
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSharedFilesHeaderCard(
+    team: Team,
+    fileCount: Int,
+    canUpload: Boolean,
+    isBusy: Boolean,
+    onUploadClick: () -> Unit
+) {
+    Card(
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        modifier = Modifier
+            .widthIn(max = 820.dp)
+            .fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = SoftLavenderText)
+                    Column {
+                        Text(
+                            text = "${team.name} • Shared Files ($fileCount)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
+                        )
+                        Text(
+                            text = "Supported: ${AttachmentHelper.SUPPORTED_FORMAT_LABEL}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryText
+                        )
+                    }
+                }
+                WorkspaceTypeBadge(team.parsedWorkspaceType)
+            }
+            if (canUpload) {
+                Button(
+                    onClick = onUploadClick,
+                    enabled = !isBusy,
+                    shape = TeamFlowButtonShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryBlack,
+                        contentColor = PureWhite
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("upload_workspace_shared_file_button")
+                ) {
+                    Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Upload Shared Files")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSharedFileCard(
+    sharedFile: WorkspaceSharedFile,
+    canDelete: Boolean,
+    onPreview: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        onClick = onPreview,
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftBorder),
+        modifier = Modifier
+            .widthIn(max = 820.dp)
+            .fillMaxWidth()
+            .testTag("shared_file_card_${sharedFile.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Description, contentDescription = null, tint = SoftLavenderText)
+                    Column {
+                        Text(
+                            text = sharedFile.fileName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${AttachmentHelper.formatSize(sharedFile.sizeBytes)} • By ${sharedFile.uploaderName.ifBlank { "Admin" }} • ${IstTime.formatTimestamp(sharedFile.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryText
+                        )
+                    }
+                }
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_shared_file_${sharedFile.id}")
+                    ) {
+                        Icon(Icons.Outlined.Delete, contentDescription = "Delete shared file", tint = SoftRedText)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onPreview,
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftBorder),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Preview")
+                }
+                OutlinedButton(
+                    onClick = onOpenExternal,
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftBorder),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Open")
+                }
+                OutlinedButton(
+                    onClick = onShare,
+                    shape = TeamFlowButtonShape,
+                    border = BorderStroke(1.dp, SoftBorder),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share")
+                }
+            }
         }
     }
 }
@@ -1109,80 +1431,99 @@ private fun WorkspaceSwitcherSectionCard(
                 }
             }
 
-            teams.forEach { t ->
-                val isCurrent = t.id == currentTeamId
-                val userRole = t.roleFor(currentUserId)
-                val (rBg, rFg) = when (userRole) {
-                    MemberRole.OWNER -> SoftPeach to SoftOrangeText
-                    MemberRole.ADMIN -> SoftLavender to SoftLavenderText
-                    MemberRole.MEMBER -> SoftBlueContainer to SoftBlueText
-                }
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isCurrent) SoftLavender.copy(alpha = 0.45f) else SoftBackground
-                    ),
-                    border = BorderStroke(1.dp, if (isCurrent) PrimaryBlack else SoftBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("workspace_card_${t.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val collegeTeams = teams.filter { it.parsedWorkspaceType == WorkspaceType.COLLEGE }
+            val classTeams = teams.filter { it.parsedWorkspaceType == WorkspaceType.CLASS }
+            val groupedSections = listOf(
+                "College Workspaces (${collegeTeams.size})" to collegeTeams,
+                "Class Workspaces (${classTeams.size})" to classTeams
+            )
+
+            groupedSections.forEach { (sectionTitle, sectionTeams) ->
+                if (sectionTeams.isNotEmpty()) {
+                    Text(
+                        text = sectionTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = SoftLavenderText
+                    )
+                    sectionTeams.forEach { t ->
+                        val isCurrent = t.id == currentTeamId
+                        val userRole = t.roleFor(currentUserId)
+                        val (rBg, rFg) = when (userRole) {
+                            MemberRole.OWNER -> SoftPeach to SoftOrangeText
+                            MemberRole.ADMIN -> SoftLavender to SoftLavenderText
+                            MemberRole.MEMBER -> SoftBlueContainer to SoftBlueText
+                        }
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isCurrent) SoftLavender.copy(alpha = 0.45f) else SoftBackground
+                            ),
+                            border = BorderStroke(1.dp, if (isCurrent) PrimaryBlack else SoftBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("workspace_card_${t.id}")
+                        ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = t.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PrimaryBlack,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                PillBadge(
-                                    text = userRole.label,
-                                    containerColor = rBg,
-                                    contentColor = rFg
-                                )
-                            }
-                            t.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                Text(
-                                    text = desc,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SecondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = "${t.memberUids.size} members • ${t.weeklyTargetHours}h/wk • ${t.timezone}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SecondaryText
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        if (isCurrent) {
-                            PillBadge("Active", PrimaryBlack, PureWhite)
-                        } else {
-                            OutlinedButton(
-                                onClick = { onSelectTeam(t.id) },
-                                shape = TeamFlowButtonShape,
-                                border = BorderStroke(1.dp, SoftBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = PureWhite,
-                                    contentColor = PrimaryBlack
-                                ),
-                                modifier = Modifier.testTag("switch_workspace_${t.id}")
-                            ) {
-                                Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Switch")
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = t.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PrimaryBlack,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        WorkspaceTypeBadge(t.parsedWorkspaceType)
+                                        PillBadge(
+                                            text = userRole.label,
+                                            containerColor = rBg,
+                                            contentColor = rFg
+                                        )
+                                    }
+                                    t.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                        Text(
+                                            text = desc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SecondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "${t.memberUids.size} members • ${t.weeklyTargetHours}h/wk • ${t.timezone}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SecondaryText
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                if (isCurrent) {
+                                    PillBadge("Active", PrimaryBlack, PureWhite)
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onSelectTeam(t.id) },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = PureWhite,
+                                            contentColor = PrimaryBlack
+                                        ),
+                                        modifier = Modifier.testTag("switch_workspace_${t.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Switch")
+                                    }
+                                }
                             }
                         }
                     }
@@ -1224,12 +1565,14 @@ private fun WorkspaceSettingsFormCard(
     team: Team,
     roleLabel: String,
     auditLogCount: Int,
+    isBusy: Boolean = false,
     onSaveSettings: (
         name: String,
         description: String?,
         timezone: String,
         weeklyTargetHours: Long,
-        allowSelfRevision: Boolean
+        allowSelfRevision: Boolean,
+        workspaceType: WorkspaceType
     ) -> Unit,
     onOpenAuditLogs: () -> Unit
 ) {
@@ -1241,6 +1584,9 @@ private fun WorkspaceSettingsFormCard(
     }
     var allowSelfRevision by rememberSaveable(team.id, team.allowSelfRevision) {
         mutableStateOf(team.allowSelfRevision)
+    }
+    var selectedWorkspaceType by rememberSaveable(team.id, team.workspaceType) {
+        mutableStateOf(team.parsedWorkspaceType)
     }
     var settingsValidationError by remember { mutableStateOf<String?>(null) }
 
@@ -1274,6 +1620,17 @@ private fun WorkspaceSettingsFormCard(
                     fontWeight = FontWeight.Bold,
                     color = PrimaryBlack
                 )
+            }
+            Text("Workspace Type", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WorkspaceType.entries.forEach { wsType ->
+                    FilterChip(
+                        selected = selectedWorkspaceType == wsType,
+                        onClick = { selectedWorkspaceType = wsType },
+                        label = { Text(wsType.label) },
+                        modifier = Modifier.testTag("settings_workspace_type_${wsType.name.lowercase()}_chip")
+                    )
+                }
             }
             OutlinedTextField(
                 value = teamName,
@@ -1356,7 +1713,8 @@ private fun WorkspaceSettingsFormCard(
                                     teamDesc.trim().ifBlank { null },
                                     cleanTz,
                                     parsedHours,
-                                    allowSelfRevision
+                                    allowSelfRevision,
+                                    selectedWorkspaceType
                                 )
                             }
                         }
@@ -1390,13 +1748,68 @@ private fun WorkspaceSettingsFormCard(
 }
 
 @Composable
+private fun WorkspaceDangerZoneCard(
+    workspaceName: String,
+    isBusy: Boolean,
+    onRequestDeleteWorkspace: () -> Unit
+) {
+    Card(
+        shape = TeamFlowCardShape,
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, SoftRedText.copy(alpha = 0.28f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .widthIn(max = 820.dp)
+            .fillMaxWidth()
+            .testTag("workspace_danger_zone_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .background(SoftRedText.copy(alpha = 0.06f))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Danger Zone",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = SoftRedText
+            )
+            Text(
+                text = "Permanently deleting this workspace removes tasks, shared files, invitations, join requests, and team membership data for \"$workspaceName\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = SecondaryText
+            )
+            Button(
+                onClick = onRequestDeleteWorkspace,
+                enabled = !isBusy,
+                shape = TeamFlowButtonShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SoftRedText,
+                    contentColor = PureWhite
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("delete_workspace_button")
+            ) {
+                Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (isBusy) "Deleting Workspace…" else "Delete Workspace")
+            }
+        }
+    }
+}
+
+@Composable
 private fun CreateWorkspaceDialog(
     onDismiss: () -> Unit,
-    onCreate: (name: String, description: String?, weeklyTargetHours: Long) -> Unit
+    onCreate: (name: String, description: String?, weeklyTargetHours: Long, workspaceType: WorkspaceType) -> Unit
 ) {
     var newName by rememberSaveable { mutableStateOf("") }
     var newDesc by rememberSaveable { mutableStateOf("") }
     var newTarget by rememberSaveable { mutableStateOf("40") }
+    var selectedWorkspaceType by rememberSaveable { mutableStateOf(WorkspaceType.CLASS) }
     var createError by remember { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -1414,6 +1827,17 @@ private fun CreateWorkspaceDialog(
         title = { Text("Create Workspace", fontWeight = FontWeight.Bold, color = PrimaryBlack) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Workspace Type *", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = PrimaryBlack)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WorkspaceType.entries.forEach { wsType ->
+                        FilterChip(
+                            selected = selectedWorkspaceType == wsType,
+                            onClick = { selectedWorkspaceType = wsType },
+                            label = { Text(wsType.badgeLabel) },
+                            modifier = Modifier.testTag("workspace_type_${wsType.name.lowercase()}_chip")
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it; createError = null },
@@ -1456,7 +1880,7 @@ private fun CreateWorkspaceDialog(
                     when {
                         cleanName.length < 2 -> createError = "Enter a workspace name (at least 2 characters)."
                         hours == null || hours !in 1L..168L -> createError = "Weekly target hours must be between 1 and 168."
-                        else -> onCreate(cleanName, newDesc.trim().ifBlank { null }, hours)
+                        else -> onCreate(cleanName, newDesc.trim().ifBlank { null }, hours, selectedWorkspaceType)
                     }
                 },
                 shape = TeamFlowButtonShape,

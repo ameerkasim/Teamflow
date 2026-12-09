@@ -172,6 +172,7 @@ class WorkspaceDrawerNavigationTest {
                 AdminNavSection.TASKS,
                 AdminNavSection.TASK_CATEGORY,
                 AdminNavSection.APPROVALS,
+                AdminNavSection.WORK_PREVIEW,
                 AdminNavSection.LEADERBOARD,
                 AdminNavSection.UPDATES,
                 AdminNavSection.TEAM,
@@ -327,5 +328,73 @@ class WorkspaceDrawerNavigationTest {
         composeRule.onNodeWithText("Ameer Owner").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("change_role_$adminUid").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("toggle_member_status_$adminUid").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("workspace_danger_zone_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("delete_workspace_button").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `owner sees delete workspace danger zone and exact confirmation dialog while co-admin does not`() {
+        val ownerBundle = sampleBundle(isAdmin = true, isOwner = true)
+        var deletedTeamId: String? = null
+        composeRule.setContent {
+            TeamFlowTheme {
+                WorkspaceScreen(
+                    bundle = ownerBundle,
+                    currentUserId = ownerUid,
+                    teams = listOf(ownerBundle.team),
+                    pendingInvites = emptyList(),
+                    onDeleteWorkspace = { deletedTeamId = it.id }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("workspace_screen")
+            .performScrollToNode(hasTestTag("workspace_tab_settings"))
+        composeRule.onNodeWithTag("workspace_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("workspace_screen")
+            .performScrollToNode(hasTestTag("workspace_danger_zone_card"))
+        composeRule.onNodeWithTag("workspace_danger_zone_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("delete_workspace_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Delete Workspace?").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Are you sure you want to delete this workspace? This action may permanently remove its associated data and cannot be undone."
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag("confirmation_dialog_confirm").assertTextContains("Delete Workspace")
+        composeRule.onNodeWithTag("confirmation_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(teamId, deletedTeamId)
+    }
+
+    @Test
+    fun `co-admin sees workspace settings tab without owner delete workspace danger zone`() {
+        val coAdminBundle = sampleBundle(isAdmin = true, isOwner = false)
+        composeRule.setContent {
+            TeamFlowTheme {
+                WorkspaceScreen(
+                    bundle = coAdminBundle,
+                    currentUserId = adminUid,
+                    teams = listOf(coAdminBundle.team),
+                    pendingInvites = emptyList()
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("workspace_screen")
+            .performScrollToNode(hasTestTag("workspace_tab_settings"))
+        composeRule.onNodeWithTag("workspace_tab_settings").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("workspace_screen")
+            .performScrollToNode(hasTestTag("workspace_settings_card"))
+        composeRule.onNodeWithTag("save_workspace_settings_button").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("workspace_danger_zone_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("delete_workspace_button").fetchSemanticsNodes().size)
     }
 }

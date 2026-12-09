@@ -18,12 +18,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -32,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,10 +46,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.TeamMember
+import com.example.ui.components.LeaderboardAdjustmentDialog
 import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
 import com.example.ui.theme.AccentPurple
@@ -67,23 +74,33 @@ import com.example.ui.theme.SoftRedContainer
 import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.IstTime
+import com.example.util.LeaderboardEntry
 import com.example.util.LeaderboardPeriod
 import com.example.util.PointsCalculator
 
 @Composable
 fun LeaderboardScreen(
     bundle: WorkspaceDataBundle,
-    currentUserId: String
+    currentUserId: String,
+    onAdjustLeaderboardPoints: (TeamMember, Double, String) -> Unit = { _, _, _ -> }
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var adjustingTarget by remember { mutableStateOf<Pair<TeamMember, LeaderboardEntry>?>(null) }
     val period = LeaderboardPeriod.entries.getOrElse(selectedTab) { LeaderboardPeriod.LIFETIME }
 
-    val entries = remember(period, bundle.pointTransactions, bundle.members) {
+    val entries = remember(period, bundle.pointTransactions, bundle.members, bundle.pointAdjustments) {
         PointsCalculator.computeLeaderboard(
             period = period,
             transactions = bundle.pointTransactions,
-            members = bundle.members
+            members = bundle.members,
+            pointAdjustments = bundle.pointAdjustments
         )
+    }
+
+    val manualAdjustments = remember(bundle.pointAdjustments) {
+        bundle.pointAdjustments
+            .filter { it.adjustmentType == "LEADERBOARD_MANUAL" || it.taskId == "LEADERBOARD_MANUAL" }
+            .sortedByDescending { it.createdAt?.seconds ?: 0L }
     }
 
     Column(
@@ -185,6 +202,7 @@ fun LeaderboardScreen(
             } else {
                 items(entries, key = { it.memberUid }) { entry ->
                     val isCurrentUser = entry.memberUid == currentUserId
+                    val memberRecord = bundle.members.firstOrNull { it.uid == entry.memberUid }
                     val rankBg = when (entry.rank) {
                         1 -> SoftPeach
                         2 -> SoftPink
@@ -276,7 +294,76 @@ fun LeaderboardScreen(
                                         contentColor = if (entry.adjustmentDeltaTotal > 0) LimeGreenText else SoftRedText
                                     )
                                 }
+                                if (bundle.isAdmin && memberRecord != null) {
+                                    OutlinedButton(
+                                        onClick = { adjustingTarget = memberRecord to entry },
+                                        shape = TeamFlowButtonShape,
+                                        border = BorderStroke(1.dp, SoftBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("leaderboard_adjust_${entry.memberUid}")
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Adjust", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (manualAdjustments.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.size(4.dp))
+                    SectionHeader(
+                        title = "Manual Leaderboard Adjustments (${manualAdjustments.size})",
+                        subtitle = "Admin-audited bonus or penalty point entries",
+                        modifier = Modifier.widthIn(max = 820.dp)
+                    )
+                }
+                items(manualAdjustments.take(15), key = { it.id }) { adj ->
+                    val deltaVal = adj.deltaPoints ?: 0.0
+                    val deltaSign = if (deltaVal > 0.0) "+" else ""
+                    Card(
+                        shape = TeamFlowCardShape,
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, SoftBorder),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "${adj.memberName} • by ${adj.adjustedByName}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PrimaryBlack
+                                )
+                                Text(
+                                    adj.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SecondaryText
+                                )
+                                Text(
+                                    IstTime.formatTimestamp(adj.createdAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SecondaryText
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            PillBadge(
+                                text = "$deltaSign${PointsCalculator.round2(deltaVal)} pts",
+                                containerColor = if (deltaVal >= 0.0) SoftLimeContainer else SoftRedContainer,
+                                contentColor = if (deltaVal >= 0.0) LimeGreenText else SoftRedText
+                            )
                         }
                     }
                 }
@@ -347,6 +434,18 @@ fun LeaderboardScreen(
                 }
             }
         }
+    }
+
+    adjustingTarget?.let { (member, entry) ->
+        LeaderboardAdjustmentDialog(
+            member = member,
+            currentPoints = entry.totalPoints,
+            onDismiss = { adjustingTarget = null },
+            onConfirm = { delta, reason ->
+                onAdjustLeaderboardPoints(member, delta, reason)
+                adjustingTarget = null
+            }
+        )
     }
 }
 

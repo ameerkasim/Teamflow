@@ -1,7 +1,9 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Base64
 import com.example.R
+import com.example.data.firebase.FirebaseStorageHelper
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.firebase.unwrapFirestoreError
@@ -21,8 +23,12 @@ import com.example.data.model.TeamReport
 import com.example.data.model.UserProfile
 import com.example.data.model.JoinRequestStatus
 import com.example.data.model.WorkspaceJoinRequest
+import com.example.data.model.WorkspaceSharedFile
+import com.example.data.model.WorkspaceType
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
+import com.example.util.PreparedAttachment
+import java.io.File
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -318,12 +324,14 @@ class TeamRepository(
                     val memberRef = db.collection("teams").document(targetTeamId).collection("members").document(uid)
                     val memberSnap = memberRef.get().await()
                     if (memberSnap.exists() && memberSnap.getString("accountStatus") == AccountStatus.ACTIVE.name) {
-                        memberRef.update(
-                            mapOf(
-                                "displayName" to cleanName,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
+                        val memberUpdates = buildMap<String, Any> {
+                            put("displayName", cleanName)
+                            jobTitle?.trim()?.takeIf { it.isNotBlank() }?.let { put("jobTitle", it.take(80)) }
+                                ?: put("jobTitle", FieldValue.delete())
+                            put("skills", skills.map { it.trim() }.filter { it.isNotBlank() }.take(15))
+                            put("updatedAt", FieldValue.serverTimestamp())
+                        }
+                        memberRef.update(memberUpdates).await()
                     }
                 }
             }
@@ -401,7 +409,8 @@ class TeamRepository(
         weeklyTargetHours: Long,
         creatorName: String,
         creatorEmail: String,
-        creatorPhotoUrl: String?
+        creatorPhotoUrl: String?,
+        workspaceType: WorkspaceType = WorkspaceType.CLASS
     ): Result<String> {
         var path = "teams"
         return try {
@@ -417,6 +426,7 @@ class TeamRepository(
             val team = Team(
                 name = cleanName,
                 description = description?.trim()?.takeIf { it.isNotBlank() },
+                workspaceType = workspaceType.name,
                 timezone = "Asia/Kolkata",
                 adminUid = uid,
                 adminEmail = normalizedEmail,
@@ -597,12 +607,12 @@ class TeamRepository(
 
             val nowMillis = System.currentTimeMillis()
             val teamUpdates = buildMap<String, Any> {
-                put("memberUids", (team.memberUids + uid).distinct().take(25))
+                put("memberUids", (team.memberUids + uid).distinct().take(250))
                 if (canPromoteAdmin) {
-                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(25))
+                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(50))
                     put(
                         "pendingAdminEmails",
-                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(25)
+                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(50)
                     )
                 }
                 put("updatedAt", FieldValue.serverTimestamp())
@@ -767,12 +777,12 @@ class TeamRepository(
             val grantedRole = if (canPromoteAdmin) MemberRole.ADMIN else MemberRole.MEMBER
 
             val teamUpdates = buildMap<String, Any> {
-                put("memberUids", (team.memberUids + uid).distinct().take(25))
+                put("memberUids", (team.memberUids + uid).distinct().take(250))
                 if (canPromoteAdmin) {
-                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(25))
+                    put("adminUids", (team.effectiveAdminUids() + uid).distinct().take(50))
                     put(
                         "pendingAdminEmails",
-                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(25)
+                        team.pendingAdminEmails.filterNot { it.equals(cleanEmail, ignoreCase = true) }.take(50)
                     )
                 }
                 put("updatedAt", FieldValue.serverTimestamp())
@@ -974,10 +984,10 @@ class TeamRepository(
             }
 
             val updatedEmails = (team.memberEmails + cleanEmail).distinct()
-            require(updatedEmails.size <= 25) { "Workspace member limit (25) reached." }
+            require(updatedEmails.size <= 250) { "Workspace member limit (250) reached." }
 
             val updatedPendingAdmins = if (assignedRole == MemberRole.ADMIN) {
-                (team.pendingAdminEmails + cleanEmail).distinct().take(25)
+                (team.pendingAdminEmails + cleanEmail).distinct().take(50)
             } else {
                 team.pendingAdminEmails
             }
@@ -1415,8 +1425,8 @@ class TeamRepository(
             check(request.status == JoinRequestStatus.PENDING.name) { "Only pending join requests can be approved." }
 
             // Update team member arrays using latest Firestore team snapshot
-            val updatedMemberUids = (freshTeam.memberUids + request.applicantUid).distinct().take(25)
-            val updatedMemberEmails = (freshTeam.memberEmails + cleanEmail).distinct().take(25)
+            val updatedMemberUids = (freshTeam.memberUids + request.applicantUid).distinct().take(250)
+            val updatedMemberEmails = (freshTeam.memberEmails + cleanEmail).distinct().take(250)
             val teamUpdates = mapOf(
                 "memberUids" to updatedMemberUids,
                 "memberEmails" to updatedMemberEmails,
@@ -1564,11 +1574,11 @@ class TeamRepository(
             }
 
             val cleanEmail = invitation.email.trim().lowercase()
-            val updatedEmails = (team.memberEmails + cleanEmail).distinct().take(25)
+            val updatedEmails = (team.memberEmails + cleanEmail).distinct().take(250)
             val teamUpdates = buildMap<String, Any> {
                 put("memberEmails", updatedEmails)
                 if (invitation.parsedRole == MemberRole.ADMIN && team.isOwner(uid)) {
-                    put("pendingAdminEmails", (team.pendingAdminEmails + cleanEmail).distinct().take(25))
+                    put("pendingAdminEmails", (team.pendingAdminEmails + cleanEmail).distinct().take(50))
                 }
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -1846,9 +1856,9 @@ class TeamRepository(
 
         if (filteredMemberEmails != currentMemberEmails || filteredPendingAdmins != currentPendingAdmins) {
             val updates = buildMap<String, Any> {
-                put("memberEmails", filteredMemberEmails.distinct().take(25))
+                put("memberEmails", filteredMemberEmails.distinct().take(250))
                 if (currentPendingAdmins != filteredPendingAdmins) {
-                    put("pendingAdminEmails", filteredPendingAdmins.distinct().take(25))
+                    put("pendingAdminEmails", filteredPendingAdmins.distinct().take(50))
                 }
                 put("updatedAt", FieldValue.serverTimestamp())
             }
@@ -1872,7 +1882,7 @@ class TeamRepository(
 
             val teamRef = db.collection("teams").document(team.id)
             val updatedAdmins = if (newRole == MemberRole.ADMIN) {
-                (team.effectiveAdminUids() + member.uid).distinct().take(25)
+                (team.effectiveAdminUids() + member.uid).distinct().take(50)
             } else {
                 team.effectiveAdminUids().filter { it != member.uid }.ifEmpty { listOf(team.effectiveOwnerUid) }
             }
@@ -1940,7 +1950,7 @@ class TeamRepository(
             check(targetMember.uid != uid) { "Select another active member to transfer ownership to." }
             check(targetMember.parsedStatus == AccountStatus.ACTIVE) { "Ownership can only be transferred to an active member." }
 
-            val mergedAdmins = (team.effectiveAdminUids() + targetMember.uid + uid).distinct().take(25)
+            val mergedAdmins = (team.effectiveAdminUids() + targetMember.uid + uid).distinct().take(50)
             db.document(path).update(
                 mapOf(
                     "ownerUid" to targetMember.uid,
@@ -2028,10 +2038,10 @@ class TeamRepository(
                     ?.filterIsInstance<String>().orEmpty()
                 val currentEmails = (teamSnap.get("memberEmails") as? List<*>)
                     ?.filterIsInstance<String>().orEmpty()
-                val mergedUids = (currentUids + memberUid).distinct().take(25)
+                val mergedUids = (currentUids + memberUid).distinct().take(250)
                 val mergedEmails = if (!memberEmail.isNullOrBlank()) {
-                    (currentEmails + memberEmail).distinct().take(25)
-                } else currentEmails.distinct().take(25)
+                    (currentEmails + memberEmail).distinct().take(250)
+                } else currentEmails.distinct().take(250)
                 if (mergedUids != currentUids || mergedEmails != currentEmails) {
                     teamRef.update(
                         mapOf(
@@ -2274,7 +2284,8 @@ class TeamRepository(
         timezone: String,
         weeklyTargetHours: Long,
         allowSelfRevision: Boolean,
-        actorName: String
+        actorName: String,
+        workspaceType: WorkspaceType = team.parsedWorkspaceType
     ): Result<Unit> {
         val path = "teams/${team.id}"
         return try {
@@ -2287,6 +2298,7 @@ class TeamRepository(
                 put("name", cleanName)
                 description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(400)) }
                     ?: put("description", FieldValue.delete())
+                put("workspaceType", workspaceType.name)
                 put("timezone", timezone.trim().ifBlank { "Asia/Kolkata" }.take(60))
                 put("weeklyTargetHours", weeklyTargetHours.coerceIn(1L, 168L))
                 put("allowSelfRevision", allowSelfRevision)
@@ -2304,13 +2316,192 @@ class TeamRepository(
                 targetType = "TEAM",
                 targetId = team.id,
                 targetTitle = cleanName,
-                details = "Updated workspace settings (target ${weeklyTargetHours}h/week, timezone $timezone)"
+                details = "Updated workspace settings (${workspaceType.label}, target ${weeklyTargetHours}h/week, timezone $timezone)"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWorkspace(
+        team: Team,
+        actorName: String
+    ): Result<String?> {
+        val teamPath = "teams/${team.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isOwner(uid)) { "Only the Workspace Owner can permanently delete this workspace." }
+            val teamRef = db.collection("teams").document(team.id)
+
+            // 1. Delete shared files + Storage objects (must happen before /teams/{teamId} deletion)
+            try {
+                val sharedSnap = teamRef.collection("shared_files").get().await()
+                for (doc in sharedSnap.documents) {
+                    val storagePath = doc.getString("storagePath")
+                    val downloadUrl = doc.getString("downloadUrl").orEmpty()
+                    if (!storagePath.isNullOrBlank()) {
+                        FirebaseStorageHelper.deleteByStoragePathBestEffort(storagePath)
+                    } else if (downloadUrl.isNotBlank()) {
+                        FirebaseStorageHelper.deleteImageByUrlBestEffort(downloadUrl)
+                    }
+                    runCatching { doc.reference.delete().await() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Best-effort cleanup
+            }
+
+            // 2. Delete tasks, description images, and task attachments + Storage objects
+            try {
+                val tasksSnap = teamRef.collection("tasks").get().await()
+                for (taskDoc in tasksSnap.documents) {
+                    val descUrls = (taskDoc.get("descriptionImageUrls") as? List<*>)
+                        ?.filterIsInstance<String>()
+                        .orEmpty()
+                    for (url in descUrls) {
+                        FirebaseStorageHelper.deleteImageByUrlBestEffort(url)
+                    }
+                    try {
+                        val attachSnap = taskDoc.reference.collection("attachments").get().await()
+                        for (attDoc in attachSnap.documents) {
+                            val storagePath = attDoc.getString("storagePath")
+                            val downloadUrl = attDoc.getString("downloadUrl").orEmpty()
+                            if (!storagePath.isNullOrBlank()) {
+                                FirebaseStorageHelper.deleteByStoragePathBestEffort(storagePath)
+                            } else if (downloadUrl.isNotBlank()) {
+                                FirebaseStorageHelper.deleteImageByUrlBestEffort(downloadUrl)
+                            }
+                            runCatching { attDoc.reference.delete().await() }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                    }
+                    runCatching { taskDoc.reference.delete().await() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 3. Delete invitations and associated invite_links lookup docs
+            try {
+                val invitesSnap = teamRef.collection("invitations").get().await()
+                for (invDoc in invitesSnap.documents) {
+                    val tokenHash = invDoc.getString("tokenHash").orEmpty()
+                    if (tokenHash.isNotBlank()) {
+                        runCatching { db.collection("invite_links").document(tokenHash).delete().await() }
+                    }
+                    runCatching { invDoc.reference.delete().await() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 4. Delete standard deletable workspace subcollections
+            for (subName in listOf("join_requests", "announcements", "daily_updates", "reports")) {
+                try {
+                    val subSnap = teamRef.collection(subName).get().await()
+                    for (doc in subSnap.documents) {
+                        runCatching { doc.reference.delete().await() }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+            }
+
+            // 5. Delete notifications scoped to the current user (rules require recipientUid == uid on list)
+            try {
+                val notifSnap = teamRef.collection("notifications")
+                    .whereEqualTo("recipientUid", uid)
+                    .get()
+                    .await()
+                for (doc in notifSnap.documents) {
+                    runCatching { doc.reference.delete().await() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 6. Delete non-approved task_assignments
+            try {
+                val assignSnap = teamRef.collection("task_assignments").get().await()
+                for (doc in assignSnap.documents) {
+                    val approval = doc.getString("approvalStatus").orEmpty()
+                    if (approval != "APPROVED") {
+                        runCatching { doc.reference.delete().await() }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 7. Delete cancellable/pending/failed scheduled_tasks
+            try {
+                val schedSnap = teamRef.collection("scheduled_tasks").get().await()
+                for (doc in schedSnap.documents) {
+                    val status = doc.getString("status").orEmpty()
+                    if (status in listOf("PENDING", "CANCELLED", "FAILED")) {
+                        runCatching { doc.reference.delete().await() }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 8. Delete non-owner member docs (rules forbid deleting the Owner member doc while team exists)
+            try {
+                val membersSnap = teamRef.collection("members").get().await()
+                for (doc in membersSnap.documents) {
+                    val role = doc.getString("role").orEmpty()
+                    if (doc.id != uid && role != MemberRole.OWNER.name) {
+                        runCatching { doc.reference.delete().await() }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+
+            // 9. Record activity best-effort note is omitted or non-blocking since team document itself is deleted:
+            // Delete the root /teams/{teamId} document (strictly enforces Owner-only in firestore.rules)
+            teamRef.delete().await()
+
+            // 10. Resolve next available workspace for the current user and update /users/{uid}.activeTeamId
+            val remainingTeamsSnap = db.collection("teams")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val nextTeamId = remainingTeamsSnap.documents
+                .firstOrNull { it.id != team.id }
+                ?.id
+            try {
+                val userUpdates = mapOf<String, Any>(
+                    "activeTeamId" to (nextTeamId ?: FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("users").document(uid).update(userUpdates).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Best-effort if user profile doc doesn't exist yet
+            }
+
+            Result.success(nextTeamId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, teamPath)
             Result.failure(e)
         }
     }
@@ -2381,7 +2572,7 @@ class TeamRepository(
                 expiresAtDate = expiresAtDate?.trim()?.takeIf { it.isNotBlank() },
                 attachmentName = attachmentName?.trim()?.takeIf { it.isNotBlank() },
                 readByUids = listOf(uid),
-                memberUids = team.memberUids.take(25)
+                memberUids = team.memberUids.take(250)
             )
             annRef.set(announcement.toCreateMap()).await()
 
@@ -2445,7 +2636,7 @@ class TeamRepository(
             val currentUid = requireUserId()
             check(currentUid == uid)
             if (uid in announcement.readByUids) return Result.success(Unit)
-            val updated = (announcement.readByUids + uid).distinct().take(25)
+            val updated = (announcement.readByUids + uid).distinct().take(250)
             db.document(path).update(
                 mapOf(
                     "readByUids" to updated,
@@ -2693,6 +2884,219 @@ class TeamRepository(
         }
     }
 
+    fun observeSharedFiles(teamId: String, currentUid: String): Flow<List<WorkspaceSharedFile>> {
+        if (teamId.isBlank() || currentUid.isBlank()) {
+            return flow { emit(emptyList()) }
+        }
+        val path = "teams/$teamId/shared_files"
+        return db.collection(path)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(WorkspaceSharedFile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == currentUid) {
+                    handleFirestoreError(unwrapped, OperationType.LIST, path)
+                }
+                throw unwrapped
+            }
+            .recoverSharedFilesPermissionDenied()
+    }
+
+    suspend fun uploadSharedFile(
+        team: Team,
+        prepared: PreparedAttachment,
+        description: String?,
+        uploaderName: String
+    ): Result<String> {
+        val path = "teams/${team.id}/shared_files"
+        var tempFileToDelete: File? = null
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can upload shared files." }
+            require(prepared.sizeBytes in 1L..10_485_760L) { "Shared file size must be between 1 B and 10 MB." }
+
+            val sourceFile = prepared.localFile?.takeIf { it.exists() && it.length() > 0L } ?: run {
+                val b64 = prepared.previewBase64?.takeIf { it.isNotBlank() }
+                    ?: error("Selected file is not available locally for upload.")
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                File.createTempFile("shared_upload_", "_${prepared.fileName}").apply {
+                    writeBytes(bytes)
+                    tempFileToDelete = this
+                }
+            }
+
+            val uploaded = FirebaseStorageHelper.uploadWorkspaceSharedFile(
+                teamId = team.id,
+                fileName = prepared.fileName,
+                mimeType = prepared.mimeType,
+                localFile = sourceFile
+            ).getOrThrow()
+
+            val effectiveSize = sourceFile.length().coerceIn(1L, 10_485_760L)
+            val fileRef = db.collection(path).document()
+            val sharedFile = WorkspaceSharedFile(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                uploaderUid = uid,
+                uploaderName = uploaderName.ifBlank { team.roleFor(uid).label }.take(80),
+                fileName = prepared.fileName.take(200),
+                mimeType = prepared.mimeType.take(120),
+                sizeBytes = effectiveSize,
+                storagePath = uploaded.storagePath,
+                downloadUrl = uploaded.downloadUrl,
+                description = description?.trim()?.takeIf { it.isNotBlank() }?.take(500),
+                workspaceType = team.parsedWorkspaceType.name
+            )
+            fileRef.set(sharedFile.toCreateMap()).await()
+
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = uploaderName,
+                actorRole = team.roleFor(uid).name,
+                action = "SHARED_FILE_UPLOADED",
+                targetType = "SHARED_FILE",
+                targetId = fileRef.id,
+                targetTitle = prepared.fileName.take(140),
+                details = "Uploaded shared workspace file (${team.parsedWorkspaceType.badgeLabel})"
+            )
+            Result.success(fileRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        } finally {
+            runCatching { tempFileToDelete?.delete() }
+        }
+    }
+
+    suspend fun deleteSharedFile(
+        team: Team,
+        file: WorkspaceSharedFile,
+        actorName: String
+    ): Result<Unit> {
+        val path = "teams/${team.id}/shared_files/${file.id}"
+        return try {
+            val uid = requireUserId()
+            check(team.isPrivileged(uid)) { "Only workspace Owner or Admin can delete shared files." }
+            check(file.teamId == team.id && file.id.isNotBlank()) { "Invalid shared file selected." }
+            db.document(path).delete().await()
+            FirebaseStorageHelper.deleteByStoragePathBestEffort(file.storagePath)
+            logActivityInternal(
+                teamId = team.id,
+                adminUid = team.adminUid,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = team.roleFor(uid).name,
+                action = "SHARED_FILE_DELETED",
+                targetType = "SHARED_FILE",
+                targetId = file.id,
+                targetTitle = file.fileName.take(140),
+                details = "Deleted shared workspace file '${file.fileName}'"
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    internal suspend fun ensureMemberUidsSynced(
+        teamId: String,
+        requiredUids: Collection<String>
+    ) {
+        val cleanRequired = requiredUids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (teamId.isBlank() || cleanRequired.isEmpty()) return
+        runCatching {
+            val teamRef = db.collection("teams").document(teamId)
+            val snap = teamRef.get().await()
+            if (!snap.exists()) return@runCatching
+            val currentUids = (snap.get("memberUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                .orEmpty()
+            val missing = cleanRequired.filter { it !in currentUids }
+            if (missing.isNotEmpty()) {
+                val merged = (currentUids + missing).distinct().take(250)
+                teamRef.update(
+                    mapOf(
+                        "memberUids" to merged,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }.onFailure { err ->
+            android.util.Log.w("TeamRepository", "ensureMemberUidsSynced skipped for $teamId: ${err.message}")
+        }
+    }
+
+    internal suspend fun createNotificationSafely(
+        teamId: String,
+        recipientUid: String,
+        adminUid: String,
+        type: String,
+        title: String,
+        message: String,
+        targetType: String,
+        targetId: String,
+        actorName: String
+    ) {
+        if (recipientUid.isBlank()) return
+        runCatching {
+            createNotificationInternal(
+                teamId = teamId,
+                recipientUid = recipientUid,
+                adminUid = adminUid,
+                type = type,
+                title = title,
+                message = message,
+                targetType = targetType,
+                targetId = targetId,
+                actorName = actorName
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            android.util.Log.w("TeamRepository", "Secondary notification ($type) skipped for $recipientUid: ${err.message}")
+        }
+    }
+
+    internal suspend fun logActivitySafely(
+        teamId: String,
+        adminUid: String,
+        actorUid: String,
+        actorName: String,
+        actorRole: String,
+        action: String,
+        targetType: String,
+        targetId: String,
+        targetTitle: String,
+        details: String
+    ) {
+        runCatching {
+            logActivityInternal(
+                teamId = teamId,
+                adminUid = adminUid,
+                actorUid = actorUid,
+                actorName = actorName,
+                actorRole = actorRole,
+                action = action,
+                targetType = targetType,
+                targetId = targetId,
+                targetTitle = targetTitle,
+                details = details
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            android.util.Log.w("TeamRepository", "Secondary activity log ($action) skipped: ${err.message}")
+        }
+    }
+
     internal suspend fun createNotificationInternal(
         teamId: String,
         recipientUid: String,
@@ -2827,5 +3231,19 @@ class TeamRepository(
             val base = resolved.take(maxBaseLen).trimEnd()
             return "$base$suffix".take(80)
         }
+    }
+}
+
+internal fun Flow<List<WorkspaceSharedFile>>.recoverSharedFilesPermissionDenied(
+    onPermissionDenied: (FirebaseFirestoreException) -> Unit = {}
+): Flow<List<WorkspaceSharedFile>> = catch { error ->
+    val unwrapped = unwrapFirestoreError(error)
+    if (unwrapped is FirebaseFirestoreException &&
+        unwrapped.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+    ) {
+        onPermissionDenied(unwrapped)
+        emit(emptyList())
+    } else {
+        throw error
     }
 }

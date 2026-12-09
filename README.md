@@ -1,58 +1,62 @@
-WORKFLOW DESKTOP VIEW APP
-## 🌐 Live Website
+# ISSAC TEAM TASK MANAGEMENT (ISSAC TTM) — Android Application
 
-🔗 [DEKTOP LIVE APP VIEW](https://gen-lang-client-0654512471.web.app/) 
-# TeamFlow — Android Team Management & Task Approval App
-
-TeamFlow is a private workspace, task assignment, daily progress tracking, approval workflow, announcement, and reporting Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, and **Firebase**.
-
----
-
-## Core Architecture
-
-- **UI Framework:** Jetpack Compose + Material Design 3 (`Forest Green #123D2B`, `Dark Navy #0F172A`, `Premium Gold #D4A64A`, `Soft Ivory #F7F8F4`, `Plus Jakarta Sans` typography).
-- **Authentication:** Google Sign-In via Jetpack **Credential Manager** (`GetSignInWithGoogleOption` & auto sign-in via `GetGoogleIdOption`) paired with **Firebase Authentication**.
-- **Cloud Database & Security:** **Cloud Firestore (Enterprise Edition)** with zero-trust `firestore.rules` enforcing strict Admin vs Member boundaries, schema validation, and immutable audit trails (`approval_history`, `activity_logs`, `daily_updates/*/revisions`).
-- **Timezone:** Standardized to `Asia/Kolkata` (IST) across deadlines, overdue detection, daily updates, and weekly Monday–Sunday charts.
-- **Reports & Media:**
-  - Native Android `PdfDocument` generator producing A4 PDFs (`DAILY_TEAM`, `WEEKLY_TEAM`, `INDIVIDUAL_MEMBER`, `MONTHLY_TEAM`, `CUSTOM_RANGE`, `TASK_SUMMARY`, `TEAM_PERFORMANCE`) shared cleanly via `FileProvider`.
-  - Zero-permission Android Photo Picker (`PickVisualMedia`) and `OpenDocument` attachment support with compressed image previews synced in Firestore.
+**Institution:** Sir Issac Newton College of Engineering and Technology (SINCET) — Skill Development Cell  
+**Live Web Portal:** https://gen-lang-client-0654512471.web.app/  
+**Application ID:** `com.aistudio.teamflow.kxmpzq`  
+**Namespace:** `com.example`  
+**Version:** `1.0.6` (`versionCode = 8`)
 
 ---
 
-## Roles & Capabilities
+## Architecture & Core Features
 
-### Admin / Team Leader
-- Create and manage workspaces, invite team members by Google email, activate/deactivate accounts, and configure workspace target hours and revision policies.
-- Create, edit, archive, cancel, and delete tasks with multi-member assignment, priorities, IST due dates, and estimated hours.
-- Review pending task submissions, approve or reject with required feedback, and inspect immutable approval history and workspace audit logs.
-- Publish/pin/delete announcements and export team-wide or per-member A4 PDF reports.
-
-### Team Member
-- View personal dashboard, overdue/urgent focus queue, and weekly activity chart.
-- Start assigned tasks, update progress percentage, report blockers, attach files/screenshots, and submit or revise work for review.
-- Log IST daily updates with full revision history, manage personal portfolio & achievements, view notifications & announcements, and export personal A4 PDF reports.
+- **UI Framework:** Kotlin + Jetpack Compose (Material 3) with responsive layouts for phones and tablets.
+- **Authentication:** Google Sign-In via Jetpack **Credential Manager** (`GetSignInWithGoogleOption` & `GetGoogleIdOption`) paired with **Firebase Authentication**.
+- **Cloud Database & Storage:** **Cloud Firestore (Enterprise Edition)** using named database `ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41` in project `gen-lang-client-0654512471`, plus **Firebase Storage** for multi-format attachments and shared workspace files.
+- **Workspaces & Shared Files:** Dedicated **College Workspaces** and **Class Workspaces** with grouped switcher, workspace type badges, and a built-in **Shared Files** repository inside every workspace.
+- **Task Workflows & Work Preview:** Multi-member assignment, scheduled tasks, submissions, approval reviews, points & leaderboards, IST (`Asia/Kolkata`) scheduling, horizontal progress bars, and a dedicated **Work Preview** section with search (by User Name, Workspace Name, or Task Title) and inline previewing (Zoomable Images, PDF Renderer, TXT/CSV/RTF viewer, plus Open & Share).
+- **Multi-Format Document Support:** Supports `PNG, JPG, WEBP, GIF, PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, CSV, ZIP, RTF` (up to 10 MB) for task reference docs, submission proofs, and workspace shared files.
+- **Selectable Report Exports:** Generate and share workspace or task-category reports directly in **PDF (.pdf)**, **Word (.docx)**, or **Excel (.xlsx)** format.
 
 ---
 
-## Firebase & Security Rules Setup
+## Firebase Configuration Files
 
-- Database ID is configured in `app/src/main/res/values/firebase_applet_config.xml` (`firestore_database_id`).
-- Firebase client registration lives in `app/google-services.json`.
-- Firestore security rules (`firestore.rules`) and schema (`firebase-blueprint.json`) are validated locally with `@firebase/rules-unit-testing`:
+- `app/google-services.json` — Firebase Android client configuration (`gen-lang-client-0654512471`)
+- `app/src/main/res/values/firebase_applet_config.xml` — Named Firestore Database ID (`ai-studio-android-teamflow-4c668978-1e7b-4016-9269-c916ec506d41`)
+- `firestore.rules`, `firestore.indexes.json`, `storage.rules` — Firebase security rules and collection-group index definitions
 
-```bash
-FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
-```
+> Note: Never commit private `.env` files, `debug.keystore`, or upload keystore credentials. Use `.env.example` as reference when needed.
 
 ---
 
-## Building & Testing
+## Opening & Building in Android Studio
 
-```bash
-# Compile Android Kotlin sources
-gradle :app:compileDebugKotlin
+1. Extract `ISSAC_TTM_Android_Source_v1.0.5.zip` to a local folder (e.g., `C:\Projects\ISSAC_TTM_Android`).
+2. Open **Android Studio** -> **File -> Open...** and select the extracted folder.
+3. Wait for **Gradle Sync** to finish automatically.
+4. Click **Build -> Make Project** or **Run -> Run 'app'** to install on a device/emulator.
 
-# Run local JVM & Robolectric unit tests
+---
+
+## Windows CMD Build & Test Commands
+
+Run from the extracted project root (`C:\Projects\ISSAC_TTM_Android`):
+
+> If building locally via `assembleDebug` outside Android Studio, ensure `ANDROID_SDK_ROOT` is set and a local `debug.keystore` exists in the project root (if missing, generate one once with `keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`).
+
+```cmd
+cd /d C:\Projects\ISSAC_TTM_Android
+
+:: Using Gradle installed on PATH (or Android Studio's Gradle):
 gradle :app:testDebugUnitTest
+gradle :app:compileDebugKotlin
+gradle :app:assembleDebug
+
+:: Or using the bundled Gradle Wrapper JAR directly on Windows without gradlew.bat:
+java -classpath gradle\wrapper\gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain :app:testDebugUnitTest
+java -classpath gradle\wrapper\gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain :app:assembleDebug
 ```
+
+Debug APK output location:
+`app\build\outputs\apk\debug\app-debug.apk` (a pre-built copy `ISSAC_TTM_Android_v1.0.5.apk` is also included).

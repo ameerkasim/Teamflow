@@ -6,26 +6,39 @@ import com.example.data.model.AssignmentSubmissionStatus
 import com.example.data.model.AssignmentWorkStatus
 import com.example.data.model.DailyUpdate
 import com.example.data.model.MemberRole
+import com.example.data.model.PointAdjustment
 import com.example.data.model.PointTransaction
 import com.example.data.model.ProofStatus
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskAttachment
 import com.example.data.model.TaskItem
+import com.example.data.model.TaskPriority
+import com.example.data.model.TaskSeenStatus
 import com.example.data.model.TaskStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TeamMember
+import com.example.data.model.WorkPreviewItem
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToLong
 
 object IstTime {
     val timeZone: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
+
+    const val DAILY_UPDATE_DEADLINE_IST = "16:00"
+
+    enum class DailyUpdateTimeliness(val label: String) {
+        SUBMITTED_ON_TIME("On Time (<= 4:00 PM IST)"),
+        SUBMITTED_LATE("Late (> 4:00 PM IST)"),
+        NOT_SUBMITTED("Not Submitted")
+    }
 
     private fun dateFormat(pattern: String): SimpleDateFormat =
         SimpleDateFormat(pattern, Locale.US).apply { timeZone = this@IstTime.timeZone }
@@ -33,6 +46,10 @@ object IstTime {
     fun todayDate(): String = dateFormat("yyyy-MM-dd").format(Date())
 
     fun nowTime(): String = dateFormat("HH:mm").format(Date())
+
+    fun istDateString(millis: Long): String = dateFormat("yyyy-MM-dd").format(Date(millis))
+
+    fun istTimeString(millis: Long): String = dateFormat("HH:mm").format(Date(millis))
 
     fun todayReadable(): String = dateFormat("EEE, dd MMM yyyy").format(Date())
 
@@ -213,6 +230,91 @@ object IstTime {
         val end = cal.timeInMillis - 1L
         return start to end
     }
+
+    fun parseIstDateTimeOrNull(dateStr: String, timeStr: String = "00:00"): Long? {
+        val cleanDate = dateStr.trim()
+        if (cleanDate.isBlank()) return null
+        val cleanTime = timeStr.trim().ifBlank { "00:00" }
+        val patterns = listOf("yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd")
+        for (pattern in patterns) {
+            try {
+                val input = if (pattern == "yyyy-MM-dd") cleanDate else "$cleanDate $cleanTime"
+                val parsed = dateFormat(pattern).apply { isLenient = false }.parse(input)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    fun isoToIstDayStartMillis(isoDate: String): Long? =
+        parseIstDateTimeOrNull(isoDate, "00:00")
+
+    fun dailyUpdateDeadlineMillis(isoDate: String): Long? =
+        parseIstDateTimeOrNull(isoDate, DAILY_UPDATE_DEADLINE_IST)
+
+    fun dailyUpdateSubmissionMillis(update: DailyUpdate): Long {
+        if (update.submittedAtMillis > 0L) return update.submittedAtMillis
+        return update.updatedAt?.toDate()?.time ?: update.createdAt?.toDate()?.time ?: 0L
+    }
+
+    fun computeDailyUpdateTimeliness(isoDate: String, submittedMillis: Long): DailyUpdateTimeliness {
+        if (submittedMillis <= 0L) return DailyUpdateTimeliness.NOT_SUBMITTED
+        val deadline = dailyUpdateDeadlineMillis(isoDate)
+        return if (deadline != null && submittedMillis > deadline) {
+            DailyUpdateTimeliness.SUBMITTED_LATE
+        } else {
+            DailyUpdateTimeliness.SUBMITTED_ON_TIME
+        }
+    }
+
+    fun computeDailyUpdateTimeliness(update: DailyUpdate?): DailyUpdateTimeliness {
+        if (update == null) return DailyUpdateTimeliness.NOT_SUBMITTED
+        return computeDailyUpdateTimeliness(update.date, dailyUpdateSubmissionMillis(update))
+    }
+
+    fun effectiveTaskStartTime(task: TaskItem): String {
+        val clean = task.startTime?.trim().orEmpty()
+        return clean.ifBlank { "09:00" }
+    }
+
+    fun effectiveAccessWindowExpiresAtMillis(task: TaskItem): Long {
+        val est = task.estimatedHours
+        if (!est.isFinite() || est <= 0.0) return 0L
+        if (task.accessWindowExpiresAtMillis > 0L) return task.accessWindowExpiresAtMillis
+        val startMillis = parseIstDateTimeOrNull(task.startDate, effectiveTaskStartTime(task))
+            ?: PointsCalculator.effectiveAssignedAtMillis(task)
+        return (startMillis + est * 3_600_000.0).roundToLong()
+    }
+
+    fun isTaskAccessWindowLockedForMember(
+        task: TaskItem,
+        assignment: TaskAssignment?,
+        isPrivileged: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (isPrivileged) return false
+        val st = task.parsedStatus
+        if (task.archived || st == TaskStatus.APPROVED || st == TaskStatus.CANCELLED) return false
+        val expiresAt = effectiveAccessWindowExpiresAtMillis(task)
+        if (expiresAt <= 0L || nowMillis <= expiresAt) return false
+
+        if (assignment != null) {
+            if (assignment.approvalStatus == SubmissionReviewStatus.APPROVED.name ||
+                assignment.submissionCount > 0L ||
+                assignment.parsedWorkStatus == AssignmentWorkStatus.IN_PROGRESS ||
+                assignment.parsedWorkStatus == AssignmentWorkStatus.SUBMITTED ||
+                assignment.parsedWorkStatus == AssignmentWorkStatus.APPROVED
+            ) {
+                return false
+            }
+            val seenMs = assignment.effectiveSeenAtMillis
+            if (assignment.seen && seenMs > 0L && seenMs <= expiresAt) {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 data class TeamAnalyticsSnapshot(
@@ -273,6 +375,105 @@ data class Productivity30DaySummary(
     val windowEndLabel: String
 )
 
+data class TaskProgressMetrics(
+    val totalTasks: Int,
+    val completionPercent: Int,
+    val completedCount: Int,
+    val pendingCount: Int,
+    val inProgressCount: Int,
+    val submittedCount: Int,
+    val approvedCount: Int
+)
+
+data class TaskStatusBarItem(
+    val stageKey: String,
+    val label: String,
+    val count: Int,
+    val percentOfActive: Int,
+    val loggedHours: Double,
+    val estimatedHours: Double
+)
+
+data class TaskStatusBarSummary(
+    val bars: List<TaskStatusBarItem>,
+    val totalActiveTasks: Int,
+    val overallCompletionPercent: Int,
+    val maxCount: Int
+)
+
+object ProfileFieldHelper {
+    val DEPARTMENT_OPTIONS: List<String> = listOf(
+        "CSE", "ECE", "MECH", "CIVIL", "AI&DS", "IT", "EEE"
+    )
+
+    val YEAR_OPTIONS: List<String> = listOf(
+        "1st Year",
+        "2nd Year",
+        "3rd Year",
+        "4th Year",
+        "Faculty / Staff",
+        "Admin / Coordinator"
+    )
+
+    private val YEAR_REGEX = Regex("^(1st|2nd|3rd|4th)\\s*year$", RegexOption.IGNORE_CASE)
+
+    fun isYearValue(value: String): Boolean {
+        val norm = value.trim()
+        if (norm.isEmpty()) return false
+        return YEAR_OPTIONS.any { it.equals(norm, ignoreCase = true) } || YEAR_REGEX.matches(norm)
+    }
+
+    fun extractYearFromSkills(skills: List<String>?): String {
+        if (skills.isNullOrEmpty()) return ""
+        for (raw in skills) {
+            val clean = raw.trim()
+            if (clean.isEmpty()) continue
+            YEAR_OPTIONS.firstOrNull { it.equals(clean, ignoreCase = true) }?.let { return it }
+            if (YEAR_REGEX.matches(clean)) return clean
+        }
+        return ""
+    }
+
+    fun mergeYearIntoSkills(selectedYear: String, existingSkills: List<String>?): List<String> {
+        val cleanYear = selectedYear.trim()
+        val preserved = existingSkills.orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isYearValue(it) }
+        val merged = if (cleanYear.isNotEmpty()) listOf(cleanYear) + preserved else preserved
+        return merged.distinct().take(15)
+    }
+}
+
+object ProofGridFilter {
+    fun filterAndPaginate(
+        attachments: List<TaskAttachment>,
+        query: String,
+        limit: Int = Int.MAX_VALUE
+    ): List<TaskAttachment> {
+        val distinct = attachments
+            .filter { !it.isReferenceDoc }
+            .distinctBy { it.id }
+        val cleanQuery = query.trim().lowercase()
+        val filtered = if (cleanQuery.isEmpty()) {
+            distinct
+        } else {
+            distinct.filter { it.uploaderName.lowercase().contains(cleanQuery) }
+        }
+        return if (limit > 0 && filtered.size > limit) filtered.take(limit) else filtered
+    }
+}
+
+object WorkPreviewFilter {
+    fun filter(items: List<WorkPreviewItem>, query: String): List<WorkPreviewItem> {
+        val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return items
+        return items.filter { item ->
+            val searchable = "${item.memberName} ${item.teamName} ${item.taskTitle}".lowercase()
+            tokens.all { token -> searchable.contains(token) }
+        }
+    }
+}
+
 object AnalyticsCalculator {
 
     fun computeTeamAnalytics(
@@ -307,6 +508,33 @@ object AnalyticsCalculator {
             pendingApprovalCount = submitted,
             overdueCount = overdue,
             completionRatePercent = completionPct
+        )
+    }
+
+    fun computeTaskProgressMetrics(
+        tasks: List<TaskItem>,
+        memberUid: String? = null
+    ): TaskProgressMetrics {
+        val scoped = tasks.filter { task ->
+            !task.archived &&
+                task.parsedStatus != TaskStatus.CANCELLED &&
+                (memberUid == null || memberUid in task.assigneeUids)
+        }
+        val total = scoped.size
+        val pendingCount = scoped.count { it.parsedStatus == TaskStatus.ASSIGNED }
+        val inProgressCount = scoped.count { it.parsedStatus == TaskStatus.IN_PROGRESS }
+        val submittedCount = scoped.count { it.parsedStatus == TaskStatus.SUBMITTED }
+        val approvedCount = scoped.count { it.parsedStatus == TaskStatus.APPROVED }
+        val completedCount = approvedCount
+        val completionPercent = if (total > 0) ((completedCount * 100.0) / total).toInt() else 0
+        return TaskProgressMetrics(
+            totalTasks = total,
+            completionPercent = completionPercent.coerceIn(0, 100),
+            completedCount = completedCount,
+            pendingCount = pendingCount,
+            inProgressCount = inProgressCount,
+            submittedCount = submittedCount,
+            approvedCount = approvedCount
         )
     }
 
@@ -445,6 +673,51 @@ object AnalyticsCalculator {
             windowEndLabel = IstTime.shortMonthDayLabel(windowEnd)
         )
     }
+
+    fun computeTaskStatusBarData(
+        tasks: List<TaskItem>,
+        memberUid: String? = null
+    ): TaskStatusBarSummary {
+        val scoped = tasks.filter { task ->
+            !task.archived &&
+                task.parsedStatus != TaskStatus.CANCELLED &&
+                (memberUid == null || memberUid in task.assigneeUids)
+        }
+
+        val stages = listOf(
+            Triple("ASSIGNED", "Assigned", TaskStatus.ASSIGNED),
+            Triple("IN_PROGRESS", "In Progress", TaskStatus.IN_PROGRESS),
+            Triple("SUBMITTED", "Submitted", TaskStatus.SUBMITTED),
+            Triple("APPROVED", "Approved", TaskStatus.APPROVED)
+        )
+
+        val total = scoped.size
+        val bars = stages.map { (stageKey, label, targetStatus) ->
+            val group = scoped.filter { it.parsedStatus == targetStatus }
+            val count = group.size
+            val percentOfActive = if (total > 0) ((count * 100.0) / total).toInt().coerceIn(0, 100) else 0
+            TaskStatusBarItem(
+                stageKey = stageKey,
+                label = label,
+                count = count,
+                percentOfActive = percentOfActive,
+                loggedHours = PointsCalculator.round2(group.sumOf { it.loggedHours }),
+                estimatedHours = PointsCalculator.round2(group.sumOf { it.estimatedHours })
+            )
+        }
+
+        val approvedCount = scoped.count { it.parsedStatus == TaskStatus.APPROVED }
+        val overallCompletionPercent = if (total > 0) {
+            ((approvedCount * 100.0) / total).toInt().coerceIn(0, 100)
+        } else 0
+
+        return TaskStatusBarSummary(
+            bars = bars,
+            totalActiveTasks = total,
+            overallCompletionPercent = overallCompletionPercent,
+            maxCount = bars.maxOfOrNull { it.count } ?: 0
+        )
+    }
 }
 
 enum class LeaderboardPeriod(val label: String, val subtitle: String) {
@@ -483,13 +756,41 @@ object PointsCalculator {
 
     fun round2(value: Double): Double = (value * 100.0).roundToLong() / 100.0
 
-    fun formatPoints(value: Double): String {
+    fun formatMarkNumber(value: Double): String {
         val rounded = round2(value)
         return if (rounded % 1.0 == 0.0) {
-            "${rounded.toInt()} pts"
+            rounded.toInt().toString()
         } else {
-            "${"%.2f".format(Locale.US, rounded).trimEnd('0').trimEnd('.')} pts"
+            "%.2f".format(Locale.US, rounded).trimEnd('0').trimEnd('.')
         }
+    }
+
+    fun formatPoints(value: Double): String = "${formatMarkNumber(value)} pts"
+
+    fun formatObtainedOverTotal(obtained: Double?, total: Double): String {
+        val totalLabel = formatMarkNumber(total.coerceAtLeast(0.0))
+        val obtainedLabel = obtained?.let { formatMarkNumber(it.coerceAtLeast(0.0)) } ?: "—"
+        return "$obtainedLabel / $totalLabel pts"
+    }
+
+    fun effectiveObtainedMarks(assignment: TaskAssignment): Double? {
+        assignment.obtainedMarks?.let { return round2(it.coerceAtLeast(0.0)) }
+        if (assignment.approvalStatus == SubmissionReviewStatus.APPROVED.name) {
+            return round2(assignment.finalPoints.coerceAtLeast(0.0))
+        }
+        return null
+    }
+
+    fun effectiveObtainedMarks(
+        submission: TaskSubmission,
+        assignment: TaskAssignment? = null
+    ): Double? {
+        submission.obtainedMarks?.let { return round2(it.coerceAtLeast(0.0)) }
+        assignment?.obtainedMarks?.let { return round2(it.coerceAtLeast(0.0)) }
+        if (submission.parsedReviewStatus == SubmissionReviewStatus.APPROVED && assignment != null) {
+            return round2(assignment.finalPoints.coerceAtLeast(0.0))
+        }
+        return null
     }
 
     fun calculateDurationHours(assignedAtMillis: Long, deadlineAtMillis: Long): Double {
@@ -527,7 +828,7 @@ object PointsCalculator {
         if (task.assignedAtMillis > 0L) return task.assignedAtMillis
         val createdMillis = task.createdAt?.toDate()?.time
         if (createdMillis != null && createdMillis > 0L) return createdMillis
-        return IstTime.parseIstDateTimeToMillis(task.startDate, "09:00")
+        return IstTime.parseIstDateTimeToMillis(task.startDate, IstTime.effectiveTaskStartTime(task))
     }
 
     fun effectiveDeadlineAtMillis(task: TaskItem): Long {
@@ -538,6 +839,75 @@ object PointsCalculator {
     fun effectiveMaxPoints(task: TaskItem): Double {
         if (task.maxPoints > 0.0) return round2(task.maxPoints)
         return calculateMaxPoints(effectiveAssignedAtMillis(task), effectiveDeadlineAtMillis(task))
+    }
+
+    data class EffectivePriorityResult(
+        val priority: TaskPriority,
+        val manualPriority: TaskPriority,
+        val escalated: Boolean,
+        val reason: String? = null
+    )
+
+    private fun maxTaskPriority(a: TaskPriority, b: TaskPriority): TaskPriority =
+        if (a.sortWeight >= b.sortWeight) a else b
+
+    fun effectiveTaskPriority(
+        task: TaskItem,
+        nowMillis: Long = System.currentTimeMillis()
+    ): EffectivePriorityResult {
+        val manualPriority = TaskPriority.fromRaw(task.manualPriority ?: task.priority)
+        val storedPriority = TaskPriority.fromRaw(task.priority)
+        val basePriority = maxTaskPriority(manualPriority, storedPriority)
+        val status = task.parsedStatus
+        if (task.archived || status == TaskStatus.APPROVED || status == TaskStatus.CANCELLED) {
+            return EffectivePriorityResult(
+                priority = basePriority,
+                manualPriority = manualPriority,
+                escalated = false
+            )
+        }
+
+        val assignedMs = effectiveAssignedAtMillis(task)
+        val deadlineMs = effectiveDeadlineAtMillis(task)
+        val todayIst = IstTime.istDateString(nowMillis)
+        val assignedDayIst = IstTime.istDateString(assignedMs)
+        val todayDayStart = IstTime.isoToIstDayStartMillis(todayIst) ?: 0L
+        val assignedDayStart = IstTime.isoToIstDayStartMillis(assignedDayIst) ?: 0L
+        val elapsedDaysIst = max(0L, floor((todayDayStart - assignedDayStart) / 86_400_000.0).toLong())
+        val hoursRemaining = (deadlineMs - nowMillis) / 3_600_000.0
+        val totalWindow = max(1L, deadlineMs - assignedMs).toDouble()
+        val progressRatio = max(0.0, (nowMillis - assignedMs) / totalWindow)
+
+        var computed = basePriority
+        var reason: String? = null
+
+        when {
+            nowMillis > deadlineMs -> {
+                computed = TaskPriority.URGENT
+                reason = "Overdue deadline"
+            }
+            task.dueDate == todayIst || (hoursRemaining > 0.0 && hoursRemaining <= 4.0) -> {
+                computed = maxTaskPriority(basePriority, TaskPriority.URGENT)
+                reason = if (task.dueDate == todayIst) "Due today (IST)" else "Due within 4 hours"
+            }
+            progressRatio >= 0.7 || (hoursRemaining > 0.0 && hoursRemaining <= 24.0) -> {
+                computed = maxTaskPriority(basePriority, TaskPriority.HIGH)
+                reason = "Approaching deadline"
+            }
+            elapsedDaysIst >= 1L || progressRatio >= 0.35 -> {
+                computed = maxTaskPriority(basePriority, TaskPriority.MEDIUM)
+                reason = "Aging active task"
+            }
+        }
+
+        val effectivePriority = maxTaskPriority(basePriority, computed)
+        val escalated = effectivePriority.sortWeight > manualPriority.sortWeight
+        return EffectivePriorityResult(
+            priority = effectivePriority,
+            manualPriority = manualPriority,
+            escalated = escalated,
+            reason = if (escalated) reason else null
+        )
     }
 
     fun buildEffectiveAssignmentsForTask(
@@ -622,6 +992,7 @@ object PointsCalculator {
                     timeTakenMillis = if (firstSubMillis > assignedAt && assignedAt > 0L) firstSubMillis - assignedAt else 0L,
                     maxPoints = taskMaxPoints,
                     autoPoints = autoPts,
+                    obtainedMarks = lastSub?.obtainedMarks,
                     finalPoints = finalPts,
                     approvalStatus = approvalStatus,
                     latestFeedback = lastSub?.reviewFeedback ?: task.latestFeedback,
@@ -630,6 +1001,50 @@ object PointsCalculator {
                 )
             } else null
         }
+    }
+
+    data class TaskSeenSummary(
+        val totalAssignees: Int,
+        val seenCount: Int,
+        val submittedCount: Int,
+        val notSeenCount: Int
+    ) {
+        val viewedOrSubmittedCount: Int get() = seenCount + submittedCount
+
+        val ownerBadgeText: String
+            get() = when {
+                totalAssignees <= 0 -> "No Assignees"
+                submittedCount == totalAssignees -> "Submitted ($submittedCount/$totalAssignees)"
+                notSeenCount == 0 && submittedCount > 0 -> "Seen $totalAssignees/$totalAssignees • $submittedCount Sub"
+                notSeenCount == 0 -> "All Seen ($totalAssignees/$totalAssignees)"
+                viewedOrSubmittedCount == 0 -> "Not Seen (0/$totalAssignees)"
+                else -> "Seen $viewedOrSubmittedCount/$totalAssignees"
+            }
+    }
+
+    fun summarizeTaskSeen(
+        task: TaskItem,
+        storedAssignments: List<TaskAssignment>,
+        members: List<TeamMember> = emptyList(),
+        submissions: List<TaskSubmission> = emptyList(),
+        attachments: List<TaskAttachment> = emptyList()
+    ): TaskSeenSummary {
+        val effective = buildEffectiveAssignmentsForTask(
+            task = task,
+            storedAssignments = storedAssignments,
+            members = members,
+            submissions = submissions,
+            attachments = attachments
+        )
+        val seenCount = effective.count { it.effectiveSeenStatus == TaskSeenStatus.SEEN }
+        val submittedCount = effective.count { it.effectiveSeenStatus == TaskSeenStatus.SUBMITTED }
+        val notSeenCount = effective.count { it.effectiveSeenStatus == TaskSeenStatus.NOT_SEEN }
+        return TaskSeenSummary(
+            totalAssignees = effective.size,
+            seenCount = seenCount,
+            submittedCount = submittedCount,
+            notSeenCount = notSeenCount
+        )
     }
 
     fun computeTaskCategorySummaries(
@@ -684,8 +1099,14 @@ object PointsCalculator {
         period: LeaderboardPeriod,
         transactions: List<PointTransaction>,
         members: List<TeamMember>,
-        referenceMillis: Long = System.currentTimeMillis()
+        referenceMillis: Long = System.currentTimeMillis(),
+        pointAdjustments: List<PointAdjustment> = emptyList()
     ): List<LeaderboardEntry> {
+        val periodStartMillis = when (period) {
+            LeaderboardPeriod.LIFETIME -> 0L
+            LeaderboardPeriod.WEEKLY -> IstTime.currentWeekRangeMillisIst(referenceMillis).first
+            LeaderboardPeriod.MONTHLY -> IstTime.currentMonthRangeMillisIst(referenceMillis).first
+        }
         val filteredTx = when (period) {
             LeaderboardPeriod.LIFETIME -> transactions
             LeaderboardPeriod.WEEKLY -> {
@@ -697,15 +1118,33 @@ object PointsCalculator {
                 transactions.filter { it.awardedAtMillis in start..end }
             }
         }
+        val scopedManualAdj = pointAdjustments.filter { adj ->
+            val isLeaderboardManual =
+                adj.adjustmentType == "LEADERBOARD_MANUAL" || adj.taskId == "LEADERBOARD_MANUAL"
+            if (!isLeaderboardManual) return@filter false
+            if (period == LeaderboardPeriod.LIFETIME) return@filter true
+            val ms = adj.createdAt?.toDate()?.time ?: 0L
+            ms <= 0L || ms >= periodStartMillis
+        }
+        val manualDeltaByMember = scopedManualAdj.groupBy { it.memberUid }.mapValues { (_, list) ->
+            round2(
+                list.sumOf { adj ->
+                    adj.deltaPoints ?: (adj.adjustedPoints - adj.previousPoints)
+                }
+            )
+        }
         val txByMember = filteredTx.groupBy { it.memberUid }
         val activeMembers = members.filter {
             it.parsedRole == MemberRole.MEMBER && it.accountStatus == "ACTIVE"
         }
         val rows = activeMembers.map { member ->
             val list = txByMember[member.uid].orEmpty()
-            val total = round2(list.sumOf { it.finalPoints })
+            val txTotal = list.sumOf { it.finalPoints }
             val autoTotal = round2(list.sumOf { it.autoPoints })
-            val adjDelta = round2(list.sumOf { it.finalPoints - it.autoPoints })
+            val txAdjDelta = list.sumOf { it.finalPoints - it.autoPoints }
+            val manualDelta = manualDeltaByMember[member.uid] ?: 0.0
+            val total = round2(max(0.0, txTotal + manualDelta))
+            val adjDelta = round2(txAdjDelta + manualDelta)
             LeaderboardEntry(
                 rank = 0,
                 memberUid = member.uid,

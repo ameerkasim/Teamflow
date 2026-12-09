@@ -1,6 +1,8 @@
 import type { Timestamp } from 'firebase/firestore';
 
 export type MemberRole = 'OWNER' | 'ADMIN' | 'MEMBER';
+export type WorkspaceType = 'COLLEGE' | 'CLASS';
+export type ReportFormat = 'PDF' | 'DOCX' | 'XLSX';
 export type AccountStatus = 'ACTIVE' | 'DEACTIVATED';
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'REVOKED' | 'EXPIRED';
 export type JoinRequestStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED';
@@ -14,6 +16,7 @@ export type TaskStatus =
   | 'BLOCKED'
   | 'CANCELLED';
 export type SubmissionReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CHANGES_REQUESTED';
+export type DailyUpdateApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type AssignmentStatus = 'ASSIGNED' | 'REMOVED';
 export type AssignmentWorkStatus =
   | 'NOT_STARTED'
@@ -38,6 +41,11 @@ export const MEMBER_ROLE_LABELS: Record<MemberRole, string> = {
   OWNER: 'Owner',
   ADMIN: 'Admin',
   MEMBER: 'Member',
+};
+
+export const WORKSPACE_TYPE_LABELS: Record<WorkspaceType, string> = {
+  COLLEGE: 'College Workspace',
+  CLASS: 'Class Workspace',
 };
 
 export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
@@ -187,6 +195,7 @@ export interface Team {
   id: string;
   name: string;
   description?: string | null;
+  workspaceType?: WorkspaceType | string;
   timezone: string;
   adminUid: string;
   adminEmail: string;
@@ -200,6 +209,32 @@ export interface Team {
   allowSelfRevision: boolean;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
+}
+
+export interface WorkspaceSharedFile {
+  id: string;
+  teamId: string;
+  adminUid: string;
+  uploaderUid: string;
+  uploaderName: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  downloadUrl: string;
+  description?: string | null;
+  workspaceType?: WorkspaceType | string | null;
+  createdAt?: Timestamp | Date | null;
+}
+
+export interface WorkPreviewItem {
+  id: string;
+  teamId: string;
+  teamName: string;
+  workspaceType: WorkspaceType;
+  task: TaskItem;
+  submission: TaskSubmission;
+  attachments: TaskAttachment[];
 }
 
 export interface TeamMember {
@@ -295,12 +330,14 @@ export interface TaskItem {
   category: string;
   tags: string[];
   priority: TaskPriority | string;
+  manualPriority?: TaskPriority | string | null;
   status: TaskStatus | string;
   assigneeUids: string[];
   assigneeNames: string[];
   createdByUid: string;
   createdByName: string;
   startDate: string;
+  startTime?: string | null;
   dueDate: string;
   dueTime: string;
   estimatedHours: number;
@@ -308,6 +345,7 @@ export interface TaskItem {
   progressPercent: number;
   assignedAtMillis: number;
   deadlineAtMillis: number;
+  accessWindowExpiresAtMillis?: number;
   maxPoints: number;
   aiEvaluationConfig?: AiEvaluationConfig | null;
   blockerReason?: string | null;
@@ -340,6 +378,7 @@ export interface TaskSubmission {
   hoursSpent: number;
   submittedAtMillis: number;
   autoCalculatedPoints: number;
+  obtainedMarks?: number | null;
   aiEvaluationStatus?: 'NONE' | 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | string;
   aiEvaluationId?: string | null;
   reviewStatus: SubmissionReviewStatus | string;
@@ -350,6 +389,8 @@ export interface TaskSubmission {
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
 }
+
+export type TaskSeenStatus = 'NOT_SEEN' | 'SEEN' | 'SUBMITTED';
 
 export interface TaskAssignment {
   id: string;
@@ -378,6 +419,7 @@ export interface TaskAssignment {
   timeTakenMillis: number;
   maxPoints: number;
   autoPoints: number;
+  obtainedMarks?: number | null;
   manualAdjustedPoints?: number | null;
   finalPoints: number;
   adjustmentReason?: string | null;
@@ -391,6 +433,9 @@ export interface TaskAssignment {
   reviewedAtMillis?: number | null;
   proofStatus: AssignmentProofStatus | string;
   proofCount: number;
+  seen: boolean;
+  seenAt?: Timestamp | Date | null;
+  seenAtMillis: number;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
 }
@@ -443,7 +488,17 @@ export interface DailyUpdate {
   tomorrowPlan?: string | null;
   hoursWorked: number;
   revisionCount: number;
+  submittedAtMillis?: number;
+  approvalStatus?: DailyUpdateApprovalStatus | string;
+  reviewedByUid?: string | null;
+  reviewedByName?: string | null;
+  reviewedAtMillis?: number | null;
+  reviewFeedback?: string | null;
   attachmentName?: string | null;
+  attachmentUrl?: string | null;
+  attachmentStoragePath?: string | null;
+  attachmentMimeType?: string | null;
+  attachmentSizeBytes?: number | null;
   createdAt?: Timestamp | Date | null;
   updatedAt?: Timestamp | Date | null;
 }
@@ -578,6 +633,8 @@ export interface PointAdjustment {
   teamId: string;
   taskId: string;
   taskTitle: string;
+  adjustmentType?: 'TASK_OVERRIDE' | 'LEADERBOARD_MANUAL' | string;
+  deltaPoints?: number;
   memberUid: string;
   memberName: string;
   adminUid: string;
@@ -630,6 +687,10 @@ export function parseMemberRole(raw?: string | null): MemberRole {
     default:
       return 'MEMBER';
   }
+}
+
+export function parseWorkspaceType(raw?: string | null): WorkspaceType {
+  return (raw || '').toUpperCase() === 'COLLEGE' ? 'COLLEGE' : 'CLASS';
 }
 
 export function effectiveMemberRole(member: TeamMember, team: Team): MemberRole {
@@ -736,6 +797,17 @@ export function parseSubmissionReviewStatus(raw?: string | null): SubmissionRevi
   }
 }
 
+export function parseDailyUpdateApprovalStatus(raw?: string | null): DailyUpdateApprovalStatus {
+  switch ((raw || '').toUpperCase()) {
+    case 'APPROVED':
+      return 'APPROVED';
+    case 'REJECTED':
+      return 'REJECTED';
+    default:
+      return 'PENDING';
+  }
+}
+
 export function parseAnnouncementPriority(raw?: string | null): AnnouncementPriority {
   switch ((raw || '').toUpperCase()) {
     case 'IMPORTANT':
@@ -832,4 +904,3 @@ export interface ScheduledTask {
   createdAt: Timestamp | null;
   updatedAt: Timestamp | null;
 }
-

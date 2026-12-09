@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Upload, Image as ImageIcon, Trash2, Eye, Download, Clock, Calendar, Zap, Check } from 'lucide-react';
+import { X, Upload, Image as ImageIcon, Trash2, Eye, Download, Clock, Calendar, Zap, Check, Paperclip } from 'lucide-react';
 import {
-  TASK_PRIORITY_LABELS,
   parseAccountStatus,
   parseMemberRole,
   parseTaskPriority,
@@ -17,19 +16,31 @@ import {
   type DailyUpdateRevision,
   type ScheduleTargetMode,
   SCHEDULE_TARGET_MODE_LABELS,
+  TASK_PRIORITY_LABELS,
   timestampToMillis,
 } from '../types/models';
 import {
   calculateAutoEarnedPoints,
   effectiveAssignedAtMillis,
   effectiveDeadlineAtMillis,
+  effectiveMaxPoints,
+  extractYearFromSkills,
+  formatMarkNumber,
+  formatObtainedOverTotal,
   formatPoints,
+  round2,
+  type LeaderboardEntry,
 } from '../utils/analyticsAndPoints';
-import { formatMillisIst, todayDate, daysAgoDate, parseIstDateTimeToMillis } from '../utils/istTime';
-import { MAX_DESCRIPTION_IMAGES } from '../utils/attachments';
+import { formatMillisIst, todayDate, daysAgoDate, istTimeString, parseIstDateTimeToMillis } from '../utils/istTime';
+import {
+  ACCEPT_ALL_SUPPORTED_FILES,
+  formatBytes,
+  MAX_DESCRIPTION_IMAGES,
+  validateTaskOrWorkspaceFile,
+} from '../utils/attachments';
 import { MemberAvatarBadge } from './Badges';
 import { FilePreviewModal } from './FilePreviewModal';
-import { fetchAttachmentsForTask } from '../services/taskService';
+import { fetchAttachmentsForTask, parseEstimatedHours } from '../services/taskService';
 
 const CATEGORIES = ['General', 'Engineering', 'Design', 'Operations', 'Marketing', 'Research', 'QA'];
 const DEPARTMENTS = ['CSE', 'ECE', 'MECH', 'CIVIL', 'AI&DS', 'IT', 'EEE'];
@@ -51,11 +62,14 @@ export const TaskEditorModal: React.FC<{
     priority: TaskPriority;
     assignees: TeamMember[];
     startDate: string;
+    startTime?: string;
     dueDate: string;
     dueTime: string;
     estimatedHours: number;
+    maxPointsOverride?: number | null;
     existingDescriptionImageUrls: string[];
     pendingImageFiles: File[];
+    pendingReferenceFiles: File[];
     isScheduled?: boolean;
     scheduledPublishDate?: string;
     scheduledPublishTime?: string;
@@ -88,12 +102,16 @@ export const TaskEditorModal: React.FC<{
   const [description, setDescription] = useState(editingTask?.description || '');
   const [instructions, setInstructions] = useState(editingTask?.instructions || '');
   const [category, setCategory] = useState(editingTask?.category || 'General');
-  const [tagsText, setTagsText] = useState((editingTask?.tags || []).join(', '));
   const [priority, setPriority] = useState<TaskPriority>(
     editingTask ? parseTaskPriority(editingTask.priority) : 'MEDIUM'
   );
+  const [tagsInput, setTagsInput] = useState((editingTask?.tags || []).join(', '));
+  const [maxPointsInput, setMaxPointsInput] = useState(
+    editingTask && editingTask.maxPoints > 0 ? formatMarkNumber(editingTask.maxPoints) : ''
+  );
   const [selectedUids, setSelectedUids] = useState<string[]>(editingTask?.assigneeUids || []);
   const [startDate, setStartDate] = useState(editingTask?.startDate || todayDate());
+  const [startTime, setStartTime] = useState(editingTask?.startTime || istTimeString());
   const [dueDate, setDueDate] = useState(editingTask?.dueDate || daysAgoDate(-1));
   const [dueTime, setDueTime] = useState(editingTask?.dueTime || '18:00');
   const [estimatedHours, setEstimatedHours] = useState(String(editingTask?.estimatedHours ?? 2));
@@ -101,8 +119,41 @@ export const TaskEditorModal: React.FC<{
     editingTask?.descriptionImageUrls || []
   );
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [pendingReferenceFiles, setPendingReferenceFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setIsScheduled(false);
+    setPublishDate(todayDate());
+    setPublishTime('09:00');
+    setTargetMode('ALL');
+    setSelectedDepartments(['CSE']);
+    setSelectedAcademicYears(['3rd Year']);
+    setSelectedSections(['Sec A']);
+    setDueDurationHours('24');
+    setTitle(editingTask?.title || '');
+    setDescription(editingTask?.description || '');
+    setInstructions(editingTask?.instructions || '');
+    setCategory(editingTask?.category || 'General');
+    setPriority(editingTask ? parseTaskPriority(editingTask.priority) : 'MEDIUM');
+    setTagsInput((editingTask?.tags || []).join(', '));
+    setMaxPointsInput(
+      editingTask && editingTask.maxPoints > 0 ? formatMarkNumber(editingTask.maxPoints) : ''
+    );
+    setSelectedUids(editingTask?.assigneeUids || []);
+    setStartDate(editingTask?.startDate || todayDate());
+    setStartTime(editingTask?.startTime || istTimeString());
+    setDueDate(editingTask?.dueDate || daysAgoDate(-1));
+    setDueTime(editingTask?.dueTime || '18:00');
+    setEstimatedHours(String(editingTask?.estimatedHours ?? 2));
+    setExistingImages(editingTask?.descriptionImageUrls || []);
+    setPendingFiles([]);
+    setPendingReferenceFiles([]);
+    setSubmitting(false);
+    setError(null);
+  }, [open, editingTask]);
 
   if (!open) return null;
 
@@ -137,6 +188,25 @@ export const TaskEditorModal: React.FC<{
       setPendingFiles((prev) => [...prev, ...files.slice(0, slots)]);
     }
     e.target.value = '';
+  };
+
+  const handleReferenceFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+    setError(null);
+    const valid: File[] = [];
+    for (const f of picked) {
+      try {
+        validateTaskOrWorkspaceFile(f);
+        valid.push(f);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unsupported reference file.');
+      }
+    }
+    if (valid.length > 0) {
+      setPendingReferenceFiles((prev) => [...prev, ...valid].slice(0, 10));
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -178,6 +248,22 @@ export const TaskEditorModal: React.FC<{
       }
     }
 
+    let parsedMaxPoints: number | null = null;
+    if (maxPointsInput.trim()) {
+      const val = Number(maxPointsInput.trim());
+      if (!Number.isFinite(val) || val <= 0 || val > 10000) {
+        setError('Total points must be a number between 1 and 10,000.');
+        return;
+      }
+      parsedMaxPoints = val;
+    }
+
+    const cleanTags = tagsInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
     setSubmitting(true);
     try {
       await onSave({
@@ -185,19 +271,18 @@ export const TaskEditorModal: React.FC<{
         description: description.trim(),
         instructions: instructions.trim(),
         category: category.trim() || 'General',
-        tags: tagsText
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-          .slice(0, 10),
+        tags: cleanTags,
         priority,
         assignees: chosen,
         startDate: isScheduled ? publishDate : startDate,
+        startTime: isScheduled ? publishTime : startTime,
         dueDate,
         dueTime,
-        estimatedHours: Number(estimatedHours) || 1,
+        estimatedHours: parseEstimatedHours(estimatedHours, 2),
+        maxPointsOverride: parsedMaxPoints,
         existingDescriptionImageUrls: existingImages,
         pendingImageFiles: pendingFiles,
+        pendingReferenceFiles,
         isScheduled,
         scheduledPublishDate: publishDate,
         scheduledPublishTime: publishTime,
@@ -235,8 +320,9 @@ export const TaskEditorModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 w-9 rounded-full bg-[#F7F4F3] hover:bg-[#EBE7E5] flex items-center justify-center"
+            disabled={submitting}
+            onClick={() => !submitting && onClose()}
+            className="h-9 w-9 rounded-full bg-[#F7F4F3] hover:bg-[#EBE7E5] flex items-center justify-center disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -285,13 +371,13 @@ export const TaskEditorModal: React.FC<{
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-[#525252] mb-1">Category</label>
               <select
                 value={CATEGORIES.includes(category) ? category : 'General'}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2.5 text-sm text-[#171717]"
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2.5 text-sm text-[#171717]"
               >
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
@@ -302,23 +388,47 @@ export const TaskEditorModal: React.FC<{
             </div>
             <div>
               <label className="block text-xs font-semibold text-[#525252] mb-1">Priority</label>
-              <div className="grid grid-cols-4 gap-1.5">
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as TaskPriority)}
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2.5 text-sm text-[#171717]"
+              >
                 {(['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as TaskPriority[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPriority(p)}
-                    className={`rounded-xl py-2 text-xs font-semibold transition ${
-                      priority === p
-                        ? 'bg-[#171717] text-white'
-                        : 'bg-[#F7F4F3] text-[#525252] hover:bg-[#EBE7E5]'
-                    }`}
-                  >
+                  <option key={p} value={p}>
                     {TASK_PRIORITY_LABELS[p]}
-                  </button>
+                  </option>
                 ))}
-              </div>
+              </select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">
+                Total Points (optional)
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="10000"
+                step="0.5"
+                value={maxPointsInput}
+                onChange={(e) => setMaxPointsInput(e.target.value)}
+                placeholder="Auto by deadline"
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2.5 text-sm text-[#171717]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#525252] mb-1">
+              Tags (comma-separated, optional)
+            </label>
+            <input
+              type="text"
+              maxLength={200}
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+              placeholder="e.g., frontend, urgent, milestone"
+              className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2 text-sm text-[#171717]"
+            />
           </div>
 
           {isScheduled && (
@@ -501,7 +611,9 @@ export const TaskEditorModal: React.FC<{
                         <MemberAvatarBadge name={m.displayName} photoUrl={m.photoUrl} size="sm" />
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-bold text-[#171717] truncate">{m.displayName}</p>
-                          <p className="text-[11px] text-[#777777] truncate">{m.jobTitle || m.email}</p>
+                          <p className="text-[11px] text-[#777777] truncate">
+                            {[m.jobTitle, extractYearFromSkills(m.skills)].filter(Boolean).join(' • ') || m.email}
+                          </p>
                         </div>
                         <input
                           type="checkbox"
@@ -517,7 +629,7 @@ export const TaskEditorModal: React.FC<{
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className={`grid grid-cols-2 ${isScheduled ? 'sm:grid-cols-3' : 'sm:grid-cols-5'} gap-3`}>
             {!isScheduled && (
               <div>
                 <label className="block text-xs font-semibold text-[#525252] mb-1">Start Date</label>
@@ -526,6 +638,18 @@ export const TaskEditorModal: React.FC<{
                   required
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
+                />
+              </div>
+            )}
+            {!isScheduled && (
+              <div>
+                <label className="block text-xs font-semibold text-[#525252] mb-1">Start Time (IST)</label>
+                <input
+                  type="time"
+                  required
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
                   className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-xs text-[#171717]"
                 />
               </div>
@@ -567,6 +691,9 @@ export const TaskEditorModal: React.FC<{
               />
             </div>
           </div>
+          <p className="text-[11px] text-[#777777]">
+            Unopened member tasks lock automatically after Start Time + Est. Hours (set Est. Hours to 0 for no access-window limit).
+          </p>
 
           <div>
             <label className="block text-xs font-semibold text-[#525252] mb-1">Description</label>
@@ -594,18 +721,55 @@ export const TaskEditorModal: React.FC<{
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[#525252] mb-1">
-              Tags (comma separated)
-            </label>
-            <input
-              type="text"
-              value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
-              placeholder="release, ui, sprint-4"
-              className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2 text-sm text-[#171717]"
-            />
-          </div>
+          {!isScheduled && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-[#525252] flex items-center gap-1.5">
+                  <Paperclip className="h-3.5 w-3.5 text-[#3478E8]" />
+                  Reference Attachments ({pendingReferenceFiles.length}/10)
+                </label>
+                {pendingReferenceFiles.length < 10 && (
+                  <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#F7F4F3] border border-[#EBE7E5] text-[#171717] px-3 py-1.5 text-xs font-semibold hover:bg-[#EBE7E5]">
+                    <Upload className="h-3.5 w-3.5" /> Add Files
+                    <input
+                      type="file"
+                      accept={ACCEPT_ALL_SUPPORTED_FILES}
+                      multiple
+                      onChange={handleReferenceFilePick}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+              <p className="text-[11px] text-[#777777]">
+                Supports PNG, JPG, WEBP, GIF, PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT, CSV, ZIP, RTF (max 10 MB/file).
+              </p>
+              {pendingReferenceFiles.length > 0 && (
+                <div className="space-y-1.5">
+                  {pendingReferenceFiles.map((file, idx) => (
+                    <div
+                      key={`${file.name}-${idx}`}
+                      className="rounded-xl bg-[#F7F4F3] border border-[#EBE7E5] px-3 py-2 text-xs flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[#171717] truncate block">{file.name}</span>
+                        <span className="text-[11px] text-[#777777]">
+                          {formatBytes(file.size)} • {file.type || 'Document'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPendingReferenceFiles((p) => p.filter((_, i) => i !== idx))}
+                        className="text-red-600 hover:bg-red-50 rounded-lg px-2 py-1 text-xs font-bold"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -657,8 +821,9 @@ export const TaskEditorModal: React.FC<{
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#EBE7E5]">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-2xl border border-[#EBE7E5] px-5 py-2.5 text-sm font-semibold text-[#525252] hover:bg-[#F7F4F3]"
+            disabled={submitting}
+            onClick={() => !submitting && onClose()}
+            className="rounded-2xl border border-[#EBE7E5] px-5 py-2.5 text-sm font-semibold text-[#525252] hover:bg-[#F7F4F3] disabled:opacity-50"
           >
             Cancel
           </button>
@@ -816,6 +981,7 @@ export const SubmitWorkModal: React.FC<{
     challenges: string;
     blockers: string;
     nextAction: string;
+    proofFiles: File[];
   }) => Promise<void>;
 }> = ({ open, task, nextRevisionNumber, onClose, onSubmit }) => {
   const [workCompleted, setWorkCompleted] = useState('');
@@ -825,10 +991,44 @@ export const SubmitWorkModal: React.FC<{
   const [challenges, setChallenges] = useState('');
   const [blockers, setBlockers] = useState('');
   const [nextAction, setNextAction] = useState('');
+  const [proofFiles, setProofFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setWorkCompleted('');
+    setProgressPercent(100);
+    setHoursSpent('1.5');
+    setExplanation('');
+    setChallenges('');
+    setBlockers('');
+    setNextAction('');
+    setProofFiles([]);
+    setSubmitting(false);
+    setError(null);
+  }, [open, task.id, nextRevisionNumber]);
+
   if (!open) return null;
+
+  const handleProofFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+    setError(null);
+    const valid: File[] = [];
+    for (const f of picked) {
+      try {
+        validateTaskOrWorkspaceFile(f);
+        valid.push(f);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Unsupported proof file.');
+      }
+    }
+    if (valid.length > 0) {
+      setProofFiles((prev) => [...prev, ...valid].slice(0, 10));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -848,7 +1048,9 @@ export const SubmitWorkModal: React.FC<{
         challenges: challenges.trim(),
         blockers: blockers.trim(),
         nextAction: nextAction.trim(),
+        proofFiles,
       });
+      setProofFiles([]);
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Submission failed.');
@@ -872,8 +1074,9 @@ export const SubmitWorkModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center"
+            disabled={submitting}
+            onClick={() => !submitting && onClose()}
+            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -971,11 +1174,60 @@ export const SubmitWorkModal: React.FC<{
           />
         </div>
 
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="text-xs font-semibold text-[#525252] flex items-center gap-1.5">
+              <Paperclip className="h-3.5 w-3.5 text-[#3478E8]" />
+              Proof Files ({proofFiles.length}/10)
+            </label>
+            {proofFiles.length < 10 && (
+              <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#E8F1FD] text-[#1D4ED8] px-3 py-1.5 text-xs font-semibold hover:bg-blue-100">
+                <Upload className="h-3.5 w-3.5" /> Attach Proof
+                <input
+                  type="file"
+                  accept={ACCEPT_ALL_SUPPORTED_FILES}
+                  multiple
+                  onChange={handleProofFilePick}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+          <p className="text-[11px] text-[#777777]">
+            PNG, JPG, WEBP, GIF, PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT, CSV, ZIP, RTF (max 10 MB/file).
+          </p>
+          {proofFiles.length > 0 && (
+            <div className="space-y-1.5">
+              {proofFiles.map((file, idx) => (
+                <div
+                  key={`${file.name}-${idx}`}
+                  className="rounded-xl bg-[#F7F4F3] border border-[#EBE7E5] px-3 py-2 text-xs flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#171717] truncate block">{file.name}</span>
+                    <span className="text-[11px] text-[#777777]">
+                      {formatBytes(file.size)} • {file.type || 'Proof file'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProofFiles((p) => p.filter((_, i) => i !== idx))}
+                    className="text-red-600 hover:bg-red-50 rounded-lg px-2 py-1 text-xs font-bold"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         <div className="flex justify-end gap-3 pt-2">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-2xl border border-[#EBE7E5] px-4 py-2.5 text-sm font-semibold text-[#525252]"
+            disabled={submitting}
+            onClick={() => !submitting && onClose()}
+            className="rounded-2xl border border-[#EBE7E5] px-4 py-2.5 text-sm font-semibold text-[#525252] disabled:opacity-50"
           >
             Cancel
           </button>
@@ -998,6 +1250,7 @@ export const ReviewSubmissionModal: React.FC<{
   task: TaskItem;
   submission: TaskSubmission;
   onClose: () => void;
+  onSaveObtainedMarks?: (obtainedMarks: number) => Promise<void>;
   onReview: (payload: {
     decision: SubmissionReviewStatus;
     feedback: string;
@@ -1005,9 +1258,10 @@ export const ReviewSubmissionModal: React.FC<{
     adjustmentReason: string;
   }) => Promise<void>;
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
-}> = ({ open, team, task, submission, onClose, onReview, onShowToast }) => {
+}> = ({ open, team, task, submission, onClose, onSaveObtainedMarks, onReview, onShowToast }) => {
   const assignedMs = effectiveAssignedAtMillis(task);
   const deadlineMs = effectiveDeadlineAtMillis(task);
+  const maxPoints = effectiveMaxPoints(task);
   const firstSubMs =
     submission.submittedAtMillis > 0
       ? submission.submittedAtMillis
@@ -1016,14 +1270,42 @@ export const ReviewSubmissionModal: React.FC<{
 
   const [decision, setDecision] = useState<SubmissionReviewStatus>('APPROVED');
   const [feedback, setFeedback] = useState('');
+  const [obtainedMarksInput, setObtainedMarksInput] = useState(
+    submission.obtainedMarks != null
+      ? formatMarkNumber(submission.obtainedMarks)
+      : formatMarkNumber(autoPts)
+  );
+  const [savedMarks, setSavedMarks] = useState<number | null>(submission.obtainedMarks ?? null);
+  const [savingMarks, setSavingMarks] = useState(false);
   const [overridePoints, setOverridePoints] = useState(false);
-  const [manualPoints, setManualPoints] = useState(String(autoPts));
+  const [manualPoints, setManualPoints] = useState(
+    String(submission.obtainedMarks ?? autoPts)
+  );
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const [previewAtt, setPreviewAtt] = useState<TaskAttachment | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setDecision('APPROVED');
+    setFeedback('');
+    setSavedMarks(submission.obtainedMarks ?? null);
+    setObtainedMarksInput(
+      submission.obtainedMarks != null
+        ? formatMarkNumber(submission.obtainedMarks)
+        : formatMarkNumber(autoPts)
+    );
+    setSavingMarks(false);
+    setOverridePoints(false);
+    setManualPoints(String(submission.obtainedMarks ?? autoPts));
+    setReason('');
+    setSubmitting(false);
+    setError(null);
+    setPreviewAtt(null);
+  }, [open, submission.id, submission.obtainedMarks, autoPts]);
 
   useEffect(() => {
     if (!open || !team || !task) return;
@@ -1039,6 +1321,32 @@ export const ReviewSubmissionModal: React.FC<{
   }, [open, team, task]);
 
   if (!open) return null;
+
+  const busy = submitting || savingMarks;
+
+  const handleSaveMarks = async () => {
+    if (!onSaveObtainedMarks) return;
+    setError(null);
+    const val = Number(obtainedMarksInput.trim());
+    if (!Number.isFinite(val) || val < 0) {
+      setError('Enter valid non-negative obtained marks.');
+      return;
+    }
+    if (maxPoints > 0 && val > maxPoints) {
+      setError(`Obtained marks cannot exceed total task points (${formatPoints(maxPoints)}).`);
+      return;
+    }
+    setSavingMarks(true);
+    try {
+      await onSaveObtainedMarks(val);
+      setSavedMarks(val);
+      setManualPoints(formatMarkNumber(val));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save obtained marks.');
+    } finally {
+      setSavingMarks(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1079,7 +1387,7 @@ export const ReviewSubmissionModal: React.FC<{
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xl"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between">
           <div>
@@ -1090,8 +1398,9 @@ export const ReviewSubmissionModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center"
+            disabled={busy}
+            onClick={() => !busy && onClose()}
+            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1100,9 +1409,15 @@ export const ReviewSubmissionModal: React.FC<{
         <div className="rounded-2xl bg-[#F7F4F3] p-3.5 text-xs space-y-1">
           <p className="font-semibold text-[#171717]">{submission.workCompleted}</p>
           <p className="text-[#777777]">
-            Submitted {formatMillisIst(firstSubMs)} • Auto-calculated reward:{' '}
+            Submitted {formatMillisIst(firstSubMs)} • Total Task Points:{' '}
+            <strong className="text-[#171717]">{formatPoints(maxPoints)}</strong> • Auto reward:{' '}
             <strong className="text-[#171717]">{formatPoints(autoPts)}</strong>
           </p>
+          {savedMarks !== null && (
+            <p className="text-[#3F6212] font-bold">
+              Saved Obtained Marks (Pending): {formatObtainedOverTotal(savedMarks, maxPoints)}
+            </p>
+          )}
         </div>
 
         {/* Submitted Attachments & Proofs */}
@@ -1163,11 +1478,46 @@ export const ReviewSubmissionModal: React.FC<{
           </div>
         )}
 
+        {onSaveObtainedMarks && (
+          <div className="rounded-2xl border border-[#EBE7E5] bg-[#FAF8F7] p-3.5 space-y-2">
+            <label className="block text-xs font-bold text-[#171717]">
+              Grade Obtained Marks (0 – {formatMarkNumber(maxPoints)} pts) without approving
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max={maxPoints > 0 ? maxPoints : 10000}
+                value={obtainedMarksInput}
+                onChange={(e) => {
+                  setObtainedMarksInput(e.target.value);
+                  setError(null);
+                }}
+                placeholder="Obtained marks"
+                className="flex-1 rounded-xl border border-[#EBE7E5] bg-white px-3 py-2 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveMarks()}
+                className="rounded-xl bg-[#E6D9F5] hover:bg-[#d8c4f0] text-[#5B21B6] px-3.5 py-2 text-xs font-bold disabled:opacity-50"
+              >
+                {savingMarks ? 'Saving...' : 'Save Marks'}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#777777]">
+              Saves obtained marks while keeping submission Pending until final approval.
+            </p>
+          </div>
+        )}
+
         <div className="grid grid-cols-3 gap-2">
           {(['APPROVED', 'CHANGES_REQUESTED', 'REJECTED'] as SubmissionReviewStatus[]).map((d) => (
             <button
               key={d}
               type="button"
+              disabled={busy}
               onClick={() => setDecision(d)}
               className={`rounded-2xl py-2.5 px-2 text-xs font-bold border transition ${
                 decision === d
@@ -1193,7 +1543,7 @@ export const ReviewSubmissionModal: React.FC<{
                 onChange={(e) => setOverridePoints(e.target.checked)}
                 className="h-4 w-4 accent-[#3478E8]"
               />
-              Manually override auto-calculated points ({formatPoints(autoPts)})
+              Manually override approval points ({formatPoints(savedMarks ?? autoPts)})
             </label>
             {overridePoints && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
@@ -1236,14 +1586,15 @@ export const ReviewSubmissionModal: React.FC<{
         <div className="flex justify-end gap-3 pt-1">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-2xl border border-[#EBE7E5] px-4 py-2.5 text-sm font-semibold text-[#525252]"
+            disabled={busy}
+            onClick={() => !busy && onClose()}
+            className="rounded-2xl border border-[#EBE7E5] px-4 py-2.5 text-sm font-semibold text-[#525252] disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={busy}
             className="rounded-2xl bg-[#171717] hover:bg-black text-white px-5 py-2.5 text-sm font-semibold disabled:opacity-50"
           >
             {submitting ? 'Submitting...' : 'Confirm Decision'}
@@ -1265,6 +1616,14 @@ export const ManualPointsAdjustmentModal: React.FC<{
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setPoints(String(assignment.finalPoints));
+    setReason('');
+    setSubmitting(false);
+    setError(null);
+  }, [open, assignment.id, assignment.finalPoints]);
 
   if (!open) return null;
 
@@ -1373,6 +1732,193 @@ export const ManualPointsAdjustmentModal: React.FC<{
   );
 };
 
+export const LeaderboardPointAdjustmentModal: React.FC<{
+  open: boolean;
+  members: TeamMember[];
+  entries: LeaderboardEntry[];
+  initialMemberUid?: string | null;
+  onClose: () => void;
+  onAdjust: (payload: { member: TeamMember; deltaPoints: number; reason: string }) => Promise<void>;
+}> = ({ open, members, entries, initialMemberUid, onClose, onAdjust }) => {
+  const eligibleMembers = useMemo(
+    () =>
+      members.filter(
+        (m) => parseMemberRole(m.role) === 'MEMBER' && parseAccountStatus(m.accountStatus) === 'ACTIVE'
+      ),
+    [members]
+  );
+
+  const [selectedUid, setSelectedUid] = useState(initialMemberUid || eligibleMembers[0]?.uid || '');
+  const [deltaInput, setDeltaInput] = useState('10');
+  const [reason, setReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedUid(initialMemberUid || eligibleMembers[0]?.uid || '');
+    setDeltaInput('10');
+    setReason('');
+    setSubmitting(false);
+    setError(null);
+  }, [open, initialMemberUid, eligibleMembers]);
+
+  if (!open) return null;
+
+  const selectedMember = eligibleMembers.find((m) => m.uid === selectedUid) || null;
+  const selectedEntry = entries.find((e) => e.memberUid === selectedUid) || null;
+  const currentTotal = selectedEntry?.totalPoints ?? 0;
+  const parsedDelta = Number(deltaInput);
+  const previewScore = Number.isFinite(parsedDelta)
+    ? round2(Math.max(0, currentTotal + parsedDelta))
+    : currentTotal;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMember) {
+      setError('Select an active member to adjust points.');
+      return;
+    }
+    if (!Number.isFinite(parsedDelta) || parsedDelta === 0 || parsedDelta < -10000 || parsedDelta > 10000) {
+      setError('Enter a valid non-zero point adjustment between -10000 and +10000.');
+      return;
+    }
+    if (reason.trim().length < 3) {
+      setError('Provide an audit reason (at least 3 characters).');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onAdjust({
+        member: selectedMember,
+        deltaPoints: round2(parsedDelta),
+        reason: reason.trim(),
+      });
+      onClose();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save leaderboard adjustment.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-md rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xl"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-lg font-bold text-[#171717]">Leaderboard Point Adjustment</h3>
+            <p className="text-xs text-[#777777]">Add bonus points or apply deductions with an audit log.</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {error && (
+          <div className="rounded-2xl bg-[#FEE2E2] text-[#B91C1C] px-4 py-2 text-xs font-semibold">
+            {error}
+          </div>
+        )}
+
+        {eligibleMembers.length === 0 ? (
+          <p className="rounded-2xl bg-[#FEF3C7] text-[#B45309] p-4 text-xs font-semibold">
+            No active members found on the leaderboard.
+          </p>
+        ) : (
+          <>
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">Member *</label>
+              <select
+                value={selectedUid}
+                onChange={(e) => setSelectedUid(e.target.value)}
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2.5 text-sm text-[#171717]"
+              >
+                {eligibleMembers.map((m) => (
+                  <option key={m.uid} value={m.uid}>
+                    {m.displayName} ({m.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedEntry && (
+              <div className="rounded-2xl bg-[#F7F4F3] p-3 text-xs space-y-1">
+                <p>
+                  Current Total: <strong>{formatPoints(currentTotal)}</strong> (Rank #{selectedEntry.rank})
+                </p>
+                <p className="text-[#525252]">
+                  Auto Earned: {formatPoints(selectedEntry.autoPointsTotal)} • Prior Adjustments:{' '}
+                  {selectedEntry.adjustmentDeltaTotal >= 0 ? '+' : ''}
+                  {formatPoints(selectedEntry.adjustmentDeltaTotal)}
+                </p>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">
+                Point Delta (+ bonus / - deduction) *
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min="-10000"
+                max="10000"
+                required
+                value={deltaInput}
+                onChange={(e) => setDeltaInput(e.target.value)}
+                placeholder="e.g., 10 or -5"
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2.5 text-sm font-bold text-[#171717]"
+              />
+              <p className="text-[11px] text-[#3F6212] font-semibold mt-1">
+                Preview New Score: {formatPoints(previewScore)} (clamped ≥ 0)
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1">Reason *</label>
+              <textarea
+                rows={2}
+                required
+                maxLength={500}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g., Outstanding standup consistency or missed deadline penalty..."
+                className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2.5 text-sm text-[#171717]"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold text-[#525252]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="rounded-2xl bg-[#171717] text-white px-5 py-2 text-sm font-semibold disabled:opacity-50"
+              >
+                {submitting ? 'Applying...' : 'Apply Adjustment'}
+              </button>
+            </div>
+          </>
+        )}
+      </form>
+    </div>
+  );
+};
+
 export const DailyUpdateModal: React.FC<{
   open: boolean;
   existing?: DailyUpdate | null;
@@ -1387,6 +1933,7 @@ export const DailyUpdateModal: React.FC<{
     tomorrowPlan: string;
     hoursWorked: number;
     attachmentName: string;
+    attachmentFile?: File | null;
   }) => Promise<void>;
 }> = ({ open, existing, onClose, onSubmit }) => {
   const [date, setDate] = useState(existing?.date || todayDate());
@@ -1398,10 +1945,43 @@ export const DailyUpdateModal: React.FC<{
   const [tomorrowPlan, setTomorrowPlan] = useState(existing?.tomorrowPlan || '');
   const [hoursWorked, setHoursWorked] = useState(String(existing?.hoursWorked ?? 8));
   const [attachmentName, setAttachmentName] = useState(existing?.attachmentName || '');
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setDate(existing?.date || todayDate());
+    setCompletedToday(existing?.completedToday || '');
+    setWorkInProgress(existing?.workInProgress || '');
+    setPendingTasks(existing?.pendingTasks || '');
+    setChallenges(existing?.challenges || '');
+    setBlockers(existing?.blockers || '');
+    setTomorrowPlan(existing?.tomorrowPlan || '');
+    setHoursWorked(String(existing?.hoursWorked ?? 8));
+    setAttachmentName(existing?.attachmentName || '');
+    setAttachmentFile(null);
+    setSubmitting(false);
+    setError(null);
+  }, [open, existing]);
+
   if (!open) return null;
+
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = e.target.files?.[0];
+    e.target.value = '';
+    if (!picked) return;
+    setError(null);
+    try {
+      validateTaskOrWorkspaceFile(picked);
+      setAttachmentFile(picked);
+      if (!attachmentName.trim()) {
+        setAttachmentName(picked.name);
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unsupported attachment file.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1409,6 +1989,8 @@ export const DailyUpdateModal: React.FC<{
       setError('Enter what you completed today.');
       return;
     }
+    const parsedHours = Number(hoursWorked);
+    const cleanHours = Number.isFinite(parsedHours) ? Math.max(0, Math.min(24, parsedHours)) : 0;
     setSubmitting(true);
     setError(null);
     try {
@@ -1420,8 +2002,9 @@ export const DailyUpdateModal: React.FC<{
         challenges: challenges.trim(),
         blockers: blockers.trim(),
         tomorrowPlan: tomorrowPlan.trim(),
-        hoursWorked: Number(hoursWorked) || 0,
+        hoursWorked: cleanHours,
         attachmentName: attachmentName.trim(),
+        attachmentFile,
       });
       onClose();
     } catch (err: unknown) {
@@ -1518,40 +2101,75 @@ export const DailyUpdateModal: React.FC<{
           </div>
         </div>
 
+        <div>
+          <label className="block text-xs font-semibold text-[#525252] mb-1">Pending Tasks</label>
+          <input
+            type="text"
+            value={pendingTasks}
+            onChange={(e) => setPendingTasks(e.target.value)}
+            className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm"
+          />
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-semibold text-[#525252] mb-1">Pending Tasks</label>
+            <label className="block text-xs font-semibold text-[#525252] mb-1">Challenges</label>
             <input
               type="text"
-              value={pendingTasks}
-              onChange={(e) => setPendingTasks(e.target.value)}
+              value={challenges}
+              onChange={(e) => setChallenges(e.target.value)}
+              placeholder="Technical or coordination challenges..."
               className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[#525252] mb-1">Blockers / Challenges</label>
+            <label className="block text-xs font-semibold text-[#525252] mb-1">Blockers</label>
             <input
               type="text"
-              value={blockers || challenges}
-              onChange={(e) => {
-                setBlockers(e.target.value);
-                setChallenges(e.target.value);
-              }}
+              value={blockers}
+              onChange={(e) => setBlockers(e.target.value)}
+              placeholder="Dependencies blocking progress..."
               className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm"
             />
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-[#525252] mb-1">
-            Reference Note / Link Label (optional)
-          </label>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-xs font-semibold text-[#525252]">
+              Attachment / Supporting File (optional, max 10 MB)
+            </label>
+            <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#E8F1FD] text-[#1D4ED8] px-3 py-1.5 text-xs font-semibold hover:bg-blue-100">
+              <Upload className="h-3.5 w-3.5" />
+              {attachmentFile ? 'Replace File' : 'Upload File'}
+              <input
+                type="file"
+                accept={ACCEPT_ALL_SUPPORTED_FILES}
+                onChange={handleFilePick}
+                className="hidden"
+              />
+            </label>
+          </div>
+          {attachmentFile && (
+            <div className="rounded-2xl bg-[#ECF7D4]/60 border border-[#C8DE75] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#3F6212] truncate">
+                {attachmentFile.name} ({formatBytes(attachmentFile.size)})
+              </span>
+              <button
+                type="button"
+                onClick={() => setAttachmentFile(null)}
+                className="text-[#B91C1C] font-bold hover:underline shrink-0"
+              >
+                Remove
+              </button>
+            </div>
+          )}
           <input
             type="text"
             maxLength={200}
             value={attachmentName}
             onChange={(e) => setAttachmentName(e.target.value)}
-            placeholder="PR #42, design-spec.pdf, etc."
+            placeholder="PR #42, design-spec.pdf, or optional label..."
             className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-3 py-2 text-sm"
           />
         </div>

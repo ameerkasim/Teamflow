@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Award, Medal, Sparkles, Trophy } from 'lucide-react';
+import { Award, Medal, SlidersHorizontal, Sparkles, Trophy } from 'lucide-react';
 import {
+  type PointAdjustment,
   type PointTransaction,
   type Team,
   type TeamMember,
@@ -12,27 +13,44 @@ import {
   formatPoints,
   type LeaderboardPeriod,
 } from '../utils/analyticsAndPoints';
-import { formatMillisIst } from '../utils/istTime';
+import { formatMillisIst, formatTimestamp } from '../utils/istTime';
+import { adjustLeaderboardMemberPoints } from '../services/taskService';
 import { MemberAvatarBadge } from '../components/Badges';
+import { LeaderboardPointAdjustmentModal } from '../components/TaskModals';
 
 interface LeaderboardPageProps {
   team: Team;
   members: TeamMember[];
   pointTransactions: PointTransaction[];
+  pointAdjustments?: PointAdjustment[];
   uid: string;
+  isPrivileged?: boolean;
+  currentUserName?: string;
+  onShowToast?: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
   team,
   members,
   pointTransactions,
+  pointAdjustments = [],
   uid,
+  isPrivileged = false,
+  currentUserName = 'Admin',
+  onShowToast,
 }) => {
   const [period, setPeriod] = useState<LeaderboardPeriod>('LIFETIME');
+  const [adjustModalOpen, setAdjustModalOpen] = useState(false);
+  const [adjustMemberUid, setAdjustMemberUid] = useState<string | null>(null);
 
   const entries = useMemo(
-    () => computeLeaderboard(period, pointTransactions, members, team),
-    [period, pointTransactions, members, team]
+    () => computeLeaderboard(period, pointTransactions, members, team, Date.now(), pointAdjustments),
+    [period, pointTransactions, members, team, pointAdjustments]
+  );
+
+  const manualLeaderboardAdjustments = useMemo(
+    () => pointAdjustments.filter((adj) => adj.adjustmentType === 'LEADERBOARD_MANUAL'),
+    [pointAdjustments]
   );
 
   const periodMeta = LEADERBOARD_PERIODS.find((p) => p.key === period)!;
@@ -54,19 +72,33 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
           </div>
         </div>
 
-        <div className="inline-flex rounded-2xl bg-[#F7F4F3] p-1 border border-[#EBE7E5]">
-          {LEADERBOARD_PERIODS.map((p) => (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isPrivileged && (
             <button
-              key={p.key}
               type="button"
-              onClick={() => setPeriod(p.key)}
-              className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
-                period === p.key ? 'bg-[#171717] text-white' : 'text-[#525252] hover:text-[#171717]'
-              }`}
+              onClick={() => {
+                setAdjustMemberUid(entries[0]?.memberUid || null);
+                setAdjustModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#171717] hover:bg-black text-white px-4 py-2 text-xs font-bold shadow-xs"
             >
-              {p.label}
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#C8DE75]" /> Adjustment
             </button>
-          ))}
+          )}
+          <div className="inline-flex rounded-2xl bg-[#F7F4F3] p-1 border border-[#EBE7E5]">
+            {LEADERBOARD_PERIODS.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                onClick={() => setPeriod(p.key)}
+                className={`rounded-xl px-4 py-1.5 text-xs font-bold transition ${
+                  period === p.key ? 'bg-[#171717] text-white' : 'text-[#525252] hover:text-[#171717]'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -128,6 +160,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
                   <th className="pb-2.5 pr-3">Auto Earned</th>
                   <th className="pb-2.5 pr-3">Adjustments</th>
                   <th className="pb-2.5 text-right">Total Score</th>
+                  {isPrivileged && <th className="pb-2.5 pl-3 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EBE7E5]">
@@ -154,6 +187,20 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
                     <td className="py-3 text-right font-extrabold text-[#3F6212]">
                       {formatPoints(e.totalPoints)}
                     </td>
+                    {isPrivileged && (
+                      <td className="py-3 pl-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdjustMemberUid(e.memberUid);
+                            setAdjustModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[#EBE7E5] bg-[#F7F4F3] hover:bg-[#EBE7E5] px-2.5 py-1 text-[11px] font-semibold text-[#171717]"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" /> Adjust
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -190,6 +237,65 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
           </div>
         )}
       </div>
+
+      {/* Manual Leaderboard Adjustments Audit */}
+      {manualLeaderboardAdjustments.length > 0 && (
+        <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 space-y-3 shadow-xs">
+          <h3 className="text-sm font-bold text-[#171717] flex items-center gap-2">
+            <SlidersHorizontal className="h-4 w-4 text-[#3478E8]" /> Manual Leaderboard Adjustments (
+            {manualLeaderboardAdjustments.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {manualLeaderboardAdjustments.slice(0, 12).map((adj) => {
+              const delta = Number(adj.deltaPoints ?? adj.finalPoints - adj.previousPoints);
+              return (
+                <div key={adj.id} className="rounded-2xl bg-[#F7F4F3] p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#171717] truncate">
+                      {adj.memberName} • {formatPoints(adj.previousPoints)} → {formatPoints(adj.finalPoints)}
+                    </p>
+                    <p className="text-[11px] text-[#525252] truncate">
+                      {adj.reason} • By {adj.adjustedByName}
+                    </p>
+                    <p className="text-[10px] text-[#777777]">{formatTimestamp(adj.createdAt)}</p>
+                  </div>
+                  <span
+                    className={`text-xs font-extrabold whitespace-nowrap ${
+                      delta >= 0 ? 'text-[#3F6212]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {delta >= 0 ? '+' : ''}
+                    {formatPoints(delta)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {isPrivileged && (
+        <LeaderboardPointAdjustmentModal
+          open={adjustModalOpen}
+          members={members}
+          entries={entries}
+          initialMemberUid={adjustMemberUid}
+          onClose={() => setAdjustModalOpen(false)}
+          onAdjust={async ({ member, deltaPoints, reason }) => {
+            await adjustLeaderboardMemberPoints({
+              team,
+              member,
+              deltaPoints,
+              reason,
+              actorName: currentUserName,
+            });
+            onShowToast?.(
+              `Adjusted ${member.displayName} (${deltaPoints >= 0 ? '+' : ''}${formatPoints(deltaPoints)}).`,
+              'success'
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

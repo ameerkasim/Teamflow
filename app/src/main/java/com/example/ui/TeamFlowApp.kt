@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -107,12 +108,14 @@ import com.example.data.firebase.UiState
 import com.example.data.firebase.unwrapFirestoreError
 import com.example.data.local.WorkspacePreferences
 import com.example.data.model.TaskStatus
+import com.example.data.model.WorkPreviewItem
 import com.example.data.repository.GeneratedInvitationResult
 import com.example.data.repository.ResolvedInvitePreview
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TeamRepository
 import com.example.notifications.FcmPayloadParser
 import com.example.notifications.FcmTokenManager
+import com.example.notifications.NotificationDestination
 import com.example.notifications.NotificationNavigationTarget
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.example.ui.components.AppUpdateCoordinator
@@ -140,6 +143,7 @@ import com.example.ui.screens.TaskCategoryScreen
 import com.example.ui.screens.TaskDetailScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TeamManagementScreen
+import com.example.ui.screens.WorkPreviewScreen
 import com.example.ui.screens.WorkspaceOnboardingScreen
 import com.example.ui.screens.WorkspaceScreen
 import com.example.ui.theme.PrimaryBlack
@@ -167,6 +171,7 @@ enum class AdminNavSection(val label: String, val icon: ImageVector) {
     TASKS("Tasks", Icons.AutoMirrored.Outlined.Assignment),
     TASK_CATEGORY("Task Category", Icons.Outlined.Category),
     APPROVALS("Approvals", Icons.AutoMirrored.Outlined.FactCheck),
+    WORK_PREVIEW("Work Preview", Icons.Outlined.Preview),
     LEADERBOARD("Leaderboard", Icons.Outlined.EmojiEvents),
     UPDATES("Daily Updates", Icons.Outlined.EditCalendar),
     TEAM("Team", Icons.Outlined.Group),
@@ -180,6 +185,7 @@ enum class AdminNavSection(val label: String, val icon: ImageVector) {
 enum class MemberNavTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Outlined.Dashboard),
     TASKS("Tasks", Icons.AutoMirrored.Outlined.Assignment),
+    WORK_PREVIEW("Preview", Icons.Outlined.Preview),
     UPDATES("Updates", Icons.Outlined.EditCalendar),
     ALERTS("Alerts", Icons.Outlined.Notifications),
     PROFILE("Profile", Icons.Outlined.Person)
@@ -430,6 +436,7 @@ private fun AuthenticatedTeamFlowShell(
     val taskDetailState by viewModel.taskDetailState.collectAsStateWithLifecycle()
     val revisionsState by viewModel.dailyUpdateRevisionsState.collectAsStateWithLifecycle()
     val submittedQueue by viewModel.submittedTasksQueue.collectAsStateWithLifecycle()
+    val workPreviewsState by viewModel.workPreviewsState.collectAsStateWithLifecycle()
     val taskEvidenceSubmissions by viewModel.taskEvidenceSubmissions.collectAsStateWithLifecycle()
     val taskEvidenceAttachments by viewModel.taskEvidenceAttachments.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
@@ -595,6 +602,7 @@ private fun AuthenticatedTeamFlowShell(
                     taskDetailState = taskDetailState,
                     revisionsState = revisionsState,
                     submittedQueue = submittedQueue,
+                    workPreviewsState = workPreviewsState,
                     taskEvidenceSubmissions = taskEvidenceSubmissions,
                     taskEvidenceAttachments = taskEvidenceAttachments,
                     snackbarHostState = snackbarHostState,
@@ -626,6 +634,7 @@ private fun WorkspaceMainScaffold(
     taskDetailState: UiState<com.example.ui.viewmodel.TaskDetailBundle>,
     revisionsState: List<com.example.data.model.DailyUpdateRevision>,
     submittedQueue: Map<String, List<com.example.data.model.TaskSubmission>>,
+    workPreviewsState: UiState<List<WorkPreviewItem>>,
     taskEvidenceSubmissions: Map<String, List<com.example.data.model.TaskSubmission>>,
     taskEvidenceAttachments: Map<String, List<com.example.data.model.TaskAttachment>>,
     snackbarHostState: SnackbarHostState,
@@ -648,6 +657,8 @@ private fun WorkspaceMainScaffold(
     var showMemberWorkspace by rememberSaveable(bundle.team.id) { mutableStateOf(false) }
 
     var showCreateTaskDialog by remember { mutableStateOf(false) }
+    var createTaskSubmitting by remember { mutableStateOf(false) }
+    var createTaskDialogError by remember { mutableStateOf<String?>(null) }
     var showQuickDailyUpdateDialog by remember { mutableStateOf(false) }
 
     // Track already-seen notification IDs so newly arrived unread alerts trigger local Android notifications once
@@ -671,7 +682,8 @@ private fun WorkspaceMainScaffold(
                     teamId = bundle.team.id,
                     taskId = fresh.targetId,
                     type = fresh.type,
-                    targetType = fresh.targetType
+                    targetType = fresh.targetType,
+                    senderName = fresh.actorName
                 )
             }
         }
@@ -681,6 +693,92 @@ private fun WorkspaceMainScaffold(
         selectedTaskId = taskId
         viewModel.selectTask(taskId)
     }
+
+    val navigateFromNotification: (targetType: String?, type: String?, targetId: String?) -> Unit =
+        { targetType, type, targetId ->
+            val destination = FcmPayloadParser.resolveDestination(
+                targetType = targetType,
+                type = type,
+                targetId = targetId,
+                isAdmin = bundle.isAdmin
+            )
+            when (destination) {
+                NotificationDestination.TASK_DETAIL -> {
+                    if (!targetId.isNullOrBlank()) {
+                        showMemberLeaderboard = false
+                        showMemberWorkspace = false
+                        openTaskDetail(targetId)
+                    }
+                }
+                NotificationDestination.ANNOUNCEMENTS -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    showMemberLeaderboard = false
+                    showMemberWorkspace = false
+                    if (bundle.isAdmin) {
+                        adminSection = AdminNavSection.ANNOUNCEMENTS
+                    } else {
+                        memberTab = MemberNavTab.ALERTS
+                        memberAlertsSubTab = 1
+                    }
+                }
+                NotificationDestination.SCHEDULED_TASKS -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    tasksShowScheduledTab = true
+                    adminSection = AdminNavSection.TASKS
+                }
+                NotificationDestination.TEAM_JOIN_REQUESTS -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    adminTeamTab = 1
+                    adminSection = AdminNavSection.TEAM
+                }
+                NotificationDestination.WORKSPACE -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    showMemberLeaderboard = false
+                    if (bundle.isAdmin) {
+                        adminSection = AdminNavSection.WORKSPACE
+                    } else {
+                        showMemberWorkspace = true
+                    }
+                }
+                NotificationDestination.UPDATES -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    showMemberLeaderboard = false
+                    showMemberWorkspace = false
+                    if (bundle.isAdmin) {
+                        adminSection = AdminNavSection.UPDATES
+                    } else {
+                        memberTab = MemberNavTab.UPDATES
+                    }
+                }
+                NotificationDestination.LEADERBOARD -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    showMemberWorkspace = false
+                    if (bundle.isAdmin) {
+                        adminSection = AdminNavSection.LEADERBOARD
+                    } else {
+                        showMemberLeaderboard = true
+                    }
+                }
+                NotificationDestination.ALERTS_LIST -> {
+                    selectedTaskId = null
+                    viewModel.selectTask(null)
+                    showMemberLeaderboard = false
+                    showMemberWorkspace = false
+                    if (bundle.isAdmin) {
+                        adminSection = AdminNavSection.NOTIFICATIONS
+                    } else {
+                        memberTab = MemberNavTab.ALERTS
+                        memberAlertsSubTab = 0
+                    }
+                }
+            }
+        }
 
     LaunchedEffect(pendingNotificationTarget, bundle.team.id, teams) {
         val target = pendingNotificationTarget ?: return@LaunchedEffect
@@ -697,34 +795,7 @@ private fun WorkspaceMainScaffold(
         if (target.notificationId.isNotBlank()) {
             viewModel.markNotificationRead(bundle.team.id, target.notificationId)
         }
-        if (target.targetType.equals("ANNOUNCEMENT", ignoreCase = true)) {
-            selectedTaskId = null
-            viewModel.selectTask(null)
-            if (bundle.isAdmin) {
-                adminSection = AdminNavSection.ANNOUNCEMENTS
-            } else {
-                showMemberLeaderboard = false
-                showMemberWorkspace = false
-                memberTab = MemberNavTab.ALERTS
-                memberAlertsSubTab = 1
-            }
-        } else if (target.targetType.equals("SCHEDULED_TASK", ignoreCase = true)) {
-            selectedTaskId = null
-            viewModel.selectTask(null)
-            if (bundle.isAdmin) {
-                tasksShowScheduledTab = true
-                adminSection = AdminNavSection.TASKS
-            }
-        } else if (target.targetType.equals("JOIN_REQUEST", ignoreCase = true)) {
-            selectedTaskId = null
-            viewModel.selectTask(null)
-            if (bundle.isAdmin) {
-                adminTeamTab = 1
-                adminSection = AdminNavSection.TEAM
-            }
-        } else if (target.taskId.isNotBlank()) {
-            openTaskDetail(target.taskId)
-        }
+        navigateFromNotification(target.targetType, target.type, target.taskId)
         onConsumeNotificationTarget()
     }
 
@@ -751,22 +822,23 @@ private fun WorkspaceMainScaffold(
                     showMemberLeaderboard = false
                     memberTab = MemberNavTab.HOME
                 },
-                onEditTask = { task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est, existingImgs, pendingUris ->
+                onEditTask = { task, title, desc, inst, cat, tags, prio, assignees, start, due, time, est, existingImgs, pendingUris, pendingRefs ->
                     viewModel.updateTaskByAdmin(
-                        task,
-                        title,
-                        desc,
-                        inst,
-                        cat,
-                        tags,
-                        prio,
-                        assignees,
-                        start,
-                        due,
-                        time,
-                        est,
-                        existingImgs,
-                        pendingUris
+                        task = task,
+                        title = title,
+                        description = desc,
+                        instructions = inst,
+                        category = cat,
+                        tags = tags,
+                        priority = prio,
+                        assignees = assignees,
+                        startDate = start,
+                        dueDate = due,
+                        dueTime = time,
+                        estimatedHours = est,
+                        existingDescriptionImageUrls = existingImgs,
+                        pendingDescriptionImageUris = pendingUris,
+                        pendingReferenceFiles = pendingRefs
                     )
                 },
                 onAttachDescriptionImage = { task, uri ->
@@ -778,8 +850,8 @@ private fun WorkspaceMainScaffold(
                 onMemberProgressUpdate = { task, status, pct, hrs, reason ->
                     viewModel.updateMemberTaskStatus(task, status, pct, hrs, reason)
                 },
-                onSubmitWork = { task, rev, work, pct, exp, chal, blk, next, hrs, att ->
-                    viewModel.submitTaskWork(task, rev, work, pct, exp, chal, blk, next, hrs, att)
+                onSubmitWork = { task, rev, work, pct, exp, chal, blk, next, hrs, atts ->
+                    viewModel.submitTaskWork(task, rev, work, pct, exp, chal, blk, next, hrs, attachments = atts)
                 },
                 onReviewSubmission = { task, sub, decision, fb, manualPts, reason ->
                     viewModel.reviewSubmission(task, sub, decision, fb, manualPts, reason)
@@ -799,8 +871,8 @@ private fun WorkspaceMainScaffold(
                 onAddComment = { task, body ->
                     viewModel.addComment(task, bundle.isAdmin, body)
                 },
-                onUploadAttachment = { task, att ->
-                    viewModel.uploadTaskAttachment(task, att)
+                onUploadAttachment = { task, att, isRefDoc ->
+                    viewModel.uploadTaskAttachment(task, att, isReferenceDoc = isRefDoc)
                 },
                 onDeleteAttachment = { teamId, taskId, attId ->
                     viewModel.deleteAttachment(teamId, taskId, attId)
@@ -808,8 +880,67 @@ private fun WorkspaceMainScaffold(
                 onUploadVoiceMemo = { task, uri ->
                     viewModel.uploadVoiceMemo(task, uri)
                 },
+                onMarkTaskSeen = { task ->
+                    viewModel.markTaskSeenIfAssignee(task, bundle.isAdmin)
+                },
                 onShowMessage = { msg, isErr ->
                     viewModel.showFeedback(msg, isErr)
+                },
+                onEditTaskAsync = { task, title, desc, inst, cat, tags, prio, assignees, start, startTimeStr, due, time, est, maxPtsOverride, existingImgs, pendingUris, pendingRefs, onResult ->
+                    viewModel.updateTaskByAdmin(
+                        task = task,
+                        title = title,
+                        description = desc,
+                        instructions = inst,
+                        category = cat,
+                        tags = tags,
+                        priority = prio,
+                        assignees = assignees,
+                        startDate = start,
+                        dueDate = due,
+                        dueTime = time,
+                        estimatedHours = est,
+                        existingDescriptionImageUrls = existingImgs,
+                        pendingDescriptionImageUris = pendingUris,
+                        pendingReferenceFiles = pendingRefs,
+                        maxPointsOverride = maxPtsOverride,
+                        startTime = startTimeStr,
+                        onResult = onResult
+                    )
+                },
+                onSubmitWorkAsync = { task, rev, work, pct, exp, chal, blk, next, hrs, atts, onResult ->
+                    viewModel.submitTaskWork(
+                        task = task,
+                        nextRevisionNumber = rev,
+                        workCompleted = work,
+                        progressPercent = pct,
+                        explanation = exp,
+                        challenges = chal,
+                        blockers = blk,
+                        nextAction = next,
+                        hoursSpent = hrs,
+                        attachments = atts,
+                        onResult = { res -> onResult(res.map { }) }
+                    )
+                },
+                onReviewSubmissionAsync = { task, sub, decision, fb, manualPts, reason, onResult ->
+                    viewModel.reviewSubmission(
+                        task = task,
+                        submission = sub,
+                        decision = decision,
+                        feedback = fb,
+                        manualAdjustedPoints = manualPts,
+                        adjustmentReason = reason,
+                        onResult = onResult
+                    )
+                },
+                onSaveSubmissionObtainedMarks = { task, sub, marks, onResult ->
+                    viewModel.saveSubmissionObtainedMarks(
+                        task = task,
+                        submission = sub,
+                        obtainedMarks = marks,
+                        onResult = onResult
+                    )
                 }
             )
         }
@@ -994,12 +1125,14 @@ private fun WorkspaceMainScaffold(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .testTag("admin_topbar_brand_logo")
                                         )
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f, fill = false)) {
                                             Text(
                                                 text = adminSection.label,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = PrimaryBlack
+                                                color = PrimaryBlack,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = bundle.team.name,
@@ -1136,6 +1269,25 @@ private fun WorkspaceMainScaffold(
                                 },
                                 onSystemBackToDashboard = {
                                     adminSection = AdminNavSection.DASHBOARD
+                                },
+                                onReviewSubmissionAsync = { task, sub, decision, fb, manualPts, reason, onResult ->
+                                    viewModel.reviewSubmission(
+                                        task = task,
+                                        submission = sub,
+                                        decision = decision,
+                                        feedback = fb,
+                                        manualAdjustedPoints = manualPts,
+                                        adjustmentReason = reason,
+                                        onResult = onResult
+                                    )
+                                },
+                                onSaveSubmissionObtainedMarks = { task, sub, marks, onResult ->
+                                    viewModel.saveSubmissionObtainedMarks(
+                                        task = task,
+                                        submission = sub,
+                                        obtainedMarks = marks,
+                                        onResult = onResult
+                                    )
                                 }
                             )
 
@@ -1146,12 +1298,51 @@ private fun WorkspaceMainScaffold(
                                 onOpenTask = openTaskDetail,
                                 onReviewSubmission = { task, sub, decision, fb, manualPts, reason ->
                                     viewModel.reviewSubmission(task, sub, decision, fb, manualPts, reason)
+                                },
+                                onReviewSubmissionAsync = { task, sub, decision, fb, manualPts, reason, onResult ->
+                                    viewModel.reviewSubmission(
+                                        task = task,
+                                        submission = sub,
+                                        decision = decision,
+                                        feedback = fb,
+                                        manualAdjustedPoints = manualPts,
+                                        adjustmentReason = reason,
+                                        onResult = onResult
+                                    )
+                                },
+                                onSaveSubmissionObtainedMarks = { task, sub, marks, onResult ->
+                                    viewModel.saveSubmissionObtainedMarks(
+                                        task = task,
+                                        submission = sub,
+                                        obtainedMarks = marks,
+                                        onResult = onResult
+                                    )
+                                }
+                            )
+
+                            AdminNavSection.WORK_PREVIEW -> WorkPreviewScreen(
+                                workPreviewsState = workPreviewsState,
+                                onRefresh = { viewModel.refreshWorkPreviews() },
+                                onOpenTask = { tid, taskId ->
+                                    if (tid != bundle.team.id) viewModel.selectTeam(tid)
+                                    openTaskDetail(taskId)
+                                },
+                                onShowMessage = { msg, err ->
+                                    viewModel.showFeedback(msg, err)
                                 }
                             )
 
                             AdminNavSection.LEADERBOARD -> LeaderboardScreen(
                                 bundle = bundle,
-                                currentUserId = viewModel.currentUserId
+                                currentUserId = viewModel.currentUserId,
+                                onAdjustLeaderboardPoints = { member, delta, reason ->
+                                    viewModel.adjustLeaderboardMemberPoints(
+                                        team = bundle.team,
+                                        member = member,
+                                        deltaPoints = delta,
+                                        reason = reason
+                                    )
+                                }
                             )
 
                             AdminNavSection.UPDATES -> DailyUpdatesScreen(
@@ -1159,7 +1350,7 @@ private fun WorkspaceMainScaffold(
                                 currentUserId = viewModel.currentUserId,
                                 revisions = revisionsState,
                                 onLoadRevisions = { viewModel.selectDailyUpdateForRevisions(it) },
-                                onSubmitOrRevise = { existing, date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att ->
+                                onSubmitOrReviseWithAttachment = { existing, date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att, prep ->
                                     viewModel.submitDailyUpdate(
                                         team = bundle.team,
                                         existingUpdate = existing,
@@ -1171,8 +1362,15 @@ private fun WorkspaceMainScaffold(
                                         blockers = blockers,
                                         tomorrowPlan = tomorrow,
                                         hoursWorked = hrs,
-                                        attachmentName = att
+                                        attachmentName = att,
+                                        attachment = prep
                                     )
+                                },
+                                onReviewDailyUpdate = { upd, decision, feedback ->
+                                    viewModel.reviewDailyUpdate(bundle.team, upd, decision, feedback)
+                                },
+                                onShowMessage = { msg, err ->
+                                    viewModel.showFeedback(msg, err)
                                 }
                             )
 
@@ -1242,12 +1440,18 @@ private fun WorkspaceMainScaffold(
                                 isBusy = isBusy,
                                 onSelectTeam = { viewModel.selectTeam(it) },
                                 onAcceptInvite = { viewModel.acceptInvitation(it) },
-                                onCreateWorkspace = { name, desc, hrs ->
-                                    viewModel.createWorkspace(name, desc, hrs)
+                                onCreateWorkspace = { name, desc, hrs, wsType ->
+                                    viewModel.createWorkspace(name, desc, hrs, wsType)
                                 },
                                 onJoinByToken = onJoinByToken,
-                                onUpdateTeamSettings = { teamObj, name, desc, tz, hrs, selfRev ->
-                                    viewModel.updateTeamSettings(teamObj, name, desc, tz, hrs, selfRev)
+                                onUpdateTeamSettings = { teamObj, name, desc, tz, hrs, selfRev, wsType ->
+                                    viewModel.updateTeamSettings(teamObj, name, desc, tz, hrs, selfRev, wsType)
+                                },
+                                onUploadSharedFile = { att, desc ->
+                                    viewModel.uploadSharedFile(bundle.team, att, desc)
+                                },
+                                onDeleteSharedFile = { file ->
+                                    viewModel.deleteSharedFile(bundle.team, file)
                                 },
                                 onSaveAppDownloadUrl = { url ->
                                     viewModel.saveAppDownloadUrl(bundle.team.id, url)
@@ -1294,6 +1498,9 @@ private fun WorkspaceMainScaffold(
                                 },
                                 onNotifyMessage = { msg ->
                                     viewModel.showFeedback(msg)
+                                },
+                                onDeleteWorkspace = { targetTeam ->
+                                    viewModel.deleteWorkspace(targetTeam)
                                 }
                             )
 
@@ -1339,18 +1546,7 @@ private fun WorkspaceMainScaffold(
                                 onMarkAllRead = { viewModel.markAllNotificationsRead(bundle.team.id, bundle.notifications) },
                                 onDeleteNotification = { id -> viewModel.deleteNotification(bundle.team.id, id) },
                                 onOpenTarget = { targetType, targetId ->
-                                    when (targetType) {
-                                        "ANNOUNCEMENT" -> adminSection = AdminNavSection.ANNOUNCEMENTS
-                                        "SCHEDULED_TASK" -> {
-                                            tasksShowScheduledTab = true
-                                            adminSection = AdminNavSection.TASKS
-                                        }
-                                        "JOIN_REQUEST" -> {
-                                            adminTeamTab = 1
-                                            adminSection = AdminNavSection.TEAM
-                                        }
-                                        else -> openTaskDetail(targetId)
-                                    }
+                                    navigateFromNotification(targetType, null, targetId)
                                 }
                             )
 
@@ -1461,7 +1657,7 @@ private fun WorkspaceMainScaffold(
                                         .clip(RoundedCornerShape(8.dp))
                                         .testTag("member_topbar_brand_logo")
                                 )
-                                Column {
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
                                     Text(
                                         text = when {
                                             showMemberWorkspace -> "Workspace"
@@ -1470,7 +1666,9 @@ private fun WorkspaceMainScaffold(
                                         },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = PrimaryBlack
+                                        color = PrimaryBlack,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = bundle.team.name,
@@ -1571,8 +1769,11 @@ private fun WorkspaceMainScaffold(
                                 },
                                 label = {
                                     Text(
-                                        tab.label,
+                                        text = tab.label,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                     )
@@ -1601,10 +1802,16 @@ private fun WorkspaceMainScaffold(
                         isBusy = isBusy,
                         onSelectTeam = { viewModel.selectTeam(it) },
                         onAcceptInvite = { viewModel.acceptInvitation(it) },
-                        onCreateWorkspace = { name, desc, hrs ->
-                            viewModel.createWorkspace(name, desc, hrs)
+                        onCreateWorkspace = { name, desc, hrs, wsType ->
+                            viewModel.createWorkspace(name, desc, hrs, wsType)
                         },
                         onJoinByToken = onJoinByToken,
+                        onUploadSharedFile = { att, desc ->
+                            viewModel.uploadSharedFile(bundle.team, att, desc)
+                        },
+                        onDeleteSharedFile = { file ->
+                            viewModel.deleteSharedFile(bundle.team, file)
+                        },
                         onNotifyMessage = { msg -> viewModel.showFeedback(msg) }
                     )
                 } else if (showMemberLeaderboard) {
@@ -1616,6 +1823,7 @@ private fun WorkspaceMainScaffold(
                     MemberNavTab.HOME -> MemberDashboardScreen(
                         memberName = effectiveName,
                         bundle = bundle,
+                        currentUserId = viewModel.currentUserId,
                         onOpenTask = openTaskDetail,
                         onStartTask = { task ->
                             viewModel.updateMemberTaskStatus(task, TaskStatus.IN_PROGRESS, 25L, task.loggedHours)
@@ -1641,12 +1849,24 @@ private fun WorkspaceMainScaffold(
                         }
                     )
 
+                    MemberNavTab.WORK_PREVIEW -> WorkPreviewScreen(
+                        workPreviewsState = workPreviewsState,
+                        onRefresh = { viewModel.refreshWorkPreviews() },
+                        onOpenTask = { tid, taskId ->
+                            if (tid != bundle.team.id) viewModel.selectTeam(tid)
+                            openTaskDetail(taskId)
+                        },
+                        onShowMessage = { msg, err ->
+                            viewModel.showFeedback(msg, err)
+                        }
+                    )
+
                     MemberNavTab.UPDATES -> DailyUpdatesScreen(
                         bundle = bundle,
                         currentUserId = viewModel.currentUserId,
                         revisions = revisionsState,
                         onLoadRevisions = { viewModel.selectDailyUpdateForRevisions(it) },
-                        onSubmitOrRevise = { existing, date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att ->
+                        onSubmitOrReviseWithAttachment = { existing, date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att, prep ->
                             viewModel.submitDailyUpdate(
                                 team = bundle.team,
                                 existingUpdate = existing,
@@ -1658,8 +1878,12 @@ private fun WorkspaceMainScaffold(
                                 blockers = blockers,
                                 tomorrowPlan = tomorrow,
                                 hoursWorked = hrs,
-                                attachmentName = att
+                                attachmentName = att,
+                                attachment = prep
                             )
+                        },
+                        onShowMessage = { msg, err ->
+                            viewModel.showFeedback(msg, err)
                         }
                     )
 
@@ -1700,11 +1924,7 @@ private fun WorkspaceMainScaffold(
                                 onMarkAllRead = { viewModel.markAllNotificationsRead(bundle.team.id, bundle.notifications) },
                                 onDeleteNotification = { id -> viewModel.deleteNotification(bundle.team.id, id) },
                                 onOpenTarget = { targetType, targetId ->
-                                    if (targetType == "ANNOUNCEMENT") {
-                                        memberAlertsSubTab = 1
-                                    } else {
-                                        openTaskDetail(targetId)
-                                    }
+                                    navigateFromNotification(targetType, null, targetId)
                                 }
                             )
                         } else {
@@ -1830,28 +2050,56 @@ private fun WorkspaceMainScaffold(
             teamId = bundle.team.id,
             adminUid = bundle.team.adminUid,
             createdByName = effectiveName,
-            onDismiss = { showCreateTaskDialog = false },
-            onSchedule = { scheduledTask ->
-                viewModel.createScheduledTask(scheduledTask)
-                showCreateTaskDialog = false
+            isSubmitting = createTaskSubmitting,
+            externalError = createTaskDialogError,
+            onDismiss = {
+                if (!createTaskSubmitting) {
+                    createTaskDialogError = null
+                    showCreateTaskDialog = false
+                }
             },
-            onSave = { title, desc, inst, cat, tags, prio, assignees, start, due, time, est, _, pendingImgUris ->
+            onSchedule = { scheduledTask ->
+                createTaskSubmitting = true
+                createTaskDialogError = null
+                viewModel.createScheduledTask(scheduledTask) { res ->
+                    createTaskSubmitting = false
+                    res.onSuccess {
+                        createTaskDialogError = null
+                        showCreateTaskDialog = false
+                    }.onFailure { err ->
+                        createTaskDialogError = err.localizedMessage ?: "Failed to schedule task."
+                    }
+                }
+            },
+            onSaveWithStartTime = { title, desc, inst, cat, tags, prio, assignees, start, startTimeStr, due, time, est, _, pendingImgUris, pendingRefs, maxPtsOverride ->
+                createTaskSubmitting = true
+                createTaskDialogError = null
                 viewModel.createTask(
-                    bundle.team,
-                    title,
-                    desc,
-                    inst,
-                    cat,
-                    tags,
-                    prio,
-                    assignees,
-                    start,
-                    due,
-                    time,
-                    est,
-                    pendingImgUris
-                )
-                showCreateTaskDialog = false
+                    team = bundle.team,
+                    title = title,
+                    description = desc,
+                    instructions = inst,
+                    category = cat,
+                    tags = tags,
+                    priority = prio,
+                    assignees = assignees,
+                    startDate = start,
+                    dueDate = due,
+                    dueTime = time,
+                    estimatedHours = est,
+                    pendingDescriptionImageUris = pendingImgUris,
+                    pendingReferenceFiles = pendingRefs,
+                    maxPointsOverride = maxPtsOverride,
+                    startTime = startTimeStr
+                ) { res ->
+                    createTaskSubmitting = false
+                    res.onSuccess {
+                        createTaskDialogError = null
+                        showCreateTaskDialog = false
+                    }.onFailure { err ->
+                        createTaskDialogError = err.localizedMessage ?: "Failed to create task."
+                    }
+                }
             }
         )
     }
@@ -1865,7 +2113,7 @@ private fun WorkspaceMainScaffold(
             existingUpdate = existingToday,
             selectedDate = today,
             onDismiss = { showQuickDailyUpdateDialog = false },
-            onSave = { date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att ->
+            onSaveWithAttachment = { date, completed, wip, pending, challenges, blockers, tomorrow, hrs, att, prep ->
                 viewModel.submitDailyUpdate(
                     team = bundle.team,
                     existingUpdate = existingToday,
@@ -1877,7 +2125,8 @@ private fun WorkspaceMainScaffold(
                     blockers = blockers,
                     tomorrowPlan = tomorrow,
                     hoursWorked = hrs,
-                    attachmentName = att
+                    attachmentName = att,
+                    attachment = prep
                 )
                 showQuickDailyUpdateDialog = false
             }

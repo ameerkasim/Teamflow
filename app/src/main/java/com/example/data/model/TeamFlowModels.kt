@@ -203,12 +203,34 @@ data class UserProfile(
     }
 }
 
+enum class WorkspaceType(val label: String, val badgeLabel: String) {
+    COLLEGE("College Workspace", "College"),
+    CLASS("Class Workspace", "Class");
+
+    companion object {
+        fun fromRaw(raw: String?): WorkspaceType =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CLASS
+    }
+}
+
+enum class ReportFormat(val label: String, val extension: String, val mimeType: String) {
+    PDF("PDF (.pdf)", "pdf", "application/pdf"),
+    DOCX("Word (.docx)", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    XLSX("Excel (.xlsx)", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+    companion object {
+        fun fromRaw(raw: String?): ReportFormat =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PDF
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class Team(
     @DocumentId val id: String = "",
     val name: String = "",
     val description: String? = null,
+    val workspaceType: String = WorkspaceType.CLASS.name,
     val timezone: String = "Asia/Kolkata",
     val adminUid: String = "",
     val adminEmail: String = "",
@@ -223,6 +245,9 @@ data class Team(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val parsedWorkspaceType: WorkspaceType
+        get() = WorkspaceType.fromRaw(workspaceType)
+
     val effectiveOwnerUid: String
         get() = ownerUid.ifBlank { adminUid }
 
@@ -247,15 +272,16 @@ data class Team(
     fun toCreateMap(): Map<String, Any> = buildMap {
         put("name", name.take(80))
         description?.takeIf { it.isNotBlank() }?.let { put("description", it.take(400)) }
+        put("workspaceType", parsedWorkspaceType.name)
         put("timezone", timezone.take(60))
         put("adminUid", adminUid)
         put("adminEmail", adminEmail.take(160))
         put("ownerUid", effectiveOwnerUid)
         put("ownerEmail", effectiveOwnerEmail.take(160))
-        put("adminUids", effectiveAdminUids().take(25))
-        if (pendingAdminEmails.isNotEmpty()) put("pendingAdminEmails", pendingAdminEmails.distinct().take(25))
-        put("memberUids", memberUids.distinct().take(25))
-        put("memberEmails", memberEmails.distinct().take(25))
+        put("adminUids", effectiveAdminUids().take(50))
+        if (pendingAdminEmails.isNotEmpty()) put("pendingAdminEmails", pendingAdminEmails.distinct().take(50))
+        put("memberUids", memberUids.distinct().take(250))
+        put("memberEmails", memberEmails.distinct().take(250))
         put("weeklyTargetHours", weeklyTargetHours.coerceIn(1L, 168L))
         put("allowSelfRevision", allowSelfRevision)
         put("createdAt", FieldValue.serverTimestamp())
@@ -486,12 +512,14 @@ data class TaskItem(
     val category: String = "General",
     val tags: List<String> = emptyList(),
     val priority: String = TaskPriority.MEDIUM.name,
+    val manualPriority: String? = null,
     val status: String = TaskStatus.ASSIGNED.name,
     val assigneeUids: List<String> = emptyList(),
     val assigneeNames: List<String> = emptyList(),
     val createdByUid: String = "",
     val createdByName: String = "",
     val startDate: String = "",
+    val startTime: String? = null,
     val dueDate: String = "",
     val dueTime: String = "18:00",
     val estimatedHours: Double = 2.0,
@@ -499,6 +527,7 @@ data class TaskItem(
     val progressPercent: Long = 0L,
     val assignedAtMillis: Long = 0L,
     val deadlineAtMillis: Long = 0L,
+    val accessWindowExpiresAtMillis: Long = 0L,
     val maxPoints: Double = 0.0,
     val blockerReason: String? = null,
     val cancellationReason: String? = null,
@@ -512,6 +541,7 @@ data class TaskItem(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedPriority: TaskPriority get() = TaskPriority.fromRaw(priority)
+    val parsedManualPriority: TaskPriority get() = TaskPriority.fromRaw(manualPriority ?: priority)
     val parsedStatus: TaskStatus get() = TaskStatus.fromRaw(status)
 
     fun toCreateMap(): Map<String, Any> = buildMap {
@@ -529,12 +559,14 @@ data class TaskItem(
         put("category", category.trim().ifBlank { "General" }.take(50))
         if (tags.isNotEmpty()) put("tags", tags.take(10))
         put("priority", priority)
+        put("manualPriority", TaskPriority.fromRaw(manualPriority ?: priority).name)
         put("status", TaskStatus.ASSIGNED.name)
         put("assigneeUids", assigneeUids.take(10))
         put("assigneeNames", assigneeNames.take(10))
         put("createdByUid", createdByUid)
         put("createdByName", createdByName.take(80))
         put("startDate", startDate.take(20))
+        startTime?.trim()?.takeIf { it.isNotBlank() }?.let { put("startTime", it.take(12)) }
         put("dueDate", dueDate.take(20))
         put("dueTime", dueTime.take(12))
         put("estimatedHours", estimatedHours.coerceIn(0.0, 500.0))
@@ -542,6 +574,7 @@ data class TaskItem(
         put("progressPercent", 0L)
         if (assignedAtMillis > 0L) put("assignedAtMillis", assignedAtMillis)
         if (deadlineAtMillis > 0L) put("deadlineAtMillis", deadlineAtMillis)
+        put("accessWindowExpiresAtMillis", accessWindowExpiresAtMillis.coerceAtLeast(0L))
         if (maxPoints >= 0.0) put("maxPoints", maxPoints.coerceIn(0.0, 10000.0))
         put("archived", false)
         put("createdAt", FieldValue.serverTimestamp())
@@ -569,6 +602,7 @@ data class TaskSubmission(
     val hoursSpent: Double = 0.0,
     val submittedAtMillis: Long = 0L,
     val autoCalculatedPoints: Double = 0.0,
+    val obtainedMarks: Double? = null,
     val reviewStatus: String = SubmissionReviewStatus.PENDING.name,
     val reviewFeedback: String? = null,
     val reviewedByUid: String? = null,
@@ -646,6 +680,11 @@ data class TaskAttachment(
     val mimeType: String = "application/octet-stream",
     val sizeBytes: Long = 0L,
     val previewBase64: String? = null,
+    val storagePath: String? = null,
+    val downloadUrl: String? = null,
+    @get:PropertyName("isReferenceDoc")
+    @PropertyName("isReferenceDoc")
+    val isReferenceDoc: Boolean = false,
     val submissionId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
@@ -653,15 +692,91 @@ data class TaskAttachment(
         put("teamId", teamId)
         put("taskId", taskId)
         put("adminUid", adminUid)
-        put("assigneeUids", assigneeUids.take(10))
+        put("assigneeUids", assigneeUids.take(100))
         put("uploaderUid", uploaderUid)
         put("uploaderName", uploaderName.take(80))
         put("fileName", fileName.take(200))
         put("mimeType", mimeType.take(120))
         put("sizeBytes", sizeBytes.coerceIn(0L, 10_485_760L))
         previewBase64?.takeIf { it.isNotBlank() }?.let { put("previewBase64", it.take(450_000)) }
-        submissionId?.takeIf { it.isNotBlank() }?.let { put("submissionId", it) }
+        storagePath?.takeIf { it.isNotBlank() }?.let { put("storagePath", it.take(500)) }
+        downloadUrl?.takeIf { it.isNotBlank() }?.let { put("downloadUrl", it.take(1200)) }
+        put("isReferenceDoc", isReferenceDoc)
+        submissionId?.takeIf { it.isNotBlank() }?.let { put("submissionId", it.take(128)) }
         put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WorkspaceSharedFile(
+    @DocumentId val id: String = "",
+    val teamId: String = "",
+    val adminUid: String = "",
+    val uploaderUid: String = "",
+    val uploaderName: String = "",
+    val fileName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val storagePath: String = "",
+    val downloadUrl: String = "",
+    val description: String? = null,
+    val workspaceType: String = WorkspaceType.CLASS.name,
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    val parsedWorkspaceType: WorkspaceType
+        get() = WorkspaceType.fromRaw(workspaceType)
+
+    fun toCreateMap(): Map<String, Any> = buildMap {
+        put("teamId", teamId)
+        put("adminUid", adminUid)
+        put("uploaderUid", uploaderUid)
+        put("uploaderName", uploaderName.take(80))
+        put("fileName", fileName.take(200))
+        put("mimeType", mimeType.take(120))
+        put("sizeBytes", sizeBytes.coerceIn(1L, 10_485_760L))
+        put("storagePath", storagePath.take(500))
+        put("downloadUrl", downloadUrl.take(1200))
+        description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it.take(500)) }
+        put("workspaceType", parsedWorkspaceType.name)
+        put("createdAt", FieldValue.serverTimestamp())
+    }
+}
+
+data class WorkPreviewItem(
+    val id: String,
+    val teamId: String,
+    val teamName: String,
+    val workspaceType: WorkspaceType,
+    val taskId: String,
+    val taskTitle: String,
+    val submissionId: String,
+    val memberUid: String,
+    val memberName: String,
+    val memberPhotoUrl: String? = null,
+    val submittedAtMillis: Long,
+    val reviewStatus: SubmissionReviewStatus,
+    val workCompleted: String,
+    val explanation: String? = null,
+    val challenges: String? = null,
+    val blockers: String? = null,
+    val nextAction: String? = null,
+    val progressPercent: Long = 100L,
+    val hoursSpent: Double = 0.0,
+    val revisionNumber: Long = 1L,
+    val reviewFeedback: String? = null,
+    val attachments: List<TaskAttachment> = emptyList(),
+    val finalPoints: Double = 0.0
+)
+
+enum class DailyUpdateApprovalStatus(val label: String) {
+    PENDING("Pending Review"),
+    APPROVED("Approved"),
+    REJECTED("Rejected");
+
+    companion object {
+        fun fromRaw(raw: String?): DailyUpdateApprovalStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
     }
 }
 
@@ -682,10 +797,23 @@ data class DailyUpdate(
     val tomorrowPlan: String? = null,
     val hoursWorked: Double = 0.0,
     val revisionCount: Long = 1L,
+    val submittedAtMillis: Long = 0L,
+    val approvalStatus: String = DailyUpdateApprovalStatus.PENDING.name,
+    val reviewFeedback: String? = null,
+    val reviewedByUid: String? = null,
+    val reviewedByName: String? = null,
+    val reviewedAtMillis: Long = 0L,
     val attachmentName: String? = null,
+    val attachmentUrl: String? = null,
+    val attachmentStoragePath: String? = null,
+    val attachmentMimeType: String? = null,
+    val attachmentSizeBytes: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val parsedApprovalStatus: DailyUpdateApprovalStatus
+        get() = DailyUpdateApprovalStatus.fromRaw(approvalStatus)
+
     fun toCreateMap(): Map<String, Any> = buildMap {
         put("teamId", teamId)
         put("adminUid", adminUid)
@@ -700,7 +828,13 @@ data class DailyUpdate(
         tomorrowPlan?.takeIf { it.isNotBlank() }?.let { put("tomorrowPlan", it.take(1500)) }
         put("hoursWorked", hoursWorked.coerceIn(0.0, 24.0))
         put("revisionCount", revisionCount.coerceIn(1L, 100L))
+        put("submittedAtMillis", if (submittedAtMillis > 0L) submittedAtMillis else System.currentTimeMillis())
+        put("approvalStatus", DailyUpdateApprovalStatus.PENDING.name)
         attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
+        attachmentUrl?.takeIf { it.isNotBlank() }?.let { put("attachmentUrl", it.take(1200)) }
+        attachmentStoragePath?.takeIf { it.isNotBlank() }?.let { put("attachmentStoragePath", it.take(500)) }
+        attachmentMimeType?.takeIf { it.isNotBlank() }?.let { put("attachmentMimeType", it.take(120)) }
+        attachmentSizeBytes?.let { put("attachmentSizeBytes", it.coerceIn(0L, 10_485_760L)) }
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -757,8 +891,8 @@ data class Announcement(
         put("pinned", pinned)
         expiresAtDate?.takeIf { it.isNotBlank() }?.let { put("expiresAtDate", it.take(20)) }
         attachmentName?.takeIf { it.isNotBlank() }?.let { put("attachmentName", it.take(200)) }
-        put("readByUids", readByUids.take(25))
-        put("memberUids", memberUids.take(25))
+        put("readByUids", readByUids.take(250))
+        put("memberUids", memberUids.take(250))
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -818,6 +952,13 @@ data class ApprovalHistory(
 )
 
 @Keep
+enum class TaskSeenStatus(val label: String) {
+    NOT_SEEN("Not Seen"),
+    SEEN("Seen"),
+    SUBMITTED("Submitted");
+}
+
+@Keep
 @IgnoreExtraProperties
 data class TaskAssignment(
     @DocumentId val id: String = "",
@@ -846,6 +987,7 @@ data class TaskAssignment(
     val timeTakenMillis: Long = 0L,
     val maxPoints: Double = 0.0,
     val autoPoints: Double = 0.0,
+    val obtainedMarks: Double? = null,
     val manualAdjustedPoints: Double? = null,
     val finalPoints: Double = 0.0,
     val adjustmentReason: String? = null,
@@ -859,6 +1001,9 @@ data class TaskAssignment(
     val reviewedAtMillis: Long = 0L,
     val proofStatus: String = ProofStatus.NONE.name,
     val proofCount: Long = 0L,
+    val seen: Boolean = false,
+    val seenAt: Timestamp? = null,
+    val seenAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -866,6 +1011,26 @@ data class TaskAssignment(
     val parsedWorkStatus: AssignmentWorkStatus get() = AssignmentWorkStatus.fromRaw(workStatus)
     val parsedSubmissionStatus: AssignmentSubmissionStatus get() = AssignmentSubmissionStatus.fromRaw(submissionStatus)
     val parsedProofStatus: ProofStatus get() = ProofStatus.fromRaw(proofStatus)
+
+    val effectiveSeenAtMillis: Long
+        get() = if (seenAtMillis > 0L) seenAtMillis else (seenAt?.toDate()?.time ?: 0L)
+
+    val hasSubmittedWork: Boolean
+        get() = submissionCount > 0L ||
+            parsedSubmissionStatus != AssignmentSubmissionStatus.NOT_SUBMITTED ||
+            parsedWorkStatus == AssignmentWorkStatus.SUBMITTED ||
+            parsedWorkStatus == AssignmentWorkStatus.APPROVED ||
+            approvalStatus.equals("PENDING", ignoreCase = true) ||
+            approvalStatus.equals("APPROVED", ignoreCase = true) ||
+            approvalStatus.equals("REJECTED", ignoreCase = true) ||
+            approvalStatus.equals("CHANGES_REQUESTED", ignoreCase = true)
+
+    val effectiveSeenStatus: TaskSeenStatus
+        get() = when {
+            hasSubmittedWork -> TaskSeenStatus.SUBMITTED
+            seen || effectiveSeenAtMillis > 0L -> TaskSeenStatus.SEEN
+            else -> TaskSeenStatus.NOT_SEEN
+        }
 
     fun toCreateMap(): Map<String, Any> = buildMap {
         put("teamId", teamId)
@@ -891,11 +1056,15 @@ data class TaskAssignment(
         if (timeTakenMillis > 0L) put("timeTakenMillis", timeTakenMillis)
         put("maxPoints", maxPoints.coerceIn(0.0, 10000.0))
         put("autoPoints", autoPoints.coerceIn(0.0, 10000.0))
+        obtainedMarks?.let { put("obtainedMarks", it.coerceIn(0.0, 10000.0)) }
         manualAdjustedPoints?.let { put("manualAdjustedPoints", it.coerceIn(0.0, 10000.0)) }
         put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
         put("approvalStatus", approvalStatus)
         put("proofStatus", proofStatus)
         put("proofCount", proofCount.coerceIn(0L, 500L))
+        put("seen", seen)
+        put("seenAtMillis", seenAtMillis.coerceAtLeast(0L))
+        if (seenAtMillis > 0L) put("seenAt", FieldValue.serverTimestamp())
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -975,7 +1144,7 @@ data class PointTransaction(
         put("adminUid", adminUid)
         put("memberUid", memberUid)
         put("memberName", memberName.trim().take(80))
-        put("memberUids", memberUids.distinct().take(25))
+        put("memberUids", memberUids.distinct().take(250))
         put("autoPoints", autoPoints.coerceIn(0.0, 10000.0))
         manualAdjustedPoints?.let { put("manualAdjustedPoints", it.coerceIn(0.0, 10000.0)) }
         put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
@@ -998,6 +1167,8 @@ data class PointAdjustment(
     val teamId: String = "",
     val taskId: String = "",
     val taskTitle: String = "",
+    val adjustmentType: String? = null,
+    val deltaPoints: Double? = null,
     val memberUid: String = "",
     val memberName: String = "",
     val adminUid: String = "",
@@ -1014,13 +1185,15 @@ data class PointAdjustment(
         put("teamId", teamId)
         put("taskId", taskId)
         put("taskTitle", taskTitle.trim().take(140))
+        adjustmentType?.takeIf { it.isNotBlank() }?.let { put("adjustmentType", it.take(40)) }
+        deltaPoints?.let { put("deltaPoints", it.coerceIn(-10_000.0, 10_000.0)) }
         put("memberUid", memberUid)
         put("memberName", memberName.trim().take(80))
         put("adminUid", adminUid)
-        put("previousPoints", previousPoints.coerceIn(0.0, 10000.0))
-        put("originalAutoPoints", originalAutoPoints.coerceIn(0.0, 10000.0))
-        put("adjustedPoints", adjustedPoints.coerceIn(0.0, 10000.0))
-        put("finalPoints", finalPoints.coerceIn(0.0, 10000.0))
+        put("previousPoints", previousPoints.coerceIn(0.0, 1_000_000.0))
+        put("originalAutoPoints", originalAutoPoints.coerceIn(0.0, 1_000_000.0))
+        put("adjustedPoints", adjustedPoints.coerceIn(0.0, 1_000_000.0))
+        put("finalPoints", finalPoints.coerceIn(0.0, 1_000_000.0))
         put("reason", reason.trim().take(500))
         put("adjustedByUid", adjustedByUid)
         put("adjustedByName", adjustedByName.trim().take(80))

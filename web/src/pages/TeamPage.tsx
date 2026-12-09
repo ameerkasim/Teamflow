@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Crown,
-  Download,
   History,
   MailPlus,
   QrCode,
@@ -41,8 +40,8 @@ import {
   updateMemberAccountStatus,
   updateMemberRole,
 } from '../services/teamService';
-import { buildJoinRequestActivityEvents, buildJoinRequestsCsv } from '../utils/joinRequestActivity';
-import { triggerTextDownload } from '../utils/attachments';
+import { buildJoinRequestActivityEvents } from '../utils/joinRequestActivity';
+import { extractYearFromSkills } from '../utils/analyticsAndPoints';
 import { buildDeepLinkUrl, buildWebLinkUrl, extractTokenFromInput } from '../utils/inviteTokens';
 import { formatMillisIst } from '../utils/istTime';
 import {
@@ -50,9 +49,10 @@ import {
   InvitationStatusBadge,
   JoinRequestStatusBadge,
   MemberAvatarBadge,
+  PillBadge,
   RoleBadge,
 } from '../components/Badges';
-import { JoinRequestsActivityLog, JoinRequestsStatusVisualizer } from '../components/Charts';
+import { JoinRequestsActivityLog } from '../components/Charts';
 import { ConfirmModal } from '../components/WorkspaceModals';
 import { WorkspaceQrModal } from '../components/WorkspaceQrModal';
 
@@ -172,7 +172,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({
       danger: true,
       action: async () => {
         await permanentlyDeleteTeamMember({ team, member, actorName: currentUserName });
-        onShowToast(`${member.displayName} permanently removed.`, 'info');
+        onShowToast('Successfully Removed Member', 'success');
       },
     });
   };
@@ -190,12 +190,6 @@ export const TeamPage: React.FC<TeamPageProps> = ({
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Refresh failed.', 'error');
     }
-  };
-
-  const handleExportCsv = () => {
-    const csv = buildJoinRequestsCsv(joinRequests, team.name);
-    triggerTextDownload(`issac_ttm_${team.id}_join_requests.csv`, csv);
-    onShowToast('Join requests CSV downloaded.', 'success');
   };
 
   return (
@@ -274,8 +268,12 @@ export const TeamPage: React.FC<TeamPageProps> = ({
                         {m.displayName} {m.uid === uid ? '(You)' : ''}
                       </p>
                       <p className="text-xs text-[#777777] truncate">{m.email}</p>
-                      {m.jobTitle && (
-                        <p className="text-[11px] font-semibold text-[#525252] mt-0.5">{m.jobTitle}</p>
+                      {(m.jobTitle || extractYearFromSkills(m.skills)) && (
+                        <p className="text-[11px] font-semibold text-[#525252] mt-0.5 truncate">
+                          {[m.jobTitle ? `Dept: ${m.jobTitle}` : '', extractYearFromSkills(m.skills)]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -358,17 +356,24 @@ export const TeamPage: React.FC<TeamPageProps> = ({
           <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 space-y-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-sm font-bold text-[#171717]">Join Requests &amp; Waiting List</h3>
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                disabled={joinRequests.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-2xl border border-[#EBE7E5] px-3.5 py-2 text-xs font-semibold text-[#171717] hover:bg-[#F7F4F3] disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" /> Export CSV
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <PillBadge
+                  label={`Pending: ${joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'PENDING').length}`}
+                  bgClass="bg-[#FEF3C7]"
+                  textClass="text-[#B45309]"
+                />
+                <PillBadge
+                  label={`Approved: ${joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'ACCEPTED').length}`}
+                  bgClass="bg-[#ECF7D4]"
+                  textClass="text-[#3F6212]"
+                />
+                <PillBadge
+                  label={`Declined: ${joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'REJECTED').length}`}
+                  bgClass="bg-[#FEE2E2]"
+                  textClass="text-[#B91C1C]"
+                />
+              </div>
             </div>
-
-            <JoinRequestsStatusVisualizer requests={joinRequests} />
 
             {joinRequests.length === 0 ? (
               <p className="text-xs text-[#777777] text-center py-6">

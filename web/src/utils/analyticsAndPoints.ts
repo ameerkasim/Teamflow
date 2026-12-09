@@ -2,20 +2,25 @@ import {
   effectiveMemberRole,
   parseAccountStatus,
   parseSubmissionReviewStatus,
+  parseTaskPriority,
   parseTaskStatus,
   timestampToMillis,
   type ApprovalHistory,
   type DailyUpdate,
+  type PointAdjustment,
   type PointTransaction,
   type TaskAssignment,
   type TaskAttachment,
   type TaskItem,
+  type TaskPriority,
   type TaskSubmission,
   type Team,
   type TeamMember,
 } from '../types/models';
 import {
   currentWeekStartMillis,
+  isoToIstDayStartMillis,
+  istDateString,
   isTaskOverdue,
   lastNDaysDates,
   monthStartMillis,
@@ -125,11 +130,37 @@ export function formatPoints(points: number): string {
   return `${round2(points).toFixed(2)} pts`;
 }
 
+export function formatMarkNumber(value: number): string {
+  const r = round2(value);
+  return Number.isInteger(r) ? String(r) : r.toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function formatObtainedOverTotal(obtained: number | null | undefined, maxPoints: number): string {
+  const totalStr = formatMarkNumber(Math.max(0, maxPoints));
+  if (obtained === undefined || obtained === null || !Number.isFinite(obtained)) {
+    return `Pending / ${totalStr} pts`;
+  }
+  return `${formatMarkNumber(Math.max(0, obtained))} / ${totalStr} pts`;
+}
+
+export function effectiveObtainedMarks(assignment: TaskAssignment): number | null {
+  if (assignment.obtainedMarks !== undefined && assignment.obtainedMarks !== null) {
+    return round2(assignment.obtainedMarks);
+  }
+  if (assignment.manualAdjustedPoints !== undefined && assignment.manualAdjustedPoints !== null) {
+    return round2(assignment.manualAdjustedPoints);
+  }
+  if (assignment.approvalStatus === 'APPROVED') {
+    return round2(assignment.finalPoints);
+  }
+  return null;
+}
+
 export function effectiveAssignedAtMillis(task: TaskItem): number {
   if (task.assignedAtMillis > 0) return task.assignedAtMillis;
   const createdMs = timestampToMillis(task.createdAt);
   if (createdMs > 0) return createdMs;
-  const parsed = parseIstDateTimeToMillis(task.startDate, '09:00');
+  const parsed = parseIstDateTimeToMillis(task.startDate, task.startTime || '09:00');
   return parsed ?? Date.now();
 }
 
@@ -138,6 +169,121 @@ export function effectiveDeadlineAtMillis(task: TaskItem): number {
   const parsed = parseIstDateTimeToMillis(task.dueDate, task.dueTime || '18:00');
   if (parsed !== null) return parsed;
   return effectiveAssignedAtMillis(task) + 3_600_000 * 24;
+}
+
+export function effectiveTaskStartTime(task: Pick<TaskItem, 'startTime'>): string {
+  const clean = (task.startTime || '').trim();
+  return clean || '09:00';
+}
+
+export function effectiveAccessWindowExpiresAtMillis(task: TaskItem): number {
+  const est = Number(task.estimatedHours ?? 0);
+  if (!Number.isFinite(est) || est <= 0) return 0;
+  if (task.accessWindowExpiresAtMillis && task.accessWindowExpiresAtMillis > 0) {
+    return task.accessWindowExpiresAtMillis;
+  }
+  const startMillis =
+    parseIstDateTimeToMillis(task.startDate, effectiveTaskStartTime(task)) ??
+    effectiveAssignedAtMillis(task);
+  return Math.round(startMillis + est * 3_600_000);
+}
+
+export function isTaskAccessWindowLockedForMember(
+  task: TaskItem,
+  assignment: Pick<TaskAssignment, 'approvalStatus' | 'submissionCount' | 'workStatus' | 'seen' | 'seenAtMillis'> | null | undefined,
+  isPrivileged: boolean,
+  nowMillis = Date.now()
+): boolean {
+  if (isPrivileged) return false;
+  const status = parseTaskStatus(task.status);
+  if (task.archived || status === 'APPROVED' || status === 'CANCELLED') return false;
+  const expiresAt = effectiveAccessWindowExpiresAtMillis(task);
+  if (expiresAt <= 0 || nowMillis <= expiresAt) return false;
+
+  if (assignment) {
+    if (
+      assignment.approvalStatus === 'APPROVED' ||
+      assignment.submissionCount > 0 ||
+      assignment.workStatus === 'IN_PROGRESS' ||
+      assignment.workStatus === 'SUBMITTED' ||
+      assignment.workStatus === 'APPROVED'
+    ) {
+      return false;
+    }
+    const seenMs = Number(assignment.seenAtMillis ?? 0);
+    if (assignment.seen && seenMs > 0 && seenMs <= expiresAt) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const PRIORITY_RANK: Record<TaskPriority, number> = {
+  LOW: 1,
+  MEDIUM: 2,
+  HIGH: 3,
+  URGENT: 4,
+};
+
+function maxTaskPriority(a: TaskPriority, b: TaskPriority): TaskPriority {
+  return PRIORITY_RANK[a] >= PRIORITY_RANK[b] ? a : b;
+}
+
+export interface EffectivePriorityResult {
+  effectivePriority: TaskPriority;
+  manualPriority: TaskPriority;
+  escalated: boolean;
+  escalationReason?: string;
+}
+
+export function effectiveTaskPriority(
+  task: TaskItem,
+  nowMillis = Date.now()
+): EffectivePriorityResult {
+  const manualPriority = parseTaskPriority(task.manualPriority || task.priority);
+  const storedPriority = parseTaskPriority(task.priority);
+  const basePriority = maxTaskPriority(manualPriority, storedPriority);
+  const status = parseTaskStatus(task.status);
+  if (task.archived || status === 'APPROVED' || status === 'CANCELLED') {
+    return { effectivePriority: basePriority, manualPriority, escalated: false };
+  }
+
+  const assignedMs = effectiveAssignedAtMillis(task);
+  const deadlineMs = effectiveDeadlineAtMillis(task);
+  const todayIst = istDateString(nowMillis);
+  const assignedDayIst = istDateString(assignedMs);
+  const todayDayStart = isoToIstDayStartMillis(todayIst) ?? 0;
+  const assignedDayStart = isoToIstDayStartMillis(assignedDayIst) ?? 0;
+  const elapsedDaysIst = Math.max(0, Math.floor((todayDayStart - assignedDayStart) / 86_400_000));
+  const hoursRemaining = (deadlineMs - nowMillis) / 3_600_000;
+  const totalWindow = Math.max(1, deadlineMs - assignedMs);
+  const progressRatio = Math.max(0, (nowMillis - assignedMs) / totalWindow);
+
+  let computed: TaskPriority = basePriority;
+  let reason: string | undefined;
+
+  if (nowMillis > deadlineMs) {
+    computed = 'URGENT';
+    reason = 'Overdue deadline';
+  } else if (task.dueDate === todayIst || (hoursRemaining > 0 && hoursRemaining <= 4)) {
+    computed = maxTaskPriority(basePriority, 'URGENT');
+    reason = task.dueDate === todayIst ? 'Due today (IST)' : 'Due within 4 hours';
+  } else if (progressRatio >= 0.7 || (hoursRemaining > 0 && hoursRemaining <= 24)) {
+    computed = maxTaskPriority(basePriority, 'HIGH');
+    reason = 'Approaching deadline';
+  } else if (elapsedDaysIst >= 1 || progressRatio >= 0.35) {
+    computed = maxTaskPriority(basePriority, 'MEDIUM');
+    reason = 'Aging active task';
+  }
+
+  const effectivePriority = maxTaskPriority(basePriority, computed);
+  const escalated = PRIORITY_RANK[effectivePriority] > PRIORITY_RANK[manualPriority];
+  return {
+    effectivePriority,
+    manualPriority,
+    escalated,
+    escalationReason: escalated ? reason : undefined,
+  };
 }
 
 export function calculateMaxPoints(assignedAtMillis: number, deadlineAtMillis: number): number {
@@ -474,6 +620,7 @@ export function buildEffectiveAssignmentsForTask(
       timeTakenMillis: timeTaken,
       maxPoints: maxPts,
       autoPoints: round2(computedAuto),
+      obtainedMarks: existing?.obtainedMarks ?? latestSub?.obtainedMarks ?? null,
       manualAdjustedPoints: existing?.manualAdjustedPoints ?? null,
       finalPoints: round2(effectiveFinal),
       adjustmentReason: existing?.adjustmentReason ?? null,
@@ -487,12 +634,101 @@ export function buildEffectiveAssignmentsForTask(
       reviewedAtMillis: existing?.reviewedAtMillis ?? null,
       proofStatus: memberProofCount > 0 ? 'UPLOADED' : 'NONE',
       proofCount: memberProofCount,
+      seen: Boolean(existing?.seen),
+      seenAt: existing?.seenAt ?? null,
+      seenAtMillis: Number(existing?.seenAtMillis ?? 0),
       createdAt: existing?.createdAt ?? null,
       updatedAt: existing?.updatedAt ?? null,
     });
   });
 
   return result.sort((a, b) => a.memberName.toLowerCase().localeCompare(b.memberName.toLowerCase()));
+}
+
+export function effectiveSeenAtMillis(assignment: TaskAssignment): number {
+  if (assignment.seenAtMillis > 0) return assignment.seenAtMillis;
+  return timestampToMillis(assignment.seenAt);
+}
+
+export function hasSubmittedWork(assignment: TaskAssignment): boolean {
+  return (
+    assignment.submissionCount > 0 ||
+    assignment.submissionStatus !== 'NOT_SUBMITTED' ||
+    assignment.workStatus === 'SUBMITTED' ||
+    assignment.workStatus === 'APPROVED' ||
+    assignment.approvalStatus.toUpperCase() === 'PENDING' ||
+    assignment.approvalStatus.toUpperCase() === 'APPROVED' ||
+    assignment.approvalStatus.toUpperCase() === 'REJECTED' ||
+    assignment.approvalStatus.toUpperCase() === 'CHANGES_REQUESTED'
+  );
+}
+
+export function effectiveSeenStatus(assignment: TaskAssignment): 'NOT_SEEN' | 'SEEN' | 'SUBMITTED' {
+  if (hasSubmittedWork(assignment)) return 'SUBMITTED';
+  if (assignment.seen || effectiveSeenAtMillis(assignment) > 0) return 'SEEN';
+  return 'NOT_SEEN';
+}
+
+export interface TaskSeenSummary {
+  totalAssignees: number;
+  seenCount: number;
+  submittedCount: number;
+  notSeenCount: number;
+  viewedOrSubmittedCount: number;
+  ownerBadgeText: string;
+}
+
+export function summarizeTaskSeen(
+  task: TaskItem,
+  storedAssignments: TaskAssignment[],
+  members: TeamMember[] = [],
+  submissions: TaskSubmission[] = [],
+  attachments: TaskAttachment[] = []
+): TaskSeenSummary {
+  const effective = buildEffectiveAssignmentsForTask(
+    task,
+    storedAssignments,
+    members,
+    submissions,
+    attachments
+  );
+  let seenCount = 0;
+  let submittedCount = 0;
+  let notSeenCount = 0;
+
+  effective.forEach((a) => {
+    const st = effectiveSeenStatus(a);
+    if (st === 'SEEN') seenCount++;
+    else if (st === 'SUBMITTED') submittedCount++;
+    else notSeenCount++;
+  });
+
+  const viewedOrSubmittedCount = seenCount + submittedCount;
+  const totalAssignees = effective.length;
+
+  let ownerBadgeText = 'Not Seen (0/' + totalAssignees + ')';
+  if (totalAssignees <= 0) {
+    ownerBadgeText = 'No Assignees';
+  } else if (submittedCount === totalAssignees) {
+    ownerBadgeText = `Submitted (${submittedCount}/${totalAssignees})`;
+  } else if (notSeenCount === 0 && submittedCount > 0) {
+    ownerBadgeText = `Seen ${totalAssignees}/${totalAssignees} • ${submittedCount} Sub`;
+  } else if (notSeenCount === 0) {
+    ownerBadgeText = `All Seen (${totalAssignees}/${totalAssignees})`;
+  } else if (viewedOrSubmittedCount === 0) {
+    ownerBadgeText = `Not Seen (0/${totalAssignees})`;
+  } else {
+    ownerBadgeText = `Seen ${viewedOrSubmittedCount}/${totalAssignees}`;
+  }
+
+  return {
+    totalAssignees,
+    seenCount,
+    submittedCount,
+    notSeenCount,
+    viewedOrSubmittedCount,
+    ownerBadgeText,
+  };
 }
 
 export function computeTaskCategorySummaries(
@@ -574,7 +810,8 @@ export function computeLeaderboard(
   transactions: PointTransaction[],
   members: TeamMember[],
   team?: Team | null,
-  nowMillis = Date.now()
+  nowMillis = Date.now(),
+  pointAdjustments: PointAdjustment[] = []
 ): LeaderboardEntry[] {
   const startMillis =
     period === 'LIFETIME'
@@ -586,6 +823,14 @@ export function computeLeaderboard(
   const scopedTx = transactions.filter(
     (tx) => period === 'LIFETIME' || tx.awardedAtMillis >= startMillis
   );
+  const scopedManualAdj = pointAdjustments.filter((adj) => {
+    const isLeaderboardManual =
+      adj.adjustmentType === 'LEADERBOARD_MANUAL' || adj.taskId === 'LEADERBOARD_MANUAL';
+    if (!isLeaderboardManual) return false;
+    if (period === 'LIFETIME') return true;
+    const ms = timestampToMillis(adj.createdAt);
+    return ms <= 0 || ms >= startMillis;
+  });
 
   // Only ACTIVE members with MEMBER role are eligible (Owner/Admin and Deactivated excluded)
   const eligibleMembers = members.filter((m) => {
@@ -601,13 +846,26 @@ export function computeLeaderboard(
     grouped.set(tx.memberUid, arr);
   });
 
+  const manualAdjByMember = new Map<string, number>();
+  scopedManualAdj.forEach((adj) => {
+    const delta =
+      typeof adj.deltaPoints === 'number' && Number.isFinite(adj.deltaPoints)
+        ? adj.deltaPoints
+        : Number(adj.adjustedPoints ?? 0) - Number(adj.previousPoints ?? 0);
+    manualAdjByMember.set(adj.memberUid, round2((manualAdjByMember.get(adj.memberUid) || 0) + delta));
+  });
+
   const rawEntries: LeaderboardEntry[] = eligibleMembers.map((member) => {
     const memberTxs = grouped.get(member.uid) || [];
-    const totalPts = round2(memberTxs.reduce((acc, tx) => acc + effectivePointsForTransaction(tx), 0));
+    const txTotal = memberTxs.reduce((acc, tx) => acc + effectivePointsForTransaction(tx), 0);
     const autoTotal = round2(memberTxs.reduce((acc, tx) => acc + tx.autoPoints, 0));
-    const adjDelta = round2(
-      memberTxs.reduce((acc, tx) => acc + (effectivePointsForTransaction(tx) - tx.autoPoints), 0)
+    const txAdjDelta = memberTxs.reduce(
+      (acc, tx) => acc + (effectivePointsForTransaction(tx) - tx.autoPoints),
+      0
     );
+    const manualDelta = manualAdjByMember.get(member.uid) || 0;
+    const totalPts = round2(Math.max(0, txTotal + manualDelta));
+    const adjDelta = round2(txAdjDelta + manualDelta);
     return {
       rank: 0,
       memberUid: member.uid,
@@ -629,3 +887,115 @@ export function computeLeaderboard(
 
   return rawEntries.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
 }
+
+export const DEPARTMENT_OPTIONS: readonly string[] = [
+  'CSE',
+  'ECE',
+  'MECH',
+  'CIVIL',
+  'AI&DS',
+  'IT',
+  'EEE',
+];
+
+export const ACADEMIC_YEAR_OPTIONS: readonly string[] = [
+  '1st Year',
+  '2nd Year',
+  '3rd Year',
+  '4th Year',
+  'Faculty / Staff',
+  'Admin / Coordinator',
+];
+
+function isYearOptionValue(value: string): boolean {
+  const norm = value.trim().toLowerCase();
+  if (!norm) return false;
+  if (ACADEMIC_YEAR_OPTIONS.some((opt) => opt.toLowerCase() === norm)) return true;
+  return /^(1st|2nd|3rd|4th)\s*year$/.test(norm);
+}
+
+export function extractYearFromSkills(skills: readonly string[] | null | undefined): string {
+  if (!skills || skills.length === 0) return '';
+  for (const raw of skills) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const matched = ACADEMIC_YEAR_OPTIONS.find((opt) => opt.toLowerCase() === trimmed.toLowerCase());
+    if (matched) return matched;
+    if (/^(1st|2nd|3rd|4th)\s*year$/i.test(trimmed)) return trimmed;
+  }
+  return '';
+}
+
+export function mergeYearIntoSkills(
+  selectedYear: string,
+  existingSkills: readonly string[] | null | undefined
+): string[] {
+  const cleanYear = selectedYear.trim();
+  const preserved = (existingSkills || [])
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !isYearOptionValue(s));
+  const combined = cleanYear ? [cleanYear, ...preserved] : preserved;
+  return Array.from(new Set(combined)).slice(0, 15);
+}
+
+export interface TaskStatusBarPoint {
+  stageKey: 'ASSIGNED' | 'IN_PROGRESS' | 'SUBMITTED' | 'APPROVED';
+  label: string;
+  count: number;
+  percentOfActive: number;
+  loggedHours: number;
+  estimatedHours: number;
+}
+
+export interface TaskStatusBarSummary {
+  bars: TaskStatusBarPoint[];
+  totalActiveTasks: number;
+  overallCompletionPercent: number;
+  maxCount: number;
+}
+
+export function computeTaskStatusBarData(
+  tasks: TaskItem[],
+  memberUid?: string | null
+): TaskStatusBarSummary {
+  const scoped = tasks.filter((t) => {
+    if (t.archived) return false;
+    if (parseTaskStatus(t.status) === 'CANCELLED') return false;
+    if (memberUid) return t.assigneeUids.includes(memberUid);
+    return true;
+  });
+
+  const stages: { stageKey: TaskStatusBarPoint['stageKey']; label: string }[] = [
+    { stageKey: 'ASSIGNED', label: 'Assigned' },
+    { stageKey: 'IN_PROGRESS', label: 'In Progress' },
+    { stageKey: 'SUBMITTED', label: 'Submitted' },
+    { stageKey: 'APPROVED', label: 'Approved' },
+  ];
+
+  const total = scoped.length;
+  const bars: TaskStatusBarPoint[] = stages.map((stage) => {
+    const group = scoped.filter((t) => parseTaskStatus(t.status) === stage.stageKey);
+    const count = group.length;
+    const percentOfActive = total > 0 ? Math.min(100, Math.round((count * 100) / total)) : 0;
+    return {
+      stageKey: stage.stageKey,
+      label: stage.label,
+      count,
+      percentOfActive,
+      loggedHours: round2(group.reduce((acc, t) => acc + (t.loggedHours || 0), 0)),
+      estimatedHours: round2(group.reduce((acc, t) => acc + (t.estimatedHours || 0), 0)),
+    };
+  });
+
+  const approvedCount = scoped.filter((t) => parseTaskStatus(t.status) === 'APPROVED').length;
+  const overallCompletionPercent = total > 0 ? Math.round((approvedCount * 100) / total) : 0;
+  const maxCount = bars.reduce((maxVal, b) => Math.max(maxVal, b.count), 0);
+
+  return {
+    bars,
+    totalActiveTasks: total,
+    overallCompletionPercent,
+    maxCount,
+  };
+}
+

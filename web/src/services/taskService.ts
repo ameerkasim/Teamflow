@@ -23,14 +23,17 @@ import {
 import { auth, db, storage, functions } from '../firebase/config';
 import { httpsCallable } from 'firebase/functions';
 import {
+  effectiveAdminUids,
   isTeamPrivileged,
   parseAccountStatus,
   parseMemberRole,
   parseTaskStatus,
+  parseWorkspaceType,
   teamRoleFor,
   timestampToMillis,
   type ApprovalHistory,
   type DailyUpdate,
+  type DailyUpdateApprovalStatus,
   type ScheduledTask,
   type ScheduleStatus,
   type ScheduleTargetMode,
@@ -48,6 +51,7 @@ import {
   type TaskSubmission,
   type Team,
   type TeamMember,
+  type WorkPreviewItem,
 } from '../types/models';
 import {
   calculateAutoEarnedPoints,
@@ -55,13 +59,26 @@ import {
   effectiveAssignedAtMillis,
   effectiveDeadlineAtMillis,
   effectiveMaxPoints,
+  effectiveTaskStartTime,
   formatPoints,
+  isTaskAccessWindowLockedForMember,
   round2,
 } from '../utils/analyticsAndPoints';
-import { compressImageFileForStorage, MAX_DESCRIPTION_IMAGES } from '../utils/attachments';
-import { parseIstDateTimeToMillis } from '../utils/istTime';
+import {
+  compressImageFileForStorage,
+  MAX_DESCRIPTION_IMAGES,
+  validateTaskOrWorkspaceFile,
+} from '../utils/attachments';
+import { istTimeString, parseIstDateTimeToMillis } from '../utils/istTime';
 import { buildManualPublishScheduleMetadata } from '../utils/scheduledTaskUtils';
 import { createNotificationInternal, logActivityInternal } from './teamService';
+
+export function parseEstimatedHours(raw: unknown, fallback = 2): number {
+  if (raw === '' || raw === null || raw === undefined) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return round2(Math.max(0, Math.min(500, num)));
+}
 
 function optStr(val: string | null | undefined, maxLen: number): string | undefined {
   const t = val?.trim();
@@ -83,6 +100,7 @@ async function resolveTeam(teamId: string, provided?: Team | null): Promise<Team
     id: snap.id,
     name: String(d.name || ''),
     description: d.description ?? null,
+    workspaceType: parseWorkspaceType(d.workspaceType),
     timezone: String(d.timezone || 'Asia/Kolkata'),
     adminUid: String(d.adminUid || ''),
     adminEmail: String(d.adminEmail || ''),
@@ -99,6 +117,46 @@ async function resolveTeam(teamId: string, provided?: Team | null): Promise<Team
   };
 }
 
+async function ensureMemberUidsSynced(teamId: string, expectedUids: string[]): Promise<void> {
+  if (!teamId || expectedUids.length === 0) return;
+  try {
+    const teamRef = doc(db, 'teams', teamId);
+    const snap = await getDoc(teamRef);
+    if (!snap.exists()) return;
+    const data = snap.data();
+    const existing: string[] = Array.isArray(data.memberUids) ? data.memberUids : [];
+    const missing = expectedUids.filter((u) => u && !existing.includes(u));
+    if (missing.length === 0) return;
+    const merged = Array.from(new Set([...existing, ...missing])).slice(0, 250);
+    await updateDoc(teamRef, {
+      memberUids: merged,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('ensureMemberUidsSynced warning:', err);
+  }
+}
+
+async function createNotificationSafely(
+  params: Parameters<typeof createNotificationInternal>[0]
+): Promise<void> {
+  try {
+    await createNotificationInternal(params);
+  } catch (err) {
+    console.warn('Non-fatal notification write skipped:', err);
+  }
+}
+
+async function logActivitySafely(
+  params: Parameters<typeof logActivityInternal>[0]
+): Promise<void> {
+  try {
+    await logActivityInternal(params);
+  } catch (err) {
+    console.warn('Non-fatal activity log write skipped:', err);
+  }
+}
+
 function mapTask(id: string, d: DocumentData): TaskItem {
   return {
     id,
@@ -111,19 +169,22 @@ function mapTask(id: string, d: DocumentData): TaskItem {
     category: String(d.category || 'General'),
     tags: Array.isArray(d.tags) ? d.tags : [],
     priority: String(d.priority || 'MEDIUM'),
+    manualPriority: d.manualPriority ? String(d.manualPriority) : String(d.priority || 'MEDIUM'),
     status: String(d.status || 'ASSIGNED'),
     assigneeUids: Array.isArray(d.assigneeUids) ? d.assigneeUids : [],
     assigneeNames: Array.isArray(d.assigneeNames) ? d.assigneeNames : [],
     createdByUid: String(d.createdByUid || ''),
     createdByName: String(d.createdByName || ''),
     startDate: String(d.startDate || ''),
+    startTime: d.startTime ? String(d.startTime) : '09:00',
     dueDate: String(d.dueDate || ''),
     dueTime: String(d.dueTime || '18:00'),
-    estimatedHours: Number(d.estimatedHours ?? 2),
+    estimatedHours: parseEstimatedHours(d.estimatedHours, 2),
     loggedHours: Number(d.loggedHours ?? 0),
     progressPercent: Number(d.progressPercent ?? 0),
     assignedAtMillis: Number(d.assignedAtMillis ?? 0),
     deadlineAtMillis: Number(d.deadlineAtMillis ?? 0),
+    accessWindowExpiresAtMillis: Number(d.accessWindowExpiresAtMillis ?? 0),
     maxPoints: Number(d.maxPoints ?? 0),
     blockerReason: d.blockerReason ?? null,
     cancellationReason: d.cancellationReason ?? null,
@@ -508,11 +569,14 @@ export async function createTask(params: {
   priority: TaskPriority;
   assignees: TeamMember[];
   startDate: string;
+  startTime?: string;
   dueDate: string;
   dueTime: string;
   estimatedHours: number;
+  maxPointsOverride?: number | null;
   createdByName: string;
   pendingImageFiles?: File[];
+  pendingReferenceFiles?: File[];
 }): Promise<string> {
   const uid = requireUserId();
   if (!isTeamPrivileged(params.team, uid)) {
@@ -535,6 +599,11 @@ export async function createTask(params: {
     throw new Error('Select at least one active team member (Owner/Admins cannot be assigned).');
   }
 
+  await ensureMemberUidsSynced(
+    params.team.id,
+    selectedAssignees.map((m) => m.uid)
+  );
+
   const taskRef = doc(collection(db, 'teams', params.team.id, 'tasks'));
   const uploadedImageUrls: string[] = [];
   if (params.pendingImageFiles && params.pendingImageFiles.length > 0) {
@@ -545,10 +614,23 @@ export async function createTask(params: {
   }
 
   const initialAssignedAt = Date.now();
+  const cleanStartTime = (params.startTime || istTimeString(initialAssignedAt)).trim().slice(0, 12) || '09:00';
   const cleanDueTime = params.dueTime.trim() || '18:00';
   const deadlineMillis =
     parseIstDateTimeToMillis(params.dueDate, cleanDueTime) ?? initialAssignedAt + 86_400_000;
-  const initialMaxPoints = calculateMaxPoints(initialAssignedAt, deadlineMillis);
+  const estHours = parseEstimatedHours(params.estimatedHours, 2);
+  const accessWindowStartMillis =
+    parseIstDateTimeToMillis(params.startDate, cleanStartTime) ?? initialAssignedAt;
+  const accessWindowExpiresAtMillis =
+    estHours > 0 ? Math.round(accessWindowStartMillis + estHours * 3_600_000) : 0;
+  const manualMaxPoints =
+    params.maxPointsOverride !== undefined &&
+    params.maxPointsOverride !== null &&
+    Number.isFinite(params.maxPointsOverride) &&
+    params.maxPointsOverride > 0
+      ? round2(Math.min(10000, params.maxPointsOverride))
+      : null;
+  const initialMaxPoints = manualMaxPoints ?? calculateMaxPoints(initialAssignedAt, deadlineMillis);
 
   const taskPayload: Record<string, unknown> = {
     teamId: params.team.id,
@@ -556,19 +638,22 @@ export async function createTask(params: {
     title: cleanTitle,
     category: (params.category.trim() || 'General').slice(0, 50),
     priority: params.priority,
+    manualPriority: params.priority,
     status: 'ASSIGNED',
     assigneeUids: selectedAssignees.map((m) => m.uid),
     assigneeNames: selectedAssignees.map((m) => m.displayName),
     createdByUid: uid,
     createdByName: (params.createdByName.trim() || teamRoleFor(params.team, uid)).slice(0, 80),
     startDate: params.startDate.slice(0, 20),
+    startTime: cleanStartTime,
     dueDate: params.dueDate.slice(0, 20),
     dueTime: cleanDueTime.slice(0, 12),
-    estimatedHours: Math.max(0, Math.min(500, params.estimatedHours)),
+    estimatedHours: estHours,
     loggedHours: 0,
     progressPercent: 0,
     assignedAtMillis: initialAssignedAt,
     deadlineAtMillis: deadlineMillis,
+    accessWindowExpiresAtMillis,
     maxPoints: initialMaxPoints,
     archived: false,
     createdAt: serverTimestamp(),
@@ -594,7 +679,8 @@ export async function createTask(params: {
   } catch {
     // fallback to initialAssignedAt
   }
-  const authoritativeMaxPoints = calculateMaxPoints(serverAssignedAt, deadlineMillis);
+  const authoritativeMaxPoints =
+    manualMaxPoints ?? calculateMaxPoints(serverAssignedAt, deadlineMillis);
   if (serverAssignedAt !== initialAssignedAt || authoritativeMaxPoints !== initialMaxPoints) {
     try {
       await updateDoc(taskRef, {
@@ -630,6 +716,8 @@ export async function createTask(params: {
       approvalStatus: 'NOT_SUBMITTED',
       proofStatus: 'NONE',
       proofCount: 0,
+      seen: false,
+      seenAtMillis: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -638,13 +726,13 @@ export async function createTask(params: {
     await setDoc(assignRef, assignPayload);
 
     if (member.uid !== uid) {
-      await createNotificationInternal({
+      await createNotificationSafely({
         teamId: params.team.id,
         recipientUid: member.uid,
         adminUid: params.team.adminUid,
         type: 'TASK_ASSIGNED',
-        title: `New Task Assigned: ${cleanTitle}`,
-        message: `Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime} • Max ${formatPoints(authoritativeMaxPoints)}`,
+        title: 'ISSAC TTM — New Task Assigned',
+        message: `${cleanTitle} in ${params.team.name} • Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime} IST • Max ${formatPoints(authoritativeMaxPoints)}`,
         targetType: 'TASK',
         targetId: taskRef.id,
         actorName: params.createdByName,
@@ -652,7 +740,18 @@ export async function createTask(params: {
     }
   }
 
-  await logActivityInternal({
+  if (params.pendingReferenceFiles && params.pendingReferenceFiles.length > 0) {
+    const taskCtx = {
+      adminUid: params.team.adminUid,
+      assigneeUids: selectedAssignees.map((m) => m.uid),
+      uploaderName: params.createdByName,
+    };
+    for (const refFile of params.pendingReferenceFiles.slice(0, 10)) {
+      await uploadTaskFileAttachment(params.team.id, taskRef.id, refFile, true, undefined, taskCtx);
+    }
+  }
+
+  await logActivitySafely({
     teamId: params.team.id,
     adminUid: params.team.adminUid,
     actorUid: uid,
@@ -678,13 +777,16 @@ export async function updateTaskByAdmin(params: {
   priority: TaskPriority;
   assignees: TeamMember[];
   startDate: string;
+  startTime?: string;
   dueDate: string;
   dueTime: string;
   estimatedHours: number;
+  maxPointsOverride?: number | null;
   actorName: string;
   team?: Team | null;
   existingDescriptionImageUrls: string[];
   pendingImageFiles?: File[];
+  pendingReferenceFiles?: File[];
 }): Promise<void> {
   const uid = requireUserId();
   const resolvedTeam = await resolveTeam(params.task.teamId, params.team);
@@ -708,6 +810,11 @@ export async function updateTaskByAdmin(params: {
     throw new Error('Select at least one active team member.');
   }
 
+  await ensureMemberUidsSynced(
+    params.task.teamId,
+    selected.map((m) => m.uid)
+  );
+
   const cleanExisting = Array.from(
     new Set(params.existingDescriptionImageUrls.map((u) => u.trim()).filter(Boolean))
   ).slice(0, MAX_DESCRIPTION_IMAGES);
@@ -724,9 +831,22 @@ export async function updateTaskByAdmin(params: {
   );
 
   const assignedAt = effectiveAssignedAtMillis(params.task);
+  const cleanStartTime = (params.startTime || effectiveTaskStartTime(params.task)).trim().slice(0, 12) || '09:00';
   const cleanDueTime = params.dueTime.trim() || '18:00';
   const newDeadline = parseIstDateTimeToMillis(params.dueDate, cleanDueTime) ?? assignedAt + 86_400_000;
-  const newMaxPoints = calculateMaxPoints(assignedAt, newDeadline);
+  const estHours = parseEstimatedHours(params.estimatedHours, 2);
+  const accessWindowStartMillis =
+    parseIstDateTimeToMillis(params.startDate, cleanStartTime) ?? assignedAt;
+  const accessWindowExpiresAtMillis =
+    estHours > 0 ? Math.round(accessWindowStartMillis + estHours * 3_600_000) : 0;
+  const manualMaxPoints =
+    params.maxPointsOverride !== undefined &&
+    params.maxPointsOverride !== null &&
+    Number.isFinite(params.maxPointsOverride) &&
+    params.maxPointsOverride > 0
+      ? round2(Math.min(10000, params.maxPointsOverride))
+      : null;
+  const newMaxPoints = manualMaxPoints ?? calculateMaxPoints(assignedAt, newDeadline);
 
   const updates: Record<string, unknown> = {
     title: cleanTitle,
@@ -734,14 +854,17 @@ export async function updateTaskByAdmin(params: {
     category: (params.category.trim() || 'General').slice(0, 50),
     tags: params.tags.map((t) => t.trim()).filter(Boolean).slice(0, 10),
     priority: params.priority,
+    manualPriority: params.priority,
     assigneeUids: selected.map((m) => m.uid),
     assigneeNames: selected.map((m) => m.displayName),
     startDate: params.startDate.slice(0, 20),
+    startTime: cleanStartTime,
     dueDate: params.dueDate.slice(0, 20),
     dueTime: cleanDueTime.slice(0, 12),
-    estimatedHours: Math.max(0, Math.min(500, params.estimatedHours)),
+    estimatedHours: estHours,
     assignedAtMillis: assignedAt,
     deadlineAtMillis: newDeadline,
+    accessWindowExpiresAtMillis,
     maxPoints: newMaxPoints,
     updatedAt: serverTimestamp(),
   };
@@ -771,18 +894,46 @@ export async function updateTaskByAdmin(params: {
         aUpdates.autoPoints = calculateAutoEarnedPoints(assignedAt, newDeadline, firstSubMs);
       }
       await updateDoc(aRef, aUpdates);
-      if (wasRemoved && member.uid !== uid) {
-        await createNotificationInternal({
-          teamId: params.task.teamId,
-          recipientUid: member.uid,
-          adminUid: resolvedTeam.adminUid,
-          type: 'TASK_ASSIGNED',
-          title: `New Task Assigned: ${cleanTitle}`,
-          message: `Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime}`,
-          targetType: 'TASK',
-          targetId: params.task.id,
-          actorName: params.actorName,
-        });
+      if (member.uid !== uid) {
+        if (wasRemoved) {
+          await createNotificationSafely({
+            teamId: params.task.teamId,
+            recipientUid: member.uid,
+            adminUid: resolvedTeam.adminUid,
+            type: 'TASK_ASSIGNED',
+            title: 'ISSAC TTM — New Task Assigned',
+            message: `${cleanTitle} in ${resolvedTeam.name} • Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime} IST`,
+            targetType: 'TASK',
+            targetId: params.task.id,
+            actorName: params.actorName,
+          });
+        } else {
+          try {
+            await createNotificationInternal({
+              teamId: params.task.teamId,
+              recipientUid: member.uid,
+              adminUid: resolvedTeam.adminUid,
+              type: 'TASK_UPDATED',
+              title: `Task Updated: ${cleanTitle}`,
+              message: `Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime}`,
+              targetType: 'TASK',
+              targetId: params.task.id,
+              actorName: params.actorName,
+            });
+          } catch {
+            await createNotificationSafely({
+              teamId: params.task.teamId,
+              recipientUid: member.uid,
+              adminUid: resolvedTeam.adminUid,
+              type: 'FEEDBACK_ADDED',
+              title: `Task Updated: ${cleanTitle}`,
+              message: `Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime}`,
+              targetType: 'TASK',
+              targetId: params.task.id,
+              actorName: params.actorName,
+            });
+          }
+        }
       }
     } else {
       const assignPayload: Record<string, unknown> = {
@@ -806,6 +957,8 @@ export async function updateTaskByAdmin(params: {
         approvalStatus: 'NOT_SUBMITTED',
         proofStatus: 'NONE',
         proofCount: 0,
+        seen: false,
+        seenAtMillis: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -813,13 +966,13 @@ export async function updateTaskByAdmin(params: {
       if (mEmail) assignPayload.memberEmail = mEmail;
       await setDoc(aRef, assignPayload);
       if (member.uid !== uid) {
-        await createNotificationInternal({
+        await createNotificationSafely({
           teamId: params.task.teamId,
           recipientUid: member.uid,
           adminUid: resolvedTeam.adminUid,
           type: 'TASK_ASSIGNED',
-          title: `New Task Assigned: ${cleanTitle}`,
-          message: `Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime}`,
+          title: 'ISSAC TTM — New Task Assigned',
+          message: `${cleanTitle} in ${resolvedTeam.name} • Priority: ${params.priority} • Due ${params.dueDate} at ${cleanDueTime} IST`,
           targetType: 'TASK',
           targetId: params.task.id,
           actorName: params.actorName,
@@ -841,7 +994,25 @@ export async function updateTaskByAdmin(params: {
     }
   }
 
-  await logActivityInternal({
+  if (params.pendingReferenceFiles && params.pendingReferenceFiles.length > 0) {
+    const taskCtx = {
+      adminUid: resolvedTeam.adminUid,
+      assigneeUids: selected.map((m) => m.uid),
+      uploaderName: params.actorName,
+    };
+    for (const refFile of params.pendingReferenceFiles.slice(0, 10)) {
+      await uploadTaskFileAttachment(
+        params.task.teamId,
+        params.task.id,
+        refFile,
+        true,
+        undefined,
+        taskCtx
+      );
+    }
+  }
+
+  await logActivitySafely({
     teamId: params.task.teamId,
     adminUid: resolvedTeam.adminUid,
     actorUid: uid,
@@ -927,6 +1098,62 @@ export async function removeDescriptionImage(params: {
   });
 }
 
+export async function markTaskSeen(task: TaskItem): Promise<void> {
+  const uid = requireUserId();
+  if (!task.assigneeUids.includes(uid)) return;
+  const assignRef = doc(db, 'teams', task.teamId, 'task_assignments', `${task.id}_${uid}`);
+  const assignSnap = await getDoc(assignRef);
+  const nowMillis = Date.now();
+  const existingData = assignSnap.exists() ? (assignSnap.data() as TaskAssignment) : null;
+  if (isTaskAccessWindowLockedForMember(task, existingData, false, nowMillis)) {
+    return;
+  }
+  if (assignSnap.exists()) {
+    const data = assignSnap.data();
+    const alreadySeen = Boolean(data.seen);
+    if (
+      !alreadySeen &&
+      Number(data.seenAtMillis ?? 0) <= 0 &&
+      data.assignmentStatus !== 'REMOVED'
+    ) {
+      await updateDoc(assignRef, {
+        seen: true,
+        seenAt: serverTimestamp(),
+        seenAtMillis: nowMillis,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } else {
+    await setDoc(assignRef, {
+      teamId: task.teamId,
+      taskId: task.id,
+      taskTitle: task.title.slice(0, 140),
+      adminUid: task.adminUid,
+      memberUid: uid,
+      memberName: auth.currentUser?.displayName?.slice(0, 80) || 'Member',
+      assignmentStatus: 'ASSIGNED',
+      workStatus: 'NOT_STARTED',
+      progressPercent: task.progressPercent || 0,
+      loggedHours: task.loggedHours || 0,
+      submissionStatus: 'NOT_SUBMITTED',
+      submissionCount: 0,
+      assignedAtMillis: task.assignedAtMillis || Date.now(),
+      deadlineAtMillis: task.deadlineAtMillis || Date.now() + 86400000,
+      maxPoints: task.maxPoints || 0,
+      autoPoints: 0,
+      finalPoints: 0,
+      approvalStatus: 'NOT_SUBMITTED',
+      proofStatus: 'NONE',
+      proofCount: 0,
+      seen: true,
+      seenAt: serverTimestamp(),
+      seenAtMillis: nowMillis,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
 export async function memberUpdateTaskStatus(params: {
   task: TaskItem;
   newStatus: TaskStatus;
@@ -949,6 +1176,10 @@ export async function memberUpdateTaskStatus(params: {
 
   const assignRef = doc(db, 'teams', params.task.teamId, 'task_assignments', `${params.task.id}_${uid}`);
   const assignSnap = await getDoc(assignRef);
+  const existingData = assignSnap.exists() ? (assignSnap.data() as TaskAssignment) : null;
+  if (isTaskAccessWindowLockedForMember(params.task, existingData, false, Date.now())) {
+    throw new Error('Access Window Expired: The allowed start + estimated hours window closed before you opened this task.');
+  }
   if (assignSnap.exists() && assignSnap.data().approvalStatus !== 'APPROVED') {
     const aUpdates: Record<string, unknown> = {
       workStatus: params.newStatus === 'BLOCKED' ? 'BLOCKED' : 'IN_PROGRESS',
@@ -969,21 +1200,34 @@ export async function memberUpdateTaskStatus(params: {
   if (cleanBlocker) taskUpdates.blockerReason = cleanBlocker;
   await updateDoc(doc(db, 'teams', params.task.teamId, 'tasks', params.task.id), taskUpdates);
 
-  if (params.newStatus === 'BLOCKED' && params.task.adminUid !== uid) {
-    await createNotificationInternal({
-      teamId: params.task.teamId,
-      recipientUid: params.task.adminUid,
-      adminUid: params.task.adminUid,
-      type: 'TASK_UPDATED',
-      title: `Task Blocked: ${params.task.title}`,
-      message: cleanBlocker?.slice(0, 200) || `Blocker reported by ${params.actorName}`,
-      targetType: 'TASK',
-      targetId: params.task.id,
-      actorName: params.actorName,
-    });
+  if (params.newStatus === 'BLOCKED') {
+    let adminRecipients = params.task.adminUid !== uid ? [params.task.adminUid] : [];
+    try {
+      const resolved = await resolveTeam(params.task.teamId);
+      adminRecipients = effectiveAdminUids(resolved).filter((aUid) => aUid !== uid);
+    } catch {
+      // Fallback to primary task adminUid
+    }
+    for (const adminRecipientUid of adminRecipients) {
+      try {
+        await createNotificationInternal({
+          teamId: params.task.teamId,
+          recipientUid: adminRecipientUid,
+          adminUid: params.task.adminUid,
+          type: 'TASK_UPDATED',
+          title: `Task Blocked: ${params.task.title}`,
+          message: cleanBlocker?.slice(0, 200) || `Blocker reported by ${params.actorName}`,
+          targetType: 'TASK',
+          targetId: params.task.id,
+          actorName: params.actorName,
+        });
+      } catch {
+        // Non-fatal across co-admins
+      }
+    }
   }
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: params.task.teamId,
     adminUid: params.task.adminUid,
     actorUid: uid,
@@ -1012,7 +1256,7 @@ export async function archiveTask(
     archived,
     updatedAt: serverTimestamp(),
   });
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: task.teamId,
     adminUid: resolvedTeam.adminUid,
     actorUid: uid,
@@ -1044,7 +1288,24 @@ export async function cancelTask(
     cancellationReason: cleanReason.slice(0, 500),
     updatedAt: serverTimestamp(),
   });
-  await logActivityInternal({
+  for (const assigneeUid of (task.assigneeUids || []).filter((id) => id && id !== uid)) {
+    try {
+      await createNotificationInternal({
+        teamId: task.teamId,
+        recipientUid: assigneeUid,
+        adminUid: resolvedTeam.adminUid,
+        type: 'TASK_CANCELLED',
+        title: `Task Cancelled: ${task.title}`,
+        message: `Reason: ${cleanReason.slice(0, 140)}`,
+        targetType: 'TASK',
+        targetId: task.id,
+        actorName,
+      });
+    } catch {
+      // Best-effort
+    }
+  }
+  await logActivitySafely({
     teamId: task.teamId,
     adminUid: resolvedTeam.adminUid,
     actorUid: uid,
@@ -1069,7 +1330,7 @@ export async function deleteTask(
     throw new Error('Only workspace Owner or Admin can delete tasks.');
   }
   await deleteDoc(doc(db, 'teams', task.teamId, 'tasks', task.id));
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: task.teamId,
     adminUid: resolvedTeam.adminUid,
     actorUid: uid,
@@ -1094,12 +1355,15 @@ export async function submitTaskWork(params: {
   blockers?: string;
   nextAction?: string;
   hoursSpent: number;
+  proofFiles?: File[];
 }): Promise<string> {
   const uid = requireUserId();
   const cleanWork = params.workCompleted.trim();
   if (!cleanWork || cleanWork.length > 2000) {
     throw new Error('Work completed summary is required.');
   }
+  const filesToUpload = (params.proofFiles || []).slice(0, 10);
+  filesToUpload.forEach((f) => validateTaskOrWorkspaceFile(f));
 
   const initialSubMillis = Date.now();
   const assignedAt = effectiveAssignedAtMillis(params.task);
@@ -1107,6 +1371,10 @@ export async function submitTaskWork(params: {
 
   const assignRef = doc(db, 'teams', params.task.teamId, 'task_assignments', `${params.task.id}_${uid}`);
   const assignSnap = await getDoc(assignRef);
+  const existingData = assignSnap.exists() ? (assignSnap.data() as TaskAssignment) : null;
+  if (isTaskAccessWindowLockedForMember(params.task, existingData, false, initialSubMillis)) {
+    throw new Error('Access Window Expired: The allowed start + estimated hours window closed before you opened or started this task.');
+  }
   const existingFirstSub = assignSnap.exists() ? Number(assignSnap.data().firstSubmittedAtMillis ?? 0) : 0;
 
   const tentativeFirstSub = existingFirstSub > 0 ? existingFirstSub : initialSubMillis;
@@ -1156,9 +1424,30 @@ export async function submitTaskWork(params: {
   const firstSubMillis = existingFirstSub > 0 ? existingFirstSub : serverSubMillis;
   const autoPoints = calculateAutoEarnedPoints(assignedAt, deadlineAt, firstSubMillis);
 
+  const uploadedProofsCount = filesToUpload.length;
+  if (uploadedProofsCount > 0) {
+    const taskCtx = {
+      adminUid: params.task.adminUid,
+      assigneeUids: params.task.assigneeUids,
+      uploaderName: params.memberName,
+    };
+    for (const pf of filesToUpload) {
+      await uploadTaskFileAttachment(
+        params.task.teamId,
+        params.task.id,
+        pf,
+        false,
+        subRef.id,
+        taskCtx
+      );
+    }
+  }
+
   if (assignSnap.exists() && assignSnap.data().approvalStatus !== 'APPROVED') {
     const prevCount = Number(assignSnap.data().submissionCount ?? 0);
     const prevHours = Number(assignSnap.data().loggedHours ?? 0);
+    const prevProofs = Number(assignSnap.data().proofCount ?? 0);
+    const nextProofs = prevProofs + uploadedProofsCount;
     const assignUpdates: Record<string, unknown> = {
       workStatus: 'SUBMITTED',
       progressPercent: prog,
@@ -1174,6 +1463,10 @@ export async function submitTaskWork(params: {
       approvalStatus: 'PENDING',
       updatedAt: serverTimestamp(),
     };
+    if (uploadedProofsCount > 0) {
+      assignUpdates.proofStatus = 'UPLOADED';
+      assignUpdates.proofCount = Math.min(500, nextProofs);
+    }
     if (existingFirstSub <= 0) {
       assignUpdates.firstSubmittedAt = serverTimestamp();
       assignUpdates.firstSubmittedAtMillis = firstSubMillis;
@@ -1190,21 +1483,32 @@ export async function submitTaskWork(params: {
     updatedAt: serverTimestamp(),
   });
 
-  if (params.task.adminUid !== uid) {
-    await createNotificationInternal({
-      teamId: params.task.teamId,
-      recipientUid: params.task.adminUid,
-      adminUid: params.task.adminUid,
-      type: 'SUBMISSION_RECEIVED',
-      title: `Submission Ready: ${params.task.title}`,
-      message: `${params.memberName} submitted Rev #${rev} (${prog}%)`,
-      targetType: 'TASK',
-      targetId: params.task.id,
-      actorName: params.memberName,
-    });
+  let adminRecipients = params.task.adminUid !== uid ? [params.task.adminUid] : [];
+  try {
+    const resolved = await resolveTeam(params.task.teamId);
+    adminRecipients = effectiveAdminUids(resolved).filter((aUid) => aUid !== uid);
+  } catch {
+    // Fallback to primary task adminUid
+  }
+  for (const adminRecipientUid of adminRecipients) {
+    try {
+      await createNotificationInternal({
+        teamId: params.task.teamId,
+        recipientUid: adminRecipientUid,
+        adminUid: params.task.adminUid,
+        type: 'SUBMISSION_RECEIVED',
+        title: `Submission Ready: ${params.task.title}`,
+        message: `${params.memberName} submitted Rev #${rev} (${prog}%)`,
+        targetType: 'TASK',
+        targetId: params.task.id,
+        actorName: params.memberName,
+      });
+    } catch {
+      // Non-fatal across co-admins
+    }
   }
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: params.task.teamId,
     adminUid: params.task.adminUid,
     actorUid: uid,
@@ -1220,19 +1524,43 @@ export async function submitTaskWork(params: {
   return subRef.id;
 }
 
+async function computeMemberCurrentPointsInternal(
+  teamId: string,
+  adminUid: string,
+  memberUid: string
+): Promise<number> {
+  const [txSnap, adjSnap] = await Promise.all([
+    getDocs(query(collection(db, 'teams', teamId, 'point_transactions'), where('adminUid', '==', adminUid))),
+    getDocs(query(collection(db, 'teams', teamId, 'point_adjustments'), where('adminUid', '==', adminUid))),
+  ]);
+  const txTotal = txSnap.docs
+    .filter((d) => d.data().memberUid === memberUid)
+    .reduce((acc, d) => acc + Number(d.data().finalPoints ?? 0), 0);
+  const manualDeltaTotal = adjSnap.docs
+    .filter((d) => {
+      const data = d.data();
+      return (
+        data.memberUid === memberUid &&
+        (data.adjustmentType === 'LEADERBOARD_MANUAL' || data.taskId === 'LEADERBOARD_MANUAL')
+      );
+    })
+    .reduce((acc, d) => {
+      const data = d.data();
+      const delta =
+        typeof data.deltaPoints === 'number' && Number.isFinite(data.deltaPoints)
+          ? data.deltaPoints
+          : Number(data.adjustedPoints ?? 0) - Number(data.previousPoints ?? 0);
+      return acc + delta;
+    }, 0);
+  return round2(Math.max(0, txTotal + manualDeltaTotal));
+}
+
 async function recomputeMemberTotalPointsInternal(
   teamId: string,
   adminUid: string,
   memberUid: string
 ): Promise<void> {
-  const txSnap = await getDocs(
-    query(collection(db, 'teams', teamId, 'point_transactions'), where('adminUid', '==', adminUid))
-  );
-  const total = round2(
-    txSnap.docs
-      .filter((d) => d.data().memberUid === memberUid)
-      .reduce((acc, d) => acc + Number(d.data().finalPoints ?? 0), 0)
-  );
+  const total = await computeMemberCurrentPointsInternal(teamId, adminUid, memberUid);
   const mRef = doc(db, 'teams', teamId, 'members', memberUid);
   const mSnap = await getDoc(mRef);
   if (mSnap.exists()) {
@@ -1293,26 +1621,37 @@ export async function reviewSubmission(params: {
   const autoPoints = calculateAutoEarnedPoints(assignedAt, deadlineAt, firstSubMillis);
   const nowMillis = Date.now();
 
-  await updateDoc(
-    doc(db, 'teams', params.task.teamId, 'tasks', params.task.id, 'submissions', params.submission.id),
-    {
-      autoCalculatedPoints: autoPoints,
-      reviewStatus: params.decision,
-      reviewFeedback: effectiveFeedback,
-      reviewedByUid: uid,
-      reviewedByName: params.reviewerName.trim().slice(0, 80) || 'Admin',
-      reviewedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }
-  );
+  const existingObtained =
+    params.submission.obtainedMarks ??
+    (assignSnap.exists() ? (assignSnap.data().obtainedMarks as number | null | undefined) : null);
 
   const hasManual = params.manualAdjustedPoints !== undefined && params.manualAdjustedPoints !== null;
   const finalPoints =
     params.decision === 'APPROVED'
       ? hasManual
         ? round2(Math.max(0, params.manualAdjustedPoints!))
-        : autoPoints
+        : existingObtained !== undefined && existingObtained !== null && Number.isFinite(existingObtained)
+          ? round2(Math.max(0, existingObtained))
+          : autoPoints
       : 0;
+
+  const subUpdates: Record<string, unknown> = {
+    autoCalculatedPoints: autoPoints,
+    reviewStatus: params.decision,
+    reviewFeedback: effectiveFeedback,
+    reviewedByUid: uid,
+    reviewedByName: params.reviewerName.trim().slice(0, 80) || 'Admin',
+    reviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.decision === 'APPROVED') {
+    subUpdates.obtainedMarks = finalPoints;
+  }
+
+  await updateDoc(
+    doc(db, 'teams', params.task.teamId, 'tasks', params.task.id, 'submissions', params.submission.id),
+    subUpdates
+  );
 
   const workStatusForDecision =
     params.decision === 'APPROVED'
@@ -1337,6 +1676,7 @@ export async function reviewSubmission(params: {
     };
     if (params.decision === 'APPROVED') {
       aUpdates.progressPercent = 100;
+      aUpdates.obtainedMarks = finalPoints;
       if (hasManual) {
         aUpdates.manualAdjustedPoints = finalPoints;
         aUpdates.adjustmentReason = params.adjustmentReason!.trim().slice(0, 500);
@@ -1385,7 +1725,7 @@ export async function reviewSubmission(params: {
   if (params.decision === 'APPROVED') {
     const teamMemberUids = Array.from(
       new Set([...resolvedTeam.memberUids, uid, params.submission.memberUid])
-    ).slice(0, 25);
+    ).slice(0, 250);
 
     const txRef = doc(
       db,
@@ -1517,7 +1857,7 @@ export async function reviewSubmission(params: {
   });
 
   const ptsMsg = params.decision === 'APPROVED' ? ` • +${formatPoints(finalPoints)}` : '';
-  await createNotificationInternal({
+  await createNotificationSafely({
     teamId: params.task.teamId,
     recipientUid: params.submission.memberUid,
     adminUid: resolvedTeam.adminUid,
@@ -1534,7 +1874,7 @@ export async function reviewSubmission(params: {
     actorName: params.reviewerName,
   });
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: params.task.teamId,
     adminUid: resolvedTeam.adminUid,
     actorUid: uid,
@@ -1546,6 +1886,87 @@ export async function reviewSubmission(params: {
     targetTitle: params.task.title,
     details: `${params.decision} Rev #${params.submission.revisionNumber}${ptsMsg}: ${effectiveFeedback.slice(0, 150)}`,
   });
+}
+
+export async function saveSubmissionObtainedMarks(params: {
+  team?: Team | null;
+  task: TaskItem;
+  submission: TaskSubmission;
+  obtainedMarks: number;
+  actorName: string;
+}): Promise<number> {
+  const uid = requireUserId();
+  const resolvedTeam = await resolveTeam(params.task.teamId, params.team);
+  if (!isTeamPrivileged(resolvedTeam, uid)) {
+    throw new Error('Only workspace Owner or Admin can assign marks.');
+  }
+  const maxPts = Math.max(0, effectiveMaxPoints(params.task));
+  if (!Number.isFinite(params.obtainedMarks) || params.obtainedMarks < 0) {
+    throw new Error('Obtained marks cannot be negative.');
+  }
+  if (maxPts > 0 && params.obtainedMarks > maxPts) {
+    throw new Error(`Obtained marks cannot exceed total task points (${formatPoints(maxPts)}).`);
+  }
+  if (params.obtainedMarks > 10000) {
+    throw new Error('Obtained marks must be 10,000 or less.');
+  }
+
+  const rounded = round2(params.obtainedMarks);
+  const subRef = doc(
+    db,
+    'teams',
+    params.task.teamId,
+    'tasks',
+    params.task.id,
+    'submissions',
+    params.submission.id
+  );
+  await updateDoc(subRef, {
+    obtainedMarks: rounded,
+    updatedAt: serverTimestamp(),
+  });
+
+  const assignRef = doc(
+    db,
+    'teams',
+    params.task.teamId,
+    'task_assignments',
+    `${params.task.id}_${params.submission.memberUid}`
+  );
+  const assignSnap = await getDoc(assignRef);
+  if (assignSnap.exists()) {
+    await updateDoc(assignRef, {
+      obtainedMarks: rounded,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await createNotificationSafely({
+    teamId: params.task.teamId,
+    recipientUid: params.submission.memberUid,
+    adminUid: resolvedTeam.adminUid,
+    type: 'FEEDBACK_ADDED',
+    title: `Marks Graded (Pending): ${params.task.title}`,
+    message: `Obtained marks saved: ${rounded} / ${maxPts} pts (awaiting final approval).`,
+    targetType: 'TASK',
+    targetId: params.task.id,
+    actorName: params.actorName,
+  });
+
+  await logActivitySafely({
+    teamId: params.task.teamId,
+    adminUid: resolvedTeam.adminUid,
+    actorUid: uid,
+    actorName: params.actorName,
+    actorRole: teamRoleFor(resolvedTeam, uid),
+    action: 'SUBMISSION_MARKS_SAVED',
+    targetType: 'SUBMISSION',
+    targetId: params.submission.id,
+    targetTitle: params.task.title,
+    details: `Saved obtained marks ${rounded} / ${maxPts} pts for ${params.submission.memberName} (status preserved)`,
+  });
+
+  return rounded;
 }
 
 export async function adjustTaskMemberPoints(params: {
@@ -1649,7 +2070,7 @@ export async function adjustTaskMemberPoints(params: {
   const existingTx = await getDoc(txRef);
   const activeMemberUids = Array.from(
     new Set([...params.team.memberUids, uid, params.assignment.memberUid])
-  ).slice(0, 25);
+  ).slice(0, 250);
 
   if (existingTx.exists()) {
     await updateDoc(txRef, {
@@ -1711,7 +2132,7 @@ export async function adjustTaskMemberPoints(params: {
     params.assignment.memberUid
   );
 
-  await createNotificationInternal({
+  await createNotificationSafely({
     teamId: params.team.id,
     recipientUid: params.assignment.memberUid,
     adminUid: params.team.adminUid,
@@ -1723,7 +2144,7 @@ export async function adjustTaskMemberPoints(params: {
     actorName: params.actorName,
   });
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: params.team.id,
     adminUid: params.team.adminUid,
     actorUid: uid,
@@ -1735,6 +2156,90 @@ export async function adjustTaskMemberPoints(params: {
     targetTitle: params.task.title,
     details: `${params.assignment.memberName}: ${formatPoints(previousPts)} -> ${formatPoints(cleanFinal)} (${cleanReason})`,
   });
+}
+
+export async function adjustLeaderboardMemberPoints(params: {
+  team: Team;
+  member: TeamMember;
+  deltaPoints: number;
+  reason: string;
+  actorName: string;
+}): Promise<{ previousTotal: number; newTotal: number }> {
+  const uid = requireUserId();
+  if (!isTeamPrivileged(params.team, uid)) {
+    throw new Error('Only authorized Owner or Admin can adjust leaderboard points.');
+  }
+  if (parseMemberRole(params.member.role) !== 'MEMBER') {
+    throw new Error('Leaderboard adjustments apply only to regular workspace Members.');
+  }
+  const cleanDelta = round2(params.deltaPoints);
+  if (!Number.isFinite(cleanDelta) || cleanDelta === 0 || cleanDelta < -10000 || cleanDelta > 10000) {
+    throw new Error('Enter a non-zero adjustment between -10,000 and +10,000 points.');
+  }
+  const cleanReason = params.reason.trim();
+  if (cleanReason.length < 2 || cleanReason.length > 500) {
+    throw new Error('Provide an audit reason (2 to 500 characters).');
+  }
+
+  const prevTotal = await computeMemberCurrentPointsInternal(
+    params.team.id,
+    params.team.adminUid,
+    params.member.uid
+  );
+  const nextTotal = round2(Math.max(0, prevTotal + cleanDelta));
+
+  await setDoc(doc(collection(db, 'teams', params.team.id, 'point_adjustments')), {
+    teamId: params.team.id,
+    taskId: 'LEADERBOARD_MANUAL',
+    taskTitle: 'Leaderboard Manual Adjustment',
+    adjustmentType: 'LEADERBOARD_MANUAL',
+    deltaPoints: cleanDelta,
+    memberUid: params.member.uid,
+    memberName: (params.member.displayName || params.member.email).slice(0, 80),
+    adminUid: params.team.adminUid,
+    previousPoints: prevTotal,
+    originalAutoPoints: 0,
+    adjustedPoints: nextTotal,
+    finalPoints: nextTotal,
+    reason: cleanReason,
+    adjustedByUid: uid,
+    adjustedByName: params.actorName.trim().slice(0, 80) || 'Admin',
+    createdAt: serverTimestamp(),
+  });
+
+  await recomputeMemberTotalPointsInternal(
+    params.team.id,
+    params.team.adminUid,
+    params.member.uid
+  );
+
+  const deltaLabel = `${cleanDelta > 0 ? '+' : ''}${formatPoints(cleanDelta)}`;
+  await createNotificationSafely({
+    teamId: params.team.id,
+    recipientUid: params.member.uid,
+    adminUid: params.team.adminUid,
+    type: 'POINTS_ADJUSTED',
+    title: 'Leaderboard Points Adjusted',
+    message: `${deltaLabel} (${formatPoints(prevTotal)} → ${formatPoints(nextTotal)}). Reason: ${cleanReason}`,
+    targetType: 'TEAM',
+    targetId: params.team.id,
+    actorName: params.actorName,
+  });
+
+  await logActivitySafely({
+    teamId: params.team.id,
+    adminUid: params.team.adminUid,
+    actorUid: uid,
+    actorName: params.actorName,
+    actorRole: teamRoleFor(params.team, uid),
+    action: 'LEADERBOARD_POINTS_ADJUSTED',
+    targetType: 'MEMBER',
+    targetId: params.member.uid,
+    targetTitle: params.member.displayName || params.member.email,
+    details: `${deltaLabel} (${formatPoints(prevTotal)} -> ${formatPoints(nextTotal)}): ${cleanReason}`,
+  });
+
+  return { previousTotal: prevTotal, newTotal: nextTotal };
 }
 
 // --- Comments & Attachments ---
@@ -1768,11 +2273,18 @@ export async function addComment(params: {
   await setDoc(doc(collection(db, 'teams', params.task.teamId, 'tasks', params.task.id, 'comments')), commentPayload);
 
   const isPriv = params.authorRole === 'OWNER' || params.authorRole === 'ADMIN';
-  const recipients = isPriv
-    ? params.task.assigneeUids.filter((u) => u !== uid)
-    : params.task.adminUid !== uid
-      ? [params.task.adminUid]
-      : [];
+  let recipients: string[] = [];
+  if (isPriv) {
+    recipients = params.task.assigneeUids.filter((u) => u !== uid);
+  } else {
+    recipients = params.task.adminUid !== uid ? [params.task.adminUid] : [];
+    try {
+      const resolved = await resolveTeam(params.task.teamId);
+      recipients = effectiveAdminUids(resolved).filter((aUid) => aUid !== uid);
+    } catch {
+      // Fallback to primary task adminUid
+    }
+  }
 
   for (const r of recipients) {
     try {
@@ -1847,13 +2359,24 @@ export async function deleteAttachment(
   const uid = requireUserId();
   const attRef = doc(db, 'teams', teamId, 'tasks', taskId, 'attachments', attachmentId);
   let uploaderUid = uid;
+  let storagePath = '';
   try {
     const snap = await getDoc(attRef);
-    if (snap.exists()) uploaderUid = String(snap.data().uploaderUid || uid);
+    if (snap.exists()) {
+      uploaderUid = String(snap.data().uploaderUid || uid);
+      storagePath = String(snap.data().storagePath || '');
+    }
   } catch {
     // fallback
   }
   await deleteDoc(attRef);
+  if (storagePath) {
+    try {
+      await deleteObject(ref(storage, storagePath));
+    } catch {
+      // Best-effort storage cleanup
+    }
+  }
 
   if (uploaderUid === uid) {
     try {
@@ -1888,6 +2411,7 @@ export async function submitOrReviseDailyUpdate(params: {
   tomorrowPlan?: string;
   hoursWorked: number;
   attachmentName?: string;
+  attachmentFile?: File | null;
 }): Promise<void> {
   const uid = requireUserId();
   const cleanCompleted = params.completedToday.trim();
@@ -1901,13 +2425,39 @@ export async function submitOrReviseDailyUpdate(params: {
       : doc(collection(db, 'teams', params.team.id, 'daily_updates'));
   const nextRevision = (params.existingUpdate?.revisionCount ?? 0) + 1;
   const hrs = Math.max(0, Math.min(24, params.hoursWorked));
+  const nowMillis = Date.now();
+
+  let uploadedAttachmentMeta: {
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    storagePath: string;
+    downloadUrl: string;
+  } | null = null;
+  if (params.attachmentFile) {
+    const validated = validateTaskOrWorkspaceFile(params.attachmentFile);
+    const safeName = validated.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `teams/${params.team.id}/daily_updates/${updateRef.id}_${Date.now()}_${safeName}`;
+    const fileRef = ref(storage, storagePath);
+    await uploadBytes(fileRef, params.attachmentFile, { contentType: validated.mimeType });
+    const downloadUrl = await getDownloadURL(fileRef);
+    uploadedAttachmentMeta = {
+      fileName: validated.fileName,
+      mimeType: validated.mimeType,
+      sizeBytes: Math.max(0, Math.min(10_485_760, params.attachmentFile.size)),
+      storagePath,
+      downloadUrl,
+    };
+  }
 
   const wip = optStr(params.workInProgress, 2000);
   const pend = optStr(params.pendingTasks, 2000);
   const chal = optStr(params.challenges, 1000);
   const block = optStr(params.blockers, 1000);
   const plan = optStr(params.tomorrowPlan, 1500);
-  const att = optStr(params.attachmentName, 200);
+  const att = uploadedAttachmentMeta
+    ? uploadedAttachmentMeta.fileName.slice(0, 200)
+    : optStr(params.attachmentName, 200);
 
   if (!params.existingUpdate) {
     const createPayload: Record<string, unknown> = {
@@ -1919,6 +2469,8 @@ export async function submitOrReviseDailyUpdate(params: {
       completedToday: cleanCompleted,
       hoursWorked: hrs,
       revisionCount: 1,
+      submittedAtMillis: nowMillis,
+      approvalStatus: 'PENDING',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1928,6 +2480,12 @@ export async function submitOrReviseDailyUpdate(params: {
     if (block) createPayload.blockers = block;
     if (plan) createPayload.tomorrowPlan = plan;
     if (att) createPayload.attachmentName = att;
+    if (uploadedAttachmentMeta) {
+      createPayload.attachmentUrl = uploadedAttachmentMeta.downloadUrl;
+      createPayload.attachmentStoragePath = uploadedAttachmentMeta.storagePath;
+      createPayload.attachmentMimeType = uploadedAttachmentMeta.mimeType;
+      createPayload.attachmentSizeBytes = uploadedAttachmentMeta.sizeBytes;
+    }
     await setDoc(updateRef, createPayload);
   } else {
     if (!params.team.allowSelfRevision) {
@@ -1937,6 +2495,12 @@ export async function submitOrReviseDailyUpdate(params: {
       completedToday: cleanCompleted,
       hoursWorked: hrs,
       revisionCount: nextRevision,
+      submittedAtMillis: nowMillis,
+      approvalStatus: 'PENDING',
+      reviewedByUid: deleteField(),
+      reviewedByName: deleteField(),
+      reviewedAtMillis: deleteField(),
+      reviewFeedback: deleteField(),
       updatedAt: serverTimestamp(),
     };
     if (wip) updates.workInProgress = wip;
@@ -1945,6 +2509,12 @@ export async function submitOrReviseDailyUpdate(params: {
     if (block) updates.blockers = block;
     if (plan) updates.tomorrowPlan = plan;
     if (att) updates.attachmentName = att;
+    if (uploadedAttachmentMeta) {
+      updates.attachmentUrl = uploadedAttachmentMeta.downloadUrl;
+      updates.attachmentStoragePath = uploadedAttachmentMeta.storagePath;
+      updates.attachmentMimeType = uploadedAttachmentMeta.mimeType;
+      updates.attachmentSizeBytes = uploadedAttachmentMeta.sizeBytes;
+    }
     await updateDoc(updateRef, updates);
   }
 
@@ -1966,7 +2536,7 @@ export async function submitOrReviseDailyUpdate(params: {
 
   await setDoc(doc(collection(db, 'teams', params.team.id, 'daily_updates', updateRef.id, 'revisions')), revPayload);
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId: params.team.id,
     adminUid: params.team.adminUid,
     actorUid: uid,
@@ -1976,7 +2546,63 @@ export async function submitOrReviseDailyUpdate(params: {
     targetType: 'DAILY_UPDATE',
     targetId: updateRef.id,
     targetTitle: `Daily Update (${params.date})`,
-    details: `Logged ${hrs}h (Revision #${nextRevision})`,
+    details: `Logged ${hrs}h (Revision #${nextRevision})${uploadedAttachmentMeta ? ` with ${uploadedAttachmentMeta.fileName}` : ''}`,
+  });
+}
+
+export async function reviewDailyUpdate(params: {
+  team: Team;
+  update: DailyUpdate;
+  decision: Extract<DailyUpdateApprovalStatus, 'APPROVED' | 'REJECTED'>;
+  feedback?: string;
+  reviewerName: string;
+}): Promise<void> {
+  const uid = requireUserId();
+  if (!isTeamPrivileged(params.team, uid)) {
+    throw new Error('Only workspace Owner or Admin can approve or reject daily updates.');
+  }
+  const cleanFeedback = (params.feedback || '').trim().slice(0, 1000);
+  if (params.decision === 'REJECTED' && cleanFeedback.length < 2) {
+    throw new Error('Please enter feedback explaining why this daily update was rejected.');
+  }
+  const effectiveFeedback =
+    cleanFeedback ||
+    (params.decision === 'APPROVED' ? `Approved by ${params.reviewerName}` : 'Rejected');
+  const nowMillis = Date.now();
+  await updateDoc(doc(db, 'teams', params.team.id, 'daily_updates', params.update.id), {
+    approvalStatus: params.decision,
+    reviewFeedback: effectiveFeedback,
+    reviewedByUid: uid,
+    reviewedByName: params.reviewerName.trim().slice(0, 80) || 'Admin',
+    reviewedAtMillis: nowMillis,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (params.update.memberUid && params.update.memberUid !== uid) {
+    await createNotificationSafely({
+      teamId: params.team.id,
+      recipientUid: params.update.memberUid,
+      adminUid: params.team.adminUid,
+      type: params.decision === 'APPROVED' ? 'DAILY_UPDATE_APPROVED' : 'DAILY_UPDATE_REJECTED',
+      title: `Daily Update ${params.decision === 'APPROVED' ? 'Approved' : 'Rejected'} (${params.update.date})`,
+      message: effectiveFeedback.slice(0, 240),
+      targetType: 'DAILY_UPDATE',
+      targetId: params.update.id,
+      actorName: params.reviewerName,
+    });
+  }
+
+  await logActivitySafely({
+    teamId: params.team.id,
+    adminUid: params.team.adminUid,
+    actorUid: uid,
+    actorName: params.reviewerName,
+    actorRole: teamRoleFor(params.team, uid),
+    action: `DAILY_UPDATE_${params.decision}`,
+    targetType: 'DAILY_UPDATE',
+    targetId: params.update.id,
+    targetTitle: `${params.update.memberName} (${params.update.date})`,
+    details: `${params.decision}: ${effectiveFeedback.slice(0, 180)}`,
   });
 }
 
@@ -1991,9 +2617,7 @@ export async function uploadTaskFileAttachment(
   taskContext?: { adminUid?: string; assigneeUids?: string[]; uploaderName?: string }
 ): Promise<TaskAttachment> {
   const uid = requireUserId();
-  if (file.size > 10_485_760) {
-    throw new Error('Maximum file size is 10 MB.');
-  }
+  const { fileName, mimeType } = validateTaskOrWorkspaceFile(file);
 
   let resolvedAdminUid = taskContext?.adminUid?.trim() || '';
   let resolvedAssignees = Array.isArray(taskContext?.assigneeUids)
@@ -2014,13 +2638,13 @@ export async function uploadTaskFileAttachment(
     throw new Error('Task metadata is incomplete (missing admin or assignees).');
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
   const folder = isReferenceDoc ? 'reference_docs' : 'attachments';
   const storagePath = `teams/${teamId}/tasks/${taskId}/${folder}/${Date.now()}_${safeName}`;
-  const storageRef = ref(storage, storagePath);
+  const fileRef = ref(storage, storagePath);
 
-  await uploadBytes(storageRef, file, { contentType: file.type || 'application/octet-stream' });
-  const downloadUrl = await getDownloadURL(storageRef);
+  await uploadBytes(fileRef, file, { contentType: mimeType });
+  const downloadUrl = await getDownloadURL(fileRef);
 
   const uploaderName =
     taskContext?.uploaderName?.trim().slice(0, 80) ||
@@ -2035,8 +2659,8 @@ export async function uploadTaskFileAttachment(
     assigneeUids: resolvedAssignees,
     uploaderUid: uid,
     uploaderName,
-    fileName: file.name.slice(0, 200),
-    mimeType: (file.type || 'application/octet-stream').slice(0, 120),
+    fileName,
+    mimeType,
     sizeBytes: Math.max(0, Math.min(10_485_760, file.size)),
     storagePath,
     downloadUrl,
@@ -2047,6 +2671,77 @@ export async function uploadTaskFileAttachment(
 
   await setDoc(attachmentRef, data);
   return { id: attachmentRef.id, ...data } as unknown as TaskAttachment;
+}
+
+export async function fetchWorkspaceWorkPreviews(
+  team: Team,
+  isPrivileged: boolean,
+  uid: string,
+  tasks: TaskItem[]
+): Promise<WorkPreviewItem[]> {
+  const visibleTasks = tasks.filter(
+    (t) => !t.archived && (isPrivileged || t.assigneeUids.includes(uid))
+  );
+  const wsType = parseWorkspaceType(team.workspaceType);
+
+  const perTaskResults = await Promise.all(
+    visibleTasks.map(async (task) => {
+      try {
+        const [subs, atts] = await Promise.all([
+          fetchSubmissionsForTask(team.id, task.id, team.adminUid, isPrivileged, uid),
+          fetchAttachmentsForTask(team.id, task.id, team.adminUid, isPrivileged, uid),
+        ]);
+        const scopedSubs = isPrivileged ? subs : subs.filter((s) => s.memberUid === uid);
+        const proofAttachments = atts.filter((a) => !a.isReferenceDoc);
+        return scopedSubs.map<WorkPreviewItem>((sub) => {
+          const matchedAttachments = proofAttachments.filter((att) =>
+            att.submissionId
+              ? att.submissionId === sub.id
+              : att.uploaderUid === sub.memberUid
+          );
+          return {
+            id: `${task.id}_${sub.id}`,
+            teamId: team.id,
+            teamName: team.name,
+            workspaceType: wsType,
+            task,
+            submission: sub,
+            attachments: matchedAttachments,
+          };
+        });
+      } catch {
+        return [] as WorkPreviewItem[];
+      }
+    })
+  );
+
+  return perTaskResults
+    .flat()
+    .sort((a, b) => {
+      const aMs =
+        a.submission.submittedAtMillis > 0
+          ? a.submission.submittedAtMillis
+          : timestampToMillis(a.submission.createdAt);
+      const bMs =
+        b.submission.submittedAtMillis > 0
+          ? b.submission.submittedAtMillis
+          : timestampToMillis(b.submission.createdAt);
+      return bMs - aMs;
+    });
+}
+
+export function filterWorkPreviews(
+  items: WorkPreviewItem[],
+  searchQuery: string
+): WorkPreviewItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter(
+    (item) =>
+      item.submission.memberName.toLowerCase().includes(q) ||
+      item.teamName.toLowerCase().includes(q) ||
+      item.task.title.toLowerCase().includes(q)
+  );
 }
 
 export async function triggerAiEvaluation(teamId: string, taskId: string, submissionId: string): Promise<any> {
@@ -2189,7 +2884,7 @@ export function subscribeToScheduledTasks(
           scheduledPublishDate: d.scheduledPublishDate || '',
           scheduledPublishTime: d.scheduledPublishTime || '',
           timezone: d.timezone || 'Asia/Kolkata',
-          estimatedHours: Number(d.estimatedHours) || 1,
+          estimatedHours: parseEstimatedHours(d.estimatedHours, 1),
           maxPoints: Number(d.maxPoints) || 100,
           dueDurationHours: d.dueDurationHours ? Number(d.dueDurationHours) : undefined,
           dueDate: d.dueDate || '',
@@ -2266,7 +2961,7 @@ export async function createScheduledTask(
     scheduledPublishDate: payload.scheduledPublishDate,
     scheduledPublishTime: payload.scheduledPublishTime,
     timezone: payload.timezone || 'Asia/Kolkata',
-    estimatedHours: Number(payload.estimatedHours) || 1,
+    estimatedHours: parseEstimatedHours(payload.estimatedHours, 1),
     maxPoints: Number(payload.maxPoints) || 100,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -2279,7 +2974,7 @@ export async function createScheduledTask(
 
   await setDoc(schedRef, data);
 
-  await logActivityInternal({
+  await logActivitySafely({
     teamId,
     adminUid: payload.adminUid,
     actorUid: uid,
@@ -2328,7 +3023,7 @@ export async function cancelScheduledTask(
   if (taskTitle && actorName) {
     const uid = requireUserId();
     const resolvedTeam = await resolveTeam(teamId);
-    await logActivityInternal({
+    await logActivitySafely({
       teamId,
       adminUid: resolvedTeam.adminUid,
       actorUid: uid,
@@ -2429,6 +3124,8 @@ export async function triggerManualPublish(
   const assigneeUids = cappedMembers.map((m) => m.uid);
   const assigneeNames = cappedMembers.map((m) => String(m.displayName || 'Member').slice(0, 80));
 
+  await ensureMemberUidsSynced(teamId, assigneeUids);
+
   try {
     let resolvedPublishedTaskId = taskId;
     await runTransaction(db, async (transaction) => {
@@ -2441,6 +3138,11 @@ export async function triggerManualPublish(
       }
       if (freshSched.status !== 'PENDING') throw new Error(`Scheduled task status is ${freshSched.status}`);
 
+      const schedEstHours = parseEstimatedHours(sched.estimatedHours, 1);
+      const schedStartTime = istTimeString(nowMillis);
+      const schedAccessWindowExpiresAt =
+        schedEstHours > 0 ? Math.round(nowMillis + schedEstHours * 3_600_000) : 0;
+
       const taskPayload: Record<string, unknown> = {
         teamId,
         adminUid: sched.adminUid,
@@ -2450,21 +3152,24 @@ export async function triggerManualPublish(
         category: String(sched.category || 'General').slice(0, 50),
         tags: Array.isArray(sched.tags) ? sched.tags.slice(0, 10) : [],
         priority: sched.priority || 'MEDIUM',
+        manualPriority: sched.priority || 'MEDIUM',
         status: 'ASSIGNED',
         assigneeUids,
         assigneeNames,
         createdByUid: uid,
         createdByName: safeCreatorName,
         startDate,
+        startTime: schedStartTime,
         dueDate: dueDate.slice(0, 20),
         dueTime: dueTime.slice(0, 12),
-        estimatedHours: Number(sched.estimatedHours) || 1,
+        estimatedHours: schedEstHours,
         loggedHours: 0,
         progressPercent: 0,
         maxPoints: Number(sched.maxPoints) || 100,
         archived: false,
         assignedAtMillis: nowMillis,
         deadlineAtMillis: deadlineMillis,
+        accessWindowExpiresAtMillis: schedAccessWindowExpiresAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -2496,6 +3201,8 @@ export async function triggerManualPublish(
           approvalStatus: 'NOT_SUBMITTED',
           proofStatus: 'NONE',
           proofCount: 0,
+          seen: false,
+          seenAtMillis: 0,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -2509,8 +3216,8 @@ export async function triggerManualPublish(
           recipientUid: m.uid,
           adminUid: sched.adminUid,
           type: 'TASK_ASSIGNED',
-          title: `New Task Assigned: ${safeTitle}`.slice(0, 120),
-          message: `You have been assigned task "${safeTitle}". Due ${dueDate} ${dueTime} IST.`.slice(0, 500),
+          title: 'ISSAC TTM — New Task Assigned',
+          message: `${safeTitle} in ${String(teamData.name || 'Workspace')} • Priority: ${sched.priority || 'MEDIUM'} • Due ${dueDate} ${dueTime} IST`.slice(0, 500),
           targetType: 'TASK',
           targetId: taskId,
           read: false,

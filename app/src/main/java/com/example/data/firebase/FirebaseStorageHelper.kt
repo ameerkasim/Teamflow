@@ -232,4 +232,146 @@ object FirebaseStorageHelper {
             }
         }
     }
+
+    data class UploadedStorageFile(
+        val storagePath: String,
+        val downloadUrl: String
+    )
+
+    fun buildTaskFileStoragePath(
+        teamId: String,
+        taskId: String,
+        fileName: String,
+        isReferenceDoc: Boolean
+    ): String {
+        val cleanTeam = teamId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanTask = taskId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanFile = fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "file" }
+        val unique = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val folder = if (isReferenceDoc) "reference_docs" else "attachments"
+        return "teams/$cleanTeam/tasks/$cleanTask/$folder/${unique}_$cleanFile"
+    }
+
+    fun buildSharedFileStoragePath(
+        teamId: String,
+        fileName: String
+    ): String {
+        val cleanTeam = teamId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanFile = fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "shared_file" }
+        val unique = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        return "teams/$cleanTeam/shared_files/${unique}_$cleanFile"
+    }
+
+    suspend fun uploadTaskFile(
+        teamId: String,
+        taskId: String,
+        fileName: String,
+        mimeType: String,
+        localFile: File,
+        isReferenceDoc: Boolean,
+        storage: FirebaseStorage = Firebase.storage
+    ): Result<UploadedStorageFile> = withContext(Dispatchers.IO) {
+        try {
+            val storagePath = buildTaskFileStoragePath(teamId, taskId, fileName, isReferenceDoc)
+            val ref = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(mimeType.ifBlank { "application/octet-stream" })
+                .build()
+            ref.putFile(Uri.fromFile(localFile), metadata).await()
+            val url = ref.downloadUrl.await().toString()
+            Result.success(UploadedStorageFile(storagePath = storagePath, downloadUrl = url))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    "Failed to upload '$fileName': ${e.localizedMessage ?: "Ensure Firebase Storage is enabled."}",
+                    e
+                )
+            )
+        }
+    }
+
+    suspend fun uploadWorkspaceSharedFile(
+        teamId: String,
+        fileName: String,
+        mimeType: String,
+        localFile: File,
+        storage: FirebaseStorage = Firebase.storage
+    ): Result<UploadedStorageFile> = withContext(Dispatchers.IO) {
+        try {
+            val storagePath = buildSharedFileStoragePath(teamId, fileName)
+            val ref = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(mimeType.ifBlank { "application/octet-stream" })
+                .build()
+            ref.putFile(Uri.fromFile(localFile), metadata).await()
+            val url = ref.downloadUrl.await().toString()
+            Result.success(UploadedStorageFile(storagePath = storagePath, downloadUrl = url))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    "Failed to upload shared file '$fileName': ${e.localizedMessage ?: "Ensure Firebase Storage is enabled."}",
+                    e
+                )
+            )
+        }
+    }
+
+    fun buildDailyUpdateAttachmentStoragePath(
+        teamId: String,
+        updateId: String,
+        fileName: String
+    ): String {
+        val cleanTeam = teamId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val cleanUpdate = updateId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "update" }
+        val cleanFile = fileName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "attachment" }
+        val unique = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        return "teams/$cleanTeam/daily_updates/${cleanUpdate}_${unique}_$cleanFile"
+    }
+
+    suspend fun uploadDailyUpdateAttachment(
+        teamId: String,
+        updateId: String,
+        fileName: String,
+        mimeType: String,
+        localFile: File,
+        storage: FirebaseStorage = Firebase.storage
+    ): Result<UploadedStorageFile> = withContext(Dispatchers.IO) {
+        try {
+            val storagePath = buildDailyUpdateAttachmentStoragePath(teamId, updateId, fileName)
+            val ref = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(mimeType.ifBlank { "application/octet-stream" })
+                .build()
+            ref.putFile(Uri.fromFile(localFile), metadata).await()
+            val url = ref.downloadUrl.await().toString()
+            Result.success(UploadedStorageFile(storagePath = storagePath, downloadUrl = url))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    "Failed to upload daily update attachment '$fileName': ${e.localizedMessage ?: "Ensure Firebase Storage is enabled."}",
+                    e
+                )
+            )
+        }
+    }
+
+    suspend fun deleteByStoragePathBestEffort(
+        storagePath: String?,
+        storage: FirebaseStorage = Firebase.storage
+    ) {
+        val clean = storagePath?.trim()?.takeIf { it.isNotBlank() } ?: return
+        try {
+            storage.reference.child(clean).delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort remote cleanup
+        }
+    }
 }

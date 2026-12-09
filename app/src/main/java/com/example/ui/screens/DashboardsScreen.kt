@@ -57,15 +57,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AssignmentStatus
+import com.example.data.model.TaskAssignment
 import com.example.data.model.TaskItem
-import com.example.data.model.TaskPriority
 import com.example.data.model.TaskStatus
 import com.example.data.repository.filterDuePendingScheduledTasks
+import com.example.ui.components.AccessWindowLockedBadge
 import com.example.ui.components.AnnouncementPriorityBadge
 import com.example.ui.components.JoinRequestsActivityLogCard
 import com.example.ui.components.JoinRequestsStatusVisualizerCard
 import com.example.ui.components.KpiMetricCard
-import com.example.ui.components.MemberPerformanceChart
+import com.example.ui.components.MemberDeliveryProgressCard
 import com.example.ui.components.OverdueBadge
 import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.PastelHeroBrush
@@ -73,13 +75,13 @@ import com.example.ui.components.PillBadge
 import com.example.ui.components.ScheduledTaskReminderBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TaskPriorityBadge
+import com.example.ui.components.TaskSeenSummaryBadge
+import com.example.ui.components.TaskStatusBarChartCard
 import com.example.ui.components.TaskStatusBadge
-import com.example.ui.components.TaskStatusDistributionChart
 import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.components.ThirtyDayProductivityBarChart
-import com.example.ui.components.WeeklyProductivityChart
+import com.example.ui.components.WorkspaceTypeBadge
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.AccentPurple
 import com.example.ui.theme.LimeGreen
@@ -104,6 +106,7 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AnalyticsCalculator
 import com.example.util.IstTime
+import com.example.util.PointsCalculator
 import java.util.Calendar
 
 private fun istTimeGreeting(): String {
@@ -130,12 +133,8 @@ fun AdminDashboardScreen(
 ) {
     val analytics = bundle.analytics
     val memberPerf = bundle.memberPerformance
-    val weekDates = remember { IstTime.weekDatesMondayToSunday(0) }
-    val weeklyBreakdowns = remember(weekDates, bundle.tasks, bundle.dailyUpdates) {
-        AnalyticsCalculator.computeWeeklyBreakdowns(weekDates, bundle.tasks, bundle.dailyUpdates)
-    }
-    val thirtyDayProductivity = remember(bundle.tasks) {
-        AnalyticsCalculator.computeLast30DaysProductivity(bundle.tasks)
+    val statusBarSummary = remember(bundle.tasks) {
+        AnalyticsCalculator.computeTaskStatusBarData(bundle.tasks)
     }
     val greeting = remember { istTimeGreeting() }
 
@@ -228,18 +227,24 @@ fun AdminDashboardScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Surface(
-                                color = PureWhite.copy(alpha = 0.88f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, PureWhite)
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = bundle.currentUserRole.label.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PrimaryBlack,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
+                                Surface(
+                                    color = PureWhite.copy(alpha = 0.88f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, PureWhite)
+                                ) {
+                                    Text(
+                                        text = bundle.currentUserRole.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlack,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                                WorkspaceTypeBadge(bundle.team.parsedWorkspaceType)
                             }
                         }
 
@@ -374,32 +379,20 @@ fun AdminDashboardScreen(
             )
         }
 
-        // Team Productivity (Last 30 Days - Completed vs Pending)
+        // Task Progress Bar Chart & Member Delivery Progress
         item {
             Column(
                 modifier = Modifier
                     .widthIn(max = 820.dp)
                     .fillMaxWidth()
-                    .testTag("dashboard_30_day_productivity_section"),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SectionHeader(
-                    title = "Team Productivity (Last 30 Days)",
-                    subtitle = "Completed vs Pending tasks daily breakdown"
-                )
-                ThirtyDayProductivityBarChart(summary = thirtyDayProductivity)
-            }
-        }
-
-        // Weekly Productivity & Distribution Charts
-        item {
-            Column(
-                modifier = Modifier.widthIn(max = 820.dp),
+                    .testTag("dashboard_progress_overview_section"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                WeeklyProductivityChart(breakdowns = weeklyBreakdowns)
-                TaskStatusDistributionChart(analytics = analytics)
-                MemberPerformanceChart(stats = memberPerf)
+                TaskStatusBarChartCard(
+                    summary = statusBarSummary,
+                    title = "Workspace Task Status Overview"
+                )
+                MemberDeliveryProgressCard(stats = memberPerf)
             }
         }
 
@@ -422,7 +415,13 @@ fun AdminDashboardScreen(
                     )
                 } else {
                     pendingReviewTasks.take(4).forEach { task ->
-                        DashboardTaskCompactCard(task = task, onClick = { onOpenTask(task.id) })
+                        DashboardTaskCompactCard(
+                            task = task,
+                            taskAssignments = bundle.taskAssignments.filter {
+                                it.taskId == task.id && it.parsedAssignmentStatus != AssignmentStatus.REMOVED
+                            },
+                            onClick = { onOpenTask(task.id) }
+                        )
                     }
                 }
             }
@@ -455,7 +454,13 @@ fun AdminDashboardScreen(
                     }
                 } else {
                     upcomingDeadlines.forEach { task ->
-                        DashboardTaskCompactCard(task = task, onClick = { onOpenTask(task.id) })
+                        DashboardTaskCompactCard(
+                            task = task,
+                            taskAssignments = bundle.taskAssignments.filter {
+                                it.taskId == task.id && it.parsedAssignmentStatus != AssignmentStatus.REMOVED
+                            },
+                            onClick = { onOpenTask(task.id) }
+                        )
                     }
                 }
             }
@@ -584,6 +589,7 @@ fun AdminDashboardScreen(
 fun MemberDashboardScreen(
     memberName: String,
     bundle: WorkspaceDataBundle,
+    currentUserId: String = "",
     onOpenTask: (String) -> Unit,
     onStartTask: (TaskItem) -> Unit,
     onGoToTasks: () -> Unit,
@@ -607,20 +613,15 @@ fun MemberDashboardScreen(
             val st = task.parsedStatus
             st != TaskStatus.APPROVED && st != TaskStatus.CANCELLED && (
                 IstTime.isDueToday(task) ||
-                    task.parsedPriority == TaskPriority.URGENT ||
-                    task.parsedPriority == TaskPriority.HIGH ||
+                    IstTime.isDeadlineApproaching(task) ||
                     st == TaskStatus.REJECTED ||
                     IstTime.isTaskOverdue(task)
                 )
-        }.sortedByDescending { it.parsedPriority.sortWeight }
+        }.sortedBy { it.dueDate }
     }
 
-    val weekDates = remember { IstTime.weekDatesMondayToSunday(0) }
-    val weeklyBreakdowns = remember(weekDates, myTasks, bundle.dailyUpdates) {
-        AnalyticsCalculator.computeWeeklyBreakdowns(weekDates, myTasks, bundle.dailyUpdates)
-    }
-    val myThirtyDayProductivity = remember(myTasks) {
-        AnalyticsCalculator.computeLast30DaysProductivity(myTasks)
+    val myStatusBarSummary = remember(myTasks) {
+        AnalyticsCalculator.computeTaskStatusBarData(myTasks)
     }
 
     LazyColumn(
@@ -673,11 +674,17 @@ fun MemberDashboardScreen(
                                     color = PrimaryBlack.copy(alpha = 0.68f)
                                 )
                             }
-                            PillBadge(
-                                text = bundle.currentUserRole.label.uppercase(),
-                                containerColor = PureWhite.copy(alpha = 0.88f),
-                                contentColor = PrimaryBlack
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PillBadge(
+                                    text = bundle.currentUserRole.label.uppercase(),
+                                    containerColor = PureWhite.copy(alpha = 0.88f),
+                                    contentColor = PrimaryBlack
+                                )
+                                WorkspaceTypeBadge(bundle.team.parsedWorkspaceType)
+                            }
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -829,6 +836,17 @@ fun MemberDashboardScreen(
                     )
                 } else {
                     focusTasks.take(5).forEach { task ->
+                        val myAssignment = bundle.taskAssignments.firstOrNull {
+                            it.taskId == task.id &&
+                                (currentUserId.isBlank() || it.memberUid == currentUserId) &&
+                                it.parsedAssignmentStatus != AssignmentStatus.REMOVED
+                        }
+                        val accessLocked = IstTime.isTaskAccessWindowLockedForMember(
+                            task = task,
+                            assignment = myAssignment,
+                            isPrivileged = bundle.isAdmin
+                        )
+                        val effPriority = PointsCalculator.effectiveTaskPriority(task)
                         Card(
                             shape = TeamFlowCardShape,
                             colors = CardDefaults.cardColors(containerColor = PureWhite),
@@ -852,16 +870,16 @@ fun MemberDashboardScreen(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = PrimaryBlack,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    TaskPriorityBadge(task.parsedPriority)
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     TaskStatusBadge(task.parsedStatus)
+                                    TaskPriorityBadge(effPriority)
+                                    if (accessLocked) AccessWindowLockedBadge()
                                     if (IstTime.isTaskOverdue(task)) OverdueBadge()
                                     Text(
                                         text = "Due ${task.dueDate} ${task.dueTime}",
@@ -869,7 +887,7 @@ fun MemberDashboardScreen(
                                         color = SecondaryText
                                     )
                                 }
-                                if (task.parsedStatus == TaskStatus.ASSIGNED) {
+                                if (!accessLocked && task.parsedStatus == TaskStatus.ASSIGNED) {
                                     OutlinedButton(
                                         onClick = { onStartTask(task) },
                                         shape = TeamFlowButtonShape,
@@ -889,21 +907,19 @@ fun MemberDashboardScreen(
             }
         }
 
-        // 30-Day Productivity & Weekly Activity Chart
+        // Personal Task Progress Bar Chart
         item {
             Column(
                 modifier = Modifier
                     .widthIn(max = 820.dp)
                     .fillMaxWidth()
-                    .testTag("member_dashboard_30_day_productivity_section"),
+                    .testTag("member_dashboard_progress_section"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SectionHeader(
-                    title = "30-Day Task Productivity",
-                    subtitle = "Completed vs Pending over the last 30 days"
+                TaskStatusBarChartCard(
+                    summary = myStatusBarSummary,
+                    title = "My Task Status Overview"
                 )
-                ThirtyDayProductivityBarChart(summary = myThirtyDayProductivity)
-                WeeklyProductivityChart(breakdowns = weeklyBreakdowns)
             }
         }
 
@@ -1002,8 +1018,14 @@ private fun QuickActionTile(
 @Composable
 private fun DashboardTaskCompactCard(
     task: TaskItem,
+    taskAssignments: List<TaskAssignment> = emptyList(),
     onClick: () -> Unit
 ) {
+    val seenSummary = remember(task.id, task.assigneeUids, taskAssignments) {
+        if (task.assigneeUids.isNotEmpty()) {
+            PointsCalculator.summarizeTaskSeen(task = task, storedAssignments = taskAssignments)
+        } else null
+    }
     Card(
         onClick = onClick,
         shape = TeamFlowCardShape,
@@ -1030,8 +1052,6 @@ private fun DashboardTaskCompactCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(8.dp))
-                TaskPriorityBadge(task.parsedPriority)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1044,6 +1064,12 @@ private fun DashboardTaskCompactCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     TaskStatusBadge(task.parsedStatus)
+                    if (seenSummary != null) {
+                        TaskSeenSummaryBadge(
+                            summary = seenSummary,
+                            modifier = Modifier.testTag("task_compact_seen_summary_${task.id}")
+                        )
+                    }
                     if (IstTime.isTaskOverdue(task)) OverdueBadge()
                     Text(
                         text = "Due ${task.dueDate}",

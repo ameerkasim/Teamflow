@@ -188,7 +188,7 @@ object PdfReportGenerator {
                         bodyPaint
                     )
                     canvas.drawText(
-                        "Status: ${task.parsedStatus.label}  |  Priority: ${task.parsedPriority.label}  |  Due: ${task.dueDate}  |  Assignees: ${task.assigneeNames.joinToString().take(28)}",
+                        "Status: ${task.parsedStatus.label}  |  Category: ${task.category}  |  Due: ${task.dueDate}  |  Assignees: ${task.assigneeNames.joinToString().take(28)}",
                         MARGIN + 10f,
                         y + 23f,
                         mutedPaint
@@ -278,6 +278,7 @@ object PdfReportGenerator {
         val submissionTimeLabel: String,
         val timeTakenLabel: String,
         val autoPointsLabel: String,
+        val obtainedMarksLabel: String,
         val manualPointsLabel: String,
         val finalPointsLabel: String,
         val approvalStatus: String,
@@ -334,6 +335,10 @@ object PdfReportGenerator {
                 submissionTimeLabel = subTime,
                 timeTakenLabel = timeTaken,
                 autoPointsLabel = PointsCalculator.formatPoints(a.autoPoints),
+                obtainedMarksLabel = PointsCalculator.formatObtainedOverTotal(
+                    PointsCalculator.effectiveObtainedMarks(a),
+                    summary.maxAvailablePoints
+                ),
                 manualPointsLabel = a.manualAdjustedPoints?.let { PointsCalculator.formatPoints(it) } ?: "None",
                 finalPointsLabel = PointsCalculator.formatPoints(a.finalPoints),
                 approvalStatus = a.approvalStatus,
@@ -496,7 +501,7 @@ object PdfReportGenerator {
                         bodyPaint
                     )
                     canvas.drawText(
-                        "Points — Auto: ${row.autoPointsLabel}  |  Manual: ${row.manualPointsLabel}  |  Final: ${row.finalPointsLabel}",
+                        "Marks: ${row.obtainedMarksLabel}  |  Auto: ${row.autoPointsLabel}  |  Final: ${row.finalPointsLabel}",
                         MARGIN + 10f,
                         y + 52f,
                         bodyPaint

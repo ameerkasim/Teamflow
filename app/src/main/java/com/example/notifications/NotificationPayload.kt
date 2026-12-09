@@ -22,16 +22,33 @@ data class PushNotificationPayload(
     val channelId: String
 )
 
+enum class NotificationDestination {
+    TASK_DETAIL,
+    ANNOUNCEMENTS,
+    SCHEDULED_TASKS,
+    TEAM_JOIN_REQUESTS,
+    WORKSPACE,
+    UPDATES,
+    LEADERBOARD,
+    ALERTS_LIST
+}
+
 object FcmPayloadParser {
     const val CHANNEL_ID_ASSIGNMENTS = "teamflow_task_assignments"
     const val CHANNEL_ID_APPROVALS = "teamflow_task_approvals"
     const val CHANNEL_ID_ALERTS = "teamflow_alerts"
 
     const val TYPE_TASK_ASSIGNED = "TASK_ASSIGNED"
+    const val TYPE_TASK_ASSIGNMENT_UPDATED = "TASK_ASSIGNMENT_UPDATED"
+    const val TYPE_SCHEDULED_TASK_PUBLISHED = "SCHEDULED_TASK_PUBLISHED"
     const val TYPE_SUBMISSION_APPROVED = "SUBMISSION_APPROVED"
     const val TYPE_TASK_APPROVED = "TASK_APPROVED"
     const val TYPE_SUBMISSION_RECEIVED = "SUBMISSION_RECEIVED"
     const val TYPE_TASK_SUBMITTED = "TASK_SUBMITTED"
+    const val TYPE_SUBMISSION_REJECTED = "SUBMISSION_REJECTED"
+    const val TYPE_CHANGES_REQUESTED = "CHANGES_REQUESTED"
+    const val TYPE_TASK_REJECTED = "TASK_REJECTED"
+    const val TYPE_TASK_CANCELLED = "TASK_CANCELLED"
 
     const val EXTRA_TEAM_ID = "teamId"
     const val EXTRA_WORKSPACE_ID = "workspaceId"
@@ -44,12 +61,64 @@ object FcmPayloadParser {
 
     fun channelIdForType(type: String?): String {
         return when (type?.trim()?.uppercase()) {
-            TYPE_TASK_ASSIGNED -> CHANNEL_ID_ASSIGNMENTS
+            TYPE_TASK_ASSIGNED,
+            TYPE_TASK_ASSIGNMENT_UPDATED,
+            TYPE_SCHEDULED_TASK_PUBLISHED -> CHANNEL_ID_ASSIGNMENTS
             TYPE_SUBMISSION_APPROVED,
             TYPE_TASK_APPROVED,
             TYPE_SUBMISSION_RECEIVED,
-            TYPE_TASK_SUBMITTED -> CHANNEL_ID_APPROVALS
+            TYPE_TASK_SUBMITTED,
+            TYPE_SUBMISSION_REJECTED,
+            TYPE_CHANGES_REQUESTED,
+            TYPE_TASK_REJECTED -> CHANNEL_ID_APPROVALS
             else -> CHANNEL_ID_ALERTS
+        }
+    }
+
+    fun resolveDestination(
+        targetType: String?,
+        type: String?,
+        targetId: String?,
+        isAdmin: Boolean
+    ): NotificationDestination {
+        val cleanTargetType = targetType?.trim()?.uppercase().orEmpty()
+        val cleanType = type?.trim()?.uppercase().orEmpty()
+        val cleanTargetId = targetId?.trim().orEmpty()
+
+        return when {
+            cleanTargetType == "ANNOUNCEMENT" || cleanType.contains("ANNOUNCEMENT") ->
+                NotificationDestination.ANNOUNCEMENTS
+
+            cleanTargetType == "SCHEDULED_TASK" || cleanType == "TASK_REMINDER" -> when {
+                isAdmin -> NotificationDestination.SCHEDULED_TASKS
+                cleanTargetId.isNotBlank() && cleanType != "TASK_REMINDER" -> NotificationDestination.TASK_DETAIL
+                else -> NotificationDestination.ALERTS_LIST
+            }
+
+            cleanTargetType == "JOIN_REQUEST" || cleanType == "JOIN_REQUEST_SUBMITTED" ->
+                if (isAdmin) NotificationDestination.TEAM_JOIN_REQUESTS else NotificationDestination.ALERTS_LIST
+
+            cleanTargetType == "TEAM" ||
+                cleanType in setOf(
+                    "ROLE_UPDATED",
+                    "OWNERSHIP_TRANSFERRED",
+                    "JOIN_REQUEST_APPROVED",
+                    "JOIN_REQUEST_REJECTED"
+                ) -> NotificationDestination.WORKSPACE
+
+            cleanTargetType == "DAILY_UPDATE" ||
+                cleanType in setOf("DAILY_UPDATE_APPROVED", "DAILY_UPDATE_REJECTED", "DAILY_UPDATE_REVIEWED") ->
+                NotificationDestination.UPDATES
+
+            cleanTargetType == "LEADERBOARD" || cleanType == "LEADERBOARD_ADJUSTED" ->
+                NotificationDestination.LEADERBOARD
+
+            (cleanTargetType == "TASK" || cleanTargetType.isBlank()) && cleanTargetId.isNotBlank() ->
+                NotificationDestination.TASK_DETAIL
+
+            cleanType == "POINTS_ADJUSTED" -> NotificationDestination.LEADERBOARD
+
+            else -> NotificationDestination.ALERTS_LIST
         }
     }
 
@@ -66,8 +135,12 @@ object FcmPayloadParser {
         val actorName = data["actorName"]?.trim().orEmpty().ifBlank { "ISSAC TEAM TASK MANAGEMENT" }
 
         val defaultTitle = when (type.uppercase()) {
-            TYPE_TASK_ASSIGNED -> "New Task Assigned"
+            TYPE_TASK_ASSIGNED, TYPE_SCHEDULED_TASK_PUBLISHED -> "New Task Assigned"
             TYPE_SUBMISSION_APPROVED, TYPE_TASK_APPROVED -> "Task Approved"
+            TYPE_TASK_CANCELLED -> "Task Cancelled"
+            "POINTS_ADJUSTED", "LEADERBOARD_ADJUSTED" -> "Points Updated"
+            "DAILY_UPDATE_APPROVED" -> "Daily Update Approved"
+            "DAILY_UPDATE_REJECTED" -> "Daily Update Needs Revision"
             else -> "ISSAC TEAM TASK MANAGEMENT Update"
         }
         val title = data["title"]?.trim().orEmpty()

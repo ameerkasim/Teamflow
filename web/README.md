@@ -28,36 +28,59 @@ The **ISSAC TTM (ISSAC TEAM TASK MANAGEMENT)** Web application is the desktop an
 
 ## 2. Extract the Web Package
 
-1. Extract `ISSAC_TTM_Web_Final.zip` (for example to `C:\Projects\issac-ttm-web`).
-2. Open **Command Prompt (`cmd`)** and change into the extracted root directory (containing `firebase.json`, `.firebaserc`, `firestore.rules`, `firestore.indexes.json`, `storage.rules`, and `web\`):
+1. Extract `ISSAC_TTM_Web_v1.0.6_Source_Final.zip` (for example to `C:\Projects\ISSAC_TTM_Web`).
+2. Open **Command Prompt (`cmd`)** and navigate to the extracted project root folder (containing `firebase.json`, `.firebaserc`, `firestore.rules`, `firestore.indexes.json`, `storage.rules`, and `web\`):
    ```cmd
-   cd /d C:\Projects\issac-ttm-web
+   cd /d C:\Projects\ISSAC_TTM_Web
    ```
-3. *(Optional)* Only if overriding the default Firebase Web client values in `web\src\firebase\config.ts`, copy `web\.env.example` to `web\.env` and fill in your values. Never place private admin credentials or API keys in `web\.env`.
+3. *(Optional)* Only if overriding the default Firebase Web client values in `web\src\firebase\config.ts` or enabling **FCM Web Push** token registration, copy `web\.env.example` to `web\.env` and fill in `VITE_FIREBASE_APP_ID` / `VITE_FIREBASE_VAPID_KEY` (from Firebase Console -> Project Settings -> Cloud Messaging -> Web Push certificates). Never place private admin credentials or service-account keys in `web\.env`.
 
 ---
 
-## 3. Install Dependencies, Run Tests & Build in CMD
+## 3. Windows CMD Commands (Run from Extracted Project Root)
 
-```cmd
-cd web
-npm ci
-npm test
-npm run build
-cd ..
-```
+Because the Web app manifest (`package.json` and `package-lock.json`) lives in `web\` alongside the root Firebase configs, run the following commands directly from `C:\Projects\ISSAC_TTM_Web`:
 
-To preview the production build locally before deploying:
-```cmd
-cd web
-npm run preview
-```
+1. **Install dependencies** (clean install from `web\package-lock.json`):
+   ```cmd
+   npm ci --prefix web
+   ```
+
+2. **Verify dependency audit & package graph**:
+   ```cmd
+   npm --prefix web audit
+   npm --prefix web ls glob minimatch uuid archiver archiver-utils rimraf
+   npm --prefix web explain @grpc/grpc-js
+   ```
+
+3. **Run automated test suite**:
+   ```cmd
+   npm --prefix web test
+   ```
+
+4. **Create production build** (TypeScript check + Vite bundle into `web\dist\`):
+   ```cmd
+   npm --prefix web run build
+   ```
+
+4. **Start local development server**:
+   ```cmd
+   npm --prefix web run dev
+   ```
+   Press `Ctrl+C` in CMD when done.
+
+5. **Preview production build locally**:
+   ```cmd
+   npm --prefix web run preview
+   ```
+
+*(Alternatively, you can `cd web` first and run `npm ci`, `npm test`, `npm run build`, `npm run dev`, and `npm run preview`, then `cd ..` before running Firebase CLI commands.)*
 
 ---
 
 ## 4. Deploy to Firebase Hosting (`gen-lang-client-0654512471`)
 
-From `C:\Projects\issac-ttm-web`:
+From `C:\Projects\ISSAC_TTM_Web`:
 
 1. **Sign in to Firebase**:
    ```cmd
@@ -90,4 +113,4 @@ Live Hosting URLs:
 
 - **Google Sign-In Authorized Domains:** Confirm `gen-lang-client-0654512471.web.app` and `gen-lang-client-0654512471.firebaseapp.com` are enabled in **Firebase Console -> Authentication -> Settings -> Authorized domains**.
 - **Android App Links & Cross-Platform Invites:** `firebase.json` serves `/.well-known/assetlinks.json` and both Android and Web accept `/invite?token=...` links for `teamflow.app`, `gen-lang-client-0654512471.web.app`, and `gen-lang-client-0654512471.firebaseapp.com`.
-- **Optional Blaze-Only Feature:** Standard task scheduling, reminders, manual publication, submissions, approvals, points, leaderboards, reports, and file attachments work fully on the **Spark Free** plan. The optional `evaluateTaskSubmission` callable Cloud Function in `AiEvaluationSection` requires Cloud Functions (Blaze) if enabled; on Spark Free it displays a clear status message without blocking manual grading.
+- **Notifications & Spark vs Blaze Clarification:** Foreground/open-tab browser notifications and real-time in-app alerts work fully on the **Spark Free** plan. Server-dispatched closed-browser OS push (`sendTeamFlowPushNotification` in `functions/`) and `evaluateTaskSubmission` require **Blaze** Cloud Functions deployment plus `VITE_FIREBASE_VAPID_KEY` in `web\.env` and deploying the updated `firestore.rules` (`allow update/create` on `fcm_tokens` for `WEB` platform).

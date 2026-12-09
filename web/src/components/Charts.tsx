@@ -1,218 +1,429 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
+import { parseTaskStatus, type TaskItem } from '../types/models';
 import {
-  type DailyProductivityBreakdown,
+  computeTaskStatusBarData,
   type MemberPerformanceSnapshot,
-  type TeamAnalyticsSnapshot,
-  type ThirtyDayProductivitySummary,
+  type TaskStatusBarPoint,
 } from '../utils/analyticsAndPoints';
-import { parseJoinRequestStatus, type WorkspaceJoinRequest } from '../types/models';
 import { type JoinRequestActivityEvent } from '../utils/joinRequestActivity';
 
-export const ThirtyDayProductivityBarChart: React.FC<{
-  summary: ThirtyDayProductivitySummary;
-}> = ({ summary }) => {
-  const maxVal = Math.max(
-    1,
-    ...summary.days.map((d) => Math.max(d.completedCount, d.pendingCount, d.completedCount + d.pendingCount))
+export interface TaskProgressMetrics {
+  totalActiveTasks: number;
+  nonCancelledTasks: number;
+  completedCount: number;
+  pendingCount: number;
+  inProgressCount: number;
+  submittedCount: number;
+  approvedCount: number;
+  rejectedOrBlockedCount: number;
+  overallCompletionPercent: number;
+}
+
+export function computeTaskProgressMetrics(
+  tasks: TaskItem[],
+  memberUid?: string | null
+): TaskProgressMetrics {
+  const scoped = tasks.filter((t) => {
+    if (t.archived) return false;
+    if (memberUid) return t.assigneeUids.includes(memberUid);
+    return true;
+  });
+
+  const nonCancelled = scoped.filter((t) => parseTaskStatus(t.status) !== 'CANCELLED');
+  const approvedCount = scoped.filter((t) => parseTaskStatus(t.status) === 'APPROVED').length;
+  const submittedCount = scoped.filter((t) => parseTaskStatus(t.status) === 'SUBMITTED').length;
+  const inProgressCount = scoped.filter((t) => parseTaskStatus(t.status) === 'IN_PROGRESS').length;
+  const pendingCount = scoped.filter((t) => parseTaskStatus(t.status) === 'ASSIGNED').length;
+  const rejectedOrBlockedCount = scoped.filter((t) => {
+    const s = parseTaskStatus(t.status);
+    return s === 'REJECTED' || s === 'BLOCKED';
+  }).length;
+
+  const overallCompletionPercent =
+    nonCancelled.length > 0 ? Math.round((approvedCount * 100) / nonCancelled.length) : 0;
+
+  return {
+    totalActiveTasks: scoped.length,
+    nonCancelledTasks: nonCancelled.length,
+    completedCount: approvedCount,
+    pendingCount,
+    inProgressCount,
+    submittedCount,
+    approvedCount,
+    rejectedOrBlockedCount,
+    overallCompletionPercent,
+  };
+}
+
+function pctOf(count: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(100, Math.round((count * 100) / total));
+}
+
+const BAR_PALETTE: Record<
+  TaskStatusBarPoint['stageKey'],
+  { fill: string; stroke: string; badgeBg: string; badgeText: string }
+> = {
+  ASSIGNED: {
+    fill: '#F59E0B',
+    stroke: '#D97706',
+    badgeBg: 'bg-[#FEF3C7]',
+    badgeText: 'text-[#B45309]',
+  },
+  IN_PROGRESS: {
+    fill: '#7C3AED',
+    stroke: '#6D28D9',
+    badgeBg: 'bg-[#EDE9FE]',
+    badgeText: 'text-[#5B21B6]',
+  },
+  SUBMITTED: {
+    fill: '#2563EB',
+    stroke: '#1D4ED8',
+    badgeBg: 'bg-[#DBEAFE]',
+    badgeText: 'text-[#1E40AF]',
+  },
+  APPROVED: {
+    fill: '#16A34A',
+    stroke: '#15803D',
+    badgeBg: 'bg-[#DCFCE7]',
+    badgeText: 'text-[#15803D]',
+  },
+};
+
+export const TaskStatusBarChart: React.FC<{
+  tasks: TaskItem[];
+  memberUid?: string | null;
+  title?: string;
+  subtitle?: string;
+}> = ({
+  tasks,
+  memberUid = null,
+  title = 'Task Status Overview',
+  subtitle = 'Live task counts across Assigned, In Progress, Submitted, and Approved',
+}) => {
+  const summary = useMemo(
+    () => computeTaskStatusBarData(tasks, memberUid),
+    [tasks, memberUid]
   );
+  const [selectedStage, setSelectedStage] = useState<TaskStatusBarPoint['stageKey'] | null>(null);
+
+  const activeBar = useMemo(() => {
+    if (selectedStage) {
+      return summary.bars.find((b) => b.stageKey === selectedStage) || null;
+    }
+    return summary.bars.find((b) => b.count > 0) || summary.bars[0] || null;
+  }, [selectedStage, summary.bars]);
+
+  const svgWidth = 640;
+  const svgHeight = 276;
+  const padLeft = 44;
+  const padRight = 24;
+  const padTop = 30;
+  const padBottom = 46;
+  const plotWidth = svgWidth - padLeft - padRight;
+  const plotHeight = svgHeight - padTop - padBottom;
+
+  const yMax = Math.max(4, Math.ceil(Math.max(1, summary.maxCount) / 4) * 4);
+  const yTicks = [0, yMax / 4, yMax / 2, (yMax * 3) / 4, yMax];
+  const yForCount = (count: number) =>
+    padTop + plotHeight * (1 - Math.max(0, Math.min(yMax, count)) / yMax);
+
+  const slotWidth = summary.bars.length > 0 ? plotWidth / summary.bars.length : plotWidth;
+  const barWidth = Math.min(64, Math.max(32, slotWidth * 0.44));
 
   return (
-    <div className="rounded-3xl bg-[#27272A] text-white p-5 sm:p-6 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div
+      className="rounded-3xl bg-white border border-[#EBE7E5] p-5 sm:p-6 shadow-xs space-y-4"
+      data-testid="task-bar-chart"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Last 30 Days Productivity
+          <h3 className="text-base font-bold text-[#171717]">{title}</h3>
+          <p className="text-xs text-[#777777] mt-0.5">
+            {subtitle} • {summary.totalActiveTasks} active task(s)
           </p>
-          <h3 className="text-base sm:text-lg font-bold text-white mt-0.5">
-            Completed vs Pending Tasks
-          </h3>
         </div>
-        <div className="flex items-center gap-4 text-xs">
-          <span className="inline-flex items-center gap-1.5 text-zinc-200 font-medium">
-            <span className="h-2.5 w-2.5 rounded-sm bg-[#C8DE75]" />
-            Completed ({summary.totalCompleted})
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-zinc-300 font-medium">
-            <span className="h-2.5 w-2.5 rounded-sm bg-[#52525B]" />
-            Pending ({summary.totalPending})
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-[#ECF7D4] text-[#3F6212] text-xs font-bold px-3 py-1">
+            {summary.overallCompletionPercent}% Approved
           </span>
         </div>
       </div>
 
-      <div className="h-36 flex items-end gap-1 pt-2">
-        {summary.days.map((day) => {
-          const compPct = Math.round((day.completedCount / maxVal) * 100);
-          const pendPct = Math.round((day.pendingCount / maxVal) * 100);
-          return (
-            <div
-              key={day.isoDate}
-              className="flex-1 flex flex-col items-center justify-end h-full group relative"
-              title={`${day.shortDateLabel}: ${day.completedCount} completed, ${day.pendingCount} pending`}
+      {summary.totalActiveTasks === 0 ? (
+        <div className="rounded-2xl bg-[#F7F4F3] border border-[#EBE7E5] px-4 py-10 text-center space-y-1">
+          <p className="text-sm font-bold text-[#171717]">No active tasks to plot yet</p>
+          <p className="text-xs text-[#777777]">
+            Assign or start tasks to view live counts across Assigned, In Progress, Submitted, and Approved.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="rounded-2xl bg-[#F7F4F3]/70 border border-[#EBE7E5] p-3 sm:p-4">
+            <svg
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              className="w-full h-auto max-h-[296px] select-none overflow-visible"
+              role="img"
+              aria-label="Task status vertical bar chart"
             >
-              <div className="w-full flex flex-col items-center justify-end gap-0.5 h-full">
-                {day.pendingCount > 0 && (
-                  <div
-                    className="w-full rounded-t-sm bg-[#52525B] transition-all group-hover:bg-zinc-400"
-                    style={{ height: `${Math.max(8, pendPct)}%` }}
-                  />
-                )}
-                {day.completedCount > 0 && (
-                  <div
-                    className="w-full rounded-t-sm bg-[#C8DE75] transition-all group-hover:bg-[#d8eb93]"
-                    style={{ height: `${Math.max(8, compPct)}%` }}
-                  />
-                )}
-                {day.completedCount === 0 && day.pendingCount === 0 && (
-                  <div className="w-full h-1 rounded-full bg-zinc-700/60" />
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              {/* Horizontal Count Gridlines */}
+              {yTicks.map((tick) => {
+                const y = yForCount(tick);
+                return (
+                  <g key={tick}>
+                    <line
+                      x1={padLeft}
+                      y1={y}
+                      x2={svgWidth - padRight}
+                      y2={y}
+                      stroke="#E2DDD9"
+                      strokeDasharray={tick === 0 ? undefined : '4 4'}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={padLeft - 8}
+                      y={y + 4}
+                      textAnchor="end"
+                      fontSize="11"
+                      fontWeight="600"
+                      fill="#777777"
+                    >
+                      {tick}
+                    </text>
+                  </g>
+                );
+              })}
 
-      <div className="flex justify-between text-[11px] text-zinc-400 mt-2 border-t border-zinc-700/60 pt-2">
-        <span>{summary.days[0]?.shortDateLabel || ''}</span>
-        <span>{summary.days[Math.floor(summary.days.length / 2)]?.shortDateLabel || ''}</span>
-        <span>{summary.days[summary.days.length - 1]?.shortDateLabel || 'Today'}</span>
-      </div>
+              {/* 4 Vertical Bars */}
+              {summary.bars.map((bar, idx) => {
+                const cx = padLeft + slotWidth * idx + slotWidth / 2;
+                const isSelected = activeBar?.stageKey === bar.stageKey;
+                const palette = BAR_PALETTE[bar.stageKey];
+                const baseY = yForCount(0);
+                const topY = bar.count > 0 ? yForCount(bar.count) : baseY - 3;
+                const barHeight = Math.max(bar.count > 0 ? 8 : 3, baseY - topY);
+
+                return (
+                  <g
+                    key={bar.stageKey}
+                    className="cursor-pointer"
+                    onMouseEnter={() => setSelectedStage(bar.stageKey)}
+                    onClick={() => setSelectedStage(bar.stageKey)}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${bar.label}: ${bar.count} tasks`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedStage(bar.stageKey);
+                      }
+                    }}
+                  >
+                    <rect
+                      x={cx - slotWidth * 0.44}
+                      y={padTop - 8}
+                      width={slotWidth * 0.88}
+                      height={plotHeight + 12}
+                      rx={12}
+                      fill={isSelected ? '#FFFFFF' : 'transparent'}
+                      stroke={isSelected ? '#D6D0CC' : 'transparent'}
+                      strokeWidth={1}
+                    />
+
+                    {/* Numeric Value Above Every Bar */}
+                    <text
+                      x={cx}
+                      y={topY - 8}
+                      textAnchor="middle"
+                      fontSize="13"
+                      fontWeight="700"
+                      fill={bar.count > 0 ? '#171717' : '#777777'}
+                      data-testid={`bar-count-${bar.stageKey.toLowerCase()}`}
+                    >
+                      {bar.count}
+                    </text>
+
+                    {/* Vertical Bar */}
+                    <rect
+                      x={cx - barWidth / 2}
+                      y={baseY - barHeight}
+                      width={barWidth}
+                      height={barHeight}
+                      rx={6}
+                      fill={bar.count > 0 ? palette.fill : '#CFC9C4'}
+                      stroke={bar.count > 0 ? palette.stroke : '#B8B0AA'}
+                      strokeWidth={1.2}
+                    />
+
+                    {/* X-Axis Category Label */}
+                    <text
+                      x={cx}
+                      y={svgHeight - 18}
+                      textAnchor="middle"
+                      fontSize="12"
+                      fontWeight={isSelected ? '700' : '600'}
+                      fill="#171717"
+                    >
+                      {bar.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          {/* Interactive Selected Stage Detail Strip */}
+          {activeBar && (
+            <div
+              className="rounded-2xl bg-[#F7F4F3] border border-[#EBE7E5] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              data-testid="bar-detail-bar"
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className="h-3 w-3 rounded-sm"
+                  style={{ backgroundColor: BAR_PALETTE[activeBar.stageKey].fill }}
+                />
+                <span className="font-bold text-[#171717]">{activeBar.label}</span>
+                <span className="text-[#777777]">
+                  ({activeBar.count} {activeBar.count === 1 ? 'task' : 'tasks'})
+                </span>
+              </div>
+
+              {activeBar.count === 0 ? (
+                <span className="text-[#777777] font-medium">No active tasks in this stage</span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#525252] font-medium">
+                  <span>
+                    Share:{' '}
+                    <strong className="text-[#171717]">{activeBar.percentOfActive}% of active</strong>
+                  </span>
+                  <span>
+                    Hours:{' '}
+                    <strong className="text-[#171717]">
+                      {activeBar.loggedHours}h / {activeBar.estimatedHours}h
+                    </strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Legend */}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-[#777777]">
+            {summary.bars.map((bar) => (
+              <span key={bar.stageKey} className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-xs"
+                  style={{ backgroundColor: BAR_PALETTE[bar.stageKey].fill }}
+                />
+                {bar.label}: <strong className="text-[#171717]">{bar.count}</strong>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
-export const WeeklyProductivityChart: React.FC<{
-  breakdowns: DailyProductivityBreakdown[];
-}> = ({ breakdowns }) => {
-  const maxDayVal = Math.max(
-    1,
-    ...breakdowns.map((b) =>
-      Math.max(b.approvedCount + b.submittedCount + b.assignedCount + b.inProgressCount, Math.ceil(b.hoursLogged))
-    )
-  );
+export const TaskProgressOverview: React.FC<{
+  tasks: TaskItem[];
+  memberUid?: string | null;
+  title?: string;
+  subtitle?: string;
+}> = ({
+  tasks,
+  memberUid = null,
+  title = 'Task Progress Overview',
+  subtitle = 'Live completion status across active assignments',
+}) => {
+  const m = computeTaskProgressMetrics(tasks, memberUid);
+  const denom = Math.max(1, m.nonCancelledTasks);
 
-  return (
-    <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div>
-          <h3 className="text-base font-bold text-[#171717]">Weekly Productivity (Mon–Sun IST)</h3>
-          <p className="text-xs text-[#777777]">Task completions &amp; logged hours by day</p>
-        </div>
-        <div className="flex items-center gap-3 text-xs font-medium text-[#525252]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm bg-[#3478E8]" /> Approved
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm bg-[#C8DE75]" /> Hours
-          </span>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-7 gap-2 items-end h-44 pt-2">
-        {breakdowns.map((day) => {
-          const approvedH = Math.round((day.approvedCount / maxDayVal) * 100);
-          const hoursH = Math.round((day.hoursLogged / maxDayVal) * 100);
-          return (
-            <div
-              key={day.isoDate}
-              className="flex flex-col items-center justify-end h-full gap-1.5"
-              title={`${day.dayLabel} (${day.isoDate}): ${day.approvedCount} approved, ${day.dailyUpdatesCount} daily updates, ${day.hoursLogged.toFixed(1)}h`}
-            >
-              <div className="flex items-end justify-center gap-1 w-full h-32">
-                <div
-                  className="w-3 sm:w-4 rounded-t-md bg-[#3478E8] transition-all"
-                  style={{ height: `${day.approvedCount > 0 ? Math.max(10, approvedH) : 3}%` }}
-                />
-                <div
-                  className="w-3 sm:w-4 rounded-t-md bg-[#C8DE75] transition-all"
-                  style={{ height: `${day.hoursLogged > 0 ? Math.max(10, hoursH) : 3}%` }}
-                />
-              </div>
-              <span className="text-[11px] font-semibold text-[#525252]">{day.dayLabel}</span>
-              <span className="text-[10px] text-[#777777]">{day.hoursLogged.toFixed(1)}h</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
-
-export const TaskStatusDistributionChart: React.FC<{
-  analytics: TeamAnalyticsSnapshot;
-}> = ({ analytics }) => {
-  const total = Math.max(1, analytics.totalTasks);
   const rows = [
-    { label: 'Approved', count: analytics.approvedCount, color: '#65A30D' },
-    { label: 'Submitted', count: analytics.submittedCount, color: '#D97706' },
-    { label: 'In Progress', count: analytics.inProgressCount, color: '#A66BE8' },
-    { label: 'Assigned', count: analytics.assignedCount, color: '#3478E8' },
-    { label: 'Blocked / Rejected', count: analytics.blockedCount + analytics.rejectedCount, color: '#DC2626' },
+    {
+      label: 'Overall Task Completion',
+      count: m.completedCount,
+      totalLabel: `${m.completedCount} / ${m.nonCancelledTasks}`,
+      percent: m.overallCompletionPercent,
+      barClass: 'bg-[#171717]',
+      badgeClass: 'bg-[#ECF7D4] text-[#3F6212]',
+    },
+    {
+      label: 'Completed Tasks',
+      count: m.completedCount,
+      totalLabel: String(m.completedCount),
+      percent: pctOf(m.completedCount, denom),
+      barClass: 'bg-[#65A30D]',
+      badgeClass: 'bg-[#ECF7D4] text-[#3F6212]',
+    },
+    {
+      label: 'Pending Tasks (Assigned)',
+      count: m.pendingCount,
+      totalLabel: String(m.pendingCount),
+      percent: pctOf(m.pendingCount, denom),
+      barClass: 'bg-[#3478E8]',
+      badgeClass: 'bg-[#E8F1FD] text-[#1D4ED8]',
+    },
+    {
+      label: 'In Progress Tasks',
+      count: m.inProgressCount,
+      totalLabel: String(m.inProgressCount),
+      percent: pctOf(m.inProgressCount, denom),
+      barClass: 'bg-[#A66BE8]',
+      badgeClass: 'bg-[#F1DCE8] text-[#7E22CE]',
+    },
+    {
+      label: 'Submitted Tasks (Awaiting Review)',
+      count: m.submittedCount,
+      totalLabel: String(m.submittedCount),
+      percent: pctOf(m.submittedCount, denom),
+      barClass: 'bg-[#D97706]',
+      badgeClass: 'bg-[#FEF3C7] text-[#B45309]',
+    },
+    {
+      label: 'Approved Tasks',
+      count: m.approvedCount,
+      totalLabel: String(m.approvedCount),
+      percent: pctOf(m.approvedCount, denom),
+      barClass: 'bg-[#16A34A]',
+      badgeClass: 'bg-[#DCFCE7] text-[#166534]',
+    },
   ];
 
   return (
-    <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 shadow-xs space-y-3">
-      <div className="flex items-center justify-between">
+    <div
+      className="rounded-3xl bg-white border border-[#EBE7E5] p-5 sm:p-6 shadow-xs space-y-4"
+      data-testid="task-progress-overview"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-bold text-[#171717]">Task Status Breakdown</h3>
-          <p className="text-xs text-[#777777]">{analytics.totalTasks} active workspace tasks</p>
+          <h3 className="text-base font-bold text-[#171717]">{title}</h3>
+          <p className="text-xs text-[#777777]">
+            {subtitle} • {m.nonCancelledTasks} active task(s)
+          </p>
         </div>
         <span className="rounded-full bg-[#ECF7D4] text-[#3F6212] text-xs font-bold px-3 py-1">
-          {analytics.completionRatePercent}% Complete
+          {m.overallCompletionPercent}% Overall Complete
         </span>
       </div>
 
-      <div className="h-3 w-full rounded-full overflow-hidden flex bg-[#F0ECEA]">
-        {rows.map((r) =>
-          r.count > 0 ? (
-            <div
-              key={r.label}
-              style={{ width: `${(r.count / total) * 100}%`, backgroundColor: r.color }}
-              title={`${r.label}: ${r.count}`}
-            />
-          ) : null
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
-        {rows.map((r) => (
-          <div key={r.label} className="rounded-xl bg-[#F7F4F3] border border-[#CFC6C1] px-3 py-2">
-            <div className="flex items-center gap-1.5 text-[11px] text-[#777777] font-medium">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: r.color }} />
-              {r.label}
-            </div>
-            <p className="text-base font-bold text-[#171717] mt-0.5">{r.count}</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
-export const MemberPerformanceChart: React.FC<{
-  members: MemberPerformanceSnapshot[];
-}> = ({ members }) => {
-  if (members.length === 0) return null;
-  return (
-    <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 shadow-xs space-y-3">
-      <div>
-        <h3 className="text-base font-bold text-[#171717]">Member Delivery &amp; Reliability</h3>
-        <p className="text-xs text-[#777777]">Completion rate, on-time score, and hours logged</p>
-      </div>
       <div className="space-y-3">
-        {members.map((m) => (
-          <div key={m.memberUid} className="rounded-2xl bg-[#F7F4F3] p-3.5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold text-[#171717]">{m.displayName}</span>
-              <div className="flex items-center gap-3 text-xs text-[#525252] font-medium">
-                <span>{m.approvedCount}/{m.assignedCount} Tasks</span>
-                <span>{m.onTimeRatePercent}% On-Time</span>
-                <span>{m.totalHoursLogged.toFixed(1)}h</span>
+        {rows.map((row) => (
+          <div key={row.label} className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#171717]">{row.label}</span>
+              <div className="flex items-center gap-2">
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${row.badgeClass}`}>
+                  {row.totalLabel}
+                </span>
+                <span className="w-10 text-right font-bold text-[#525252]">{row.percent}%</span>
               </div>
             </div>
-            <div className="h-2 rounded-full bg-[#EBE7E5] overflow-hidden">
+            <div className="h-2.5 w-full rounded-full bg-[#F0ECEA] overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#3478E8] transition-all"
-                style={{ width: `${Math.min(100, m.completionRatePercent)}%` }}
+                className={`h-full rounded-full ${row.barClass} transition-all duration-700 ease-out`}
+                style={{ width: `${row.percent}%` }}
               />
             </div>
           </div>
@@ -222,42 +433,37 @@ export const MemberPerformanceChart: React.FC<{
   );
 };
 
-export const JoinRequestsStatusVisualizer: React.FC<{
-  requests: WorkspaceJoinRequest[];
-}> = ({ requests }) => {
-  const total = requests.length;
-  const pending = requests.filter((r) => parseJoinRequestStatus(r.status) === 'PENDING').length;
-  const approved = requests.filter((r) => parseJoinRequestStatus(r.status) === 'ACCEPTED').length;
-  const rejected = requests.filter((r) => parseJoinRequestStatus(r.status) === 'REJECTED').length;
-
+export const MemberDeliveryProgressList: React.FC<{
+  members: MemberPerformanceSnapshot[];
+}> = ({ members }) => {
+  if (members.length === 0) return null;
   return (
-    <div className="rounded-2xl bg-[#F7F4F3] border border-[#EBE7E5] p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-bold uppercase tracking-wider text-[#777777]">
-          Join Requests Pipeline
-        </span>
-        <span className="text-xs font-semibold text-[#171717]">{total} total</span>
+    <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 shadow-xs space-y-3">
+      <div>
+        <h3 className="text-base font-bold text-[#171717]">Member Delivery Progress</h3>
+        <p className="text-xs text-[#777777]">Completion rate, on-time delivery, and hours logged</p>
       </div>
-      {total > 0 && (
-        <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-[#EBE7E5]">
-          {approved > 0 && <div className="bg-[#65A30D]" style={{ width: `${(approved / total) * 100}%` }} />}
-          {pending > 0 && <div className="bg-[#D97706]" style={{ width: `${(pending / total) * 100}%` }} />}
-          {rejected > 0 && <div className="bg-[#DC2626]" style={{ width: `${(rejected / total) * 100}%` }} />}
-        </div>
-      )}
-      <div className="grid grid-cols-3 gap-2 text-center">
-        <div className="rounded-xl bg-white py-2">
-          <p className="text-base font-bold text-[#B45309]">{pending}</p>
-          <p className="text-[11px] text-[#777777]">Pending</p>
-        </div>
-        <div className="rounded-xl bg-white py-2">
-          <p className="text-base font-bold text-[#3F6212]">{approved}</p>
-          <p className="text-[11px] text-[#777777]">Approved</p>
-        </div>
-        <div className="rounded-xl bg-white py-2">
-          <p className="text-base font-bold text-[#B91C1C]">{rejected}</p>
-          <p className="text-[11px] text-[#777777]">Declined</p>
-        </div>
+      <div className="space-y-3">
+        {members.map((m) => (
+          <div key={m.memberUid} className="rounded-2xl bg-[#F7F4F3] p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-bold text-[#171717]">{m.displayName}</span>
+              <div className="flex items-center gap-3 text-xs text-[#525252] font-medium">
+                <span>
+                  {m.approvedCount}/{m.assignedCount} Approved ({m.completionRatePercent}%)
+                </span>
+                <span>{m.onTimeRatePercent}% On-Time</span>
+                <span>{m.totalHoursLogged.toFixed(1)}h</span>
+              </div>
+            </div>
+            <div className="h-2 rounded-full bg-[#EBE7E5] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#3478E8] transition-all duration-700 ease-out"
+                style={{ width: `${Math.min(100, m.completionRatePercent)}%` }}
+              />
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

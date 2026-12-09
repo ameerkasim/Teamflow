@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,14 +25,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -77,7 +87,9 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.IstTime
 import com.example.util.LocalNotificationHelper
+import com.example.util.ProfileFieldHelper
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileAndSettingsScreen(
     profile: UserProfile?,
@@ -105,9 +117,13 @@ fun ProfileAndSettingsScreen(
         )
     }
     var phone by rememberSaveable(profile?.phone) { mutableStateOf(profile?.phone ?: "") }
-    var jobTitle by rememberSaveable(profile?.jobTitle) { mutableStateOf(profile?.jobTitle ?: "") }
+    var department by rememberSaveable(profile?.jobTitle) { mutableStateOf(profile?.jobTitle ?: "") }
     var bio by rememberSaveable(profile?.bio) { mutableStateOf(profile?.bio ?: "") }
-    var skillsText by rememberSaveable(profile?.skills) { mutableStateOf(profile?.skills?.joinToString(", ") ?: "") }
+    var selectedYear by rememberSaveable(profile?.skills) {
+        mutableStateOf(ProfileFieldHelper.extractYearFromSkills(profile?.skills))
+    }
+    var deptMenuExpanded by remember { mutableStateOf(false) }
+    var yearDropdownExpanded by remember { mutableStateOf(false) }
     var notifEnabled by rememberSaveable(profile?.notificationsEnabled) {
         mutableStateOf(profile?.notificationsEnabled ?: true)
     }
@@ -123,6 +139,8 @@ fun ProfileAndSettingsScreen(
 
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
+    val resolvedEmail = profile?.email?.takeIf { it.isNotBlank() } ?: fallbackEmail
+
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = PrimaryBlack,
         unfocusedBorderColor = SoftBorder,
@@ -135,6 +153,7 @@ fun ProfileAndSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SoftBackground)
+            .imePadding()
             .testTag("profile_settings_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -171,12 +190,26 @@ fun ProfileAndSettingsScreen(
                                 color = PrimaryBlack
                             )
                             Text(
-                                profile?.email ?: fallbackEmail,
+                                resolvedEmail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = PrimaryBlack.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val deptYearSummary = listOfNotNull(
+                                department.trim().takeIf { it.isNotBlank() },
+                                selectedYear.trim().takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                            if (deptYearSummary.isNotBlank()) {
+                                Text(
+                                    deptYearSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PrimaryBlack,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
                                 "IST Clock: ${IstTime.nowReadableIst()}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -226,16 +259,55 @@ fun ProfileAndSettingsScreen(
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = resolvedEmail,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Email Address") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_email_field")
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = jobTitle,
-                            onValueChange = { jobTitle = it },
-                            label = { Text("Job Title") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedTextField(
+                                value = department,
+                                onValueChange = { department = it },
+                                label = { Text("Department") },
+                                placeholder = { Text("e.g. CSE") },
+                                trailingIcon = {
+                                    IconButton(onClick = { deptMenuExpanded = true }) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowDropDown,
+                                            contentDescription = "Choose department"
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = fieldColors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_department_input")
+                            )
+                            DropdownMenu(
+                                expanded = deptMenuExpanded,
+                                onDismissRequest = { deptMenuExpanded = false }
+                            ) {
+                                ProfileFieldHelper.DEPARTMENT_OPTIONS.forEach { deptOption ->
+                                    DropdownMenuItem(
+                                        text = { Text(deptOption) },
+                                        onClick = {
+                                            department = deptOption
+                                            deptMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = phone,
                             onValueChange = { phone = it },
@@ -247,6 +319,50 @@ fun ProfileAndSettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    ExposedDropdownMenuBox(
+                        expanded = yearDropdownExpanded,
+                        onExpandedChange = { yearDropdownExpanded = !yearDropdownExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedYear.ifBlank { "Not specified" },
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Year") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = yearDropdownExpanded)
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                                .testTag("profile_year_dropdown")
+                        )
+                        ExposedDropdownMenu(
+                            expanded = yearDropdownExpanded,
+                            onDismissRequest = { yearDropdownExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Not specified") },
+                                onClick = {
+                                    selectedYear = ""
+                                    yearDropdownExpanded = false
+                                }
+                            )
+                            ProfileFieldHelper.YEAR_OPTIONS.forEach { yearOption ->
+                                DropdownMenuItem(
+                                    text = { Text(yearOption) },
+                                    onClick = {
+                                        selectedYear = yearOption
+                                        yearDropdownExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = bio,
                         onValueChange = { bio = it },
@@ -256,15 +372,7 @@ fun ProfileAndSettingsScreen(
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = skillsText,
-                        onValueChange = { skillsText = it },
-                        label = { Text("Skills (comma separated)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -290,7 +398,9 @@ fun ProfileAndSettingsScreen(
                             shape = TeamFlowButtonShape,
                             border = BorderStroke(1.dp, SoftBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -303,9 +413,9 @@ fun ProfileAndSettingsScreen(
                             onSaveProfile(
                                 displayName.trim().ifBlank { fallbackName },
                                 phone.trim().ifBlank { null },
-                                jobTitle.trim().ifBlank { null },
+                                department.trim().ifBlank { null },
                                 bio.trim().ifBlank { null },
-                                skillsText.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                                ProfileFieldHelper.mergeYearIntoSkills(selectedYear, profile?.skills),
                                 notifEnabled
                             )
                         },
@@ -313,6 +423,7 @@ fun ProfileAndSettingsScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("save_profile_button")
                     ) {
                         Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -341,6 +452,7 @@ fun ProfileAndSettingsScreen(
                 modifier = Modifier
                     .widthIn(max = 820.dp)
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("sign_out_button")
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null)

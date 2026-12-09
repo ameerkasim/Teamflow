@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   Image as ImageIcon,
+  LayoutGrid,
   MessageSquare,
   Paperclip,
   Play,
@@ -21,6 +22,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { FilePreviewModal } from '../components/FilePreviewModal';
+import { ViewAllProofsModal } from '../components/ViewAllProofsModal';
 import {
   parseTaskStatus,
   timestampToMillis,
@@ -35,35 +37,52 @@ import {
   type TeamMember,
 } from '../types/models';
 import {
-  addAttachment,
   addComment,
   archiveTask,
   cancelTask,
   deleteAttachment,
   deleteTask,
+  markTaskSeen,
   memberUpdateTaskStatus,
   removeDescriptionImage,
   reviewSubmission,
+  saveSubmissionObtainedMarks,
   submitTaskWork,
   subscribeAttachments,
   subscribeComments,
   subscribeSubmissions,
   subscribeTask,
   updateTaskImages,
+  uploadTaskFileAttachment,
 } from '../services/taskService';
 import {
   buildEffectiveAssignmentsForTask,
+  effectiveAccessWindowExpiresAtMillis,
   effectiveMaxPoints,
+  effectiveObtainedMarks,
+  effectiveSeenAtMillis,
+  effectiveSeenStatus,
+  effectiveTaskPriority,
+  effectiveTaskStartTime,
+  formatObtainedOverTotal,
   formatPoints,
+  isTaskAccessWindowLockedForMember,
+  summarizeTaskSeen,
 } from '../utils/analyticsAndPoints';
 import { formatMillisIst, formatTimestamp, isTaskOverdue } from '../utils/istTime';
-import { formatBytes, MAX_DESCRIPTION_IMAGES, processAttachmentFile } from '../utils/attachments';
+import {
+  ACCEPT_ALL_SUPPORTED_FILES,
+  formatBytes,
+  MAX_DESCRIPTION_IMAGES,
+} from '../utils/attachments';
 import {
   MemberAvatarBadge,
   PillBadge,
   ReviewStatusBadge,
   RoleBadge,
   TaskPriorityBadge,
+  TaskSeenStatusBadge,
+  TaskSeenSummaryBadge,
   TaskStatusBadge,
 } from '../components/Badges';
 import { ReviewSubmissionModal, SubmitWorkModal } from '../components/TaskModals';
@@ -105,8 +124,10 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
   const [commentBody, setCommentBody] = useState('');
   const [sendingComment, setSendingComment] = useState(false);
   const [uploadingProof, setUploadingProof] = useState(false);
+  const [uploadingRefDoc, setUploadingRefDoc] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [previewAttachment, setPreviewAttachment] = useState<TaskAttachment | null>(null);
+  const [allProofsOpen, setAllProofsOpen] = useState(false);
 
   const [submitOpen, setSubmitOpen] = useState(false);
   const [reviewingSub, setReviewingSub] = useState<TaskSubmission | null>(null);
@@ -121,6 +142,12 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
     const unsub1 = subscribeTask(team.id, taskId, uid, (t) => {
       setTask(t);
       setLoaded(true);
+      if (t && t.assigneeUids.includes(uid)) {
+        const myA = storedAssignments.find((a) => a.taskId === t.id && a.memberUid === uid);
+        if (!isTaskAccessWindowLockedForMember(t, myA, isPrivileged)) {
+          void markTaskSeen(t).catch(() => {});
+        }
+      }
     });
     const unsub2 = subscribeSubmissions(team.id, taskId, team.adminUid, isPrivileged, uid, setSubmissions);
     const unsub3 = subscribeComments(team.id, taskId, team.adminUid, isPrivileged, uid, setComments);
@@ -163,6 +190,10 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
 
   const taskStatus = parseTaskStatus(task.status);
   const isAssignee = task.assigneeUids.includes(uid);
+  const myStoredAssignment = storedAssignments.find((a) => a.taskId === task.id && a.memberUid === uid);
+  const accessWindowLocked = isTaskAccessWindowLockedForMember(task, myStoredAssignment, isPrivileged);
+  const accessWindowExpiresMs = effectiveAccessWindowExpiresAtMillis(task);
+  const priorityInfo = effectiveTaskPriority(task);
   const myNextRevision =
     submissions.filter((s) => s.memberUid === uid).reduce((m, s) => Math.max(m, s.revisionNumber), 0) + 1;
 
@@ -209,6 +240,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
     challenges: string;
     blockers: string;
     nextAction: string;
+    proofFiles: File[];
   }) => {
     await submitTaskWork({
       task,
@@ -238,28 +270,63 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
     onShowToast(`Submission ${payload.decision.toLowerCase()}.`, 'success');
   };
 
+  const handleSaveObtainedMarks = async (obtainedMarks: number) => {
+    if (!reviewingSub) return;
+    const saved = await saveSubmissionObtainedMarks({
+      team,
+      task,
+      submission: reviewingSub,
+      obtainedMarks,
+      actorName: currentUserName,
+    });
+    setReviewingSub((prev) => (prev ? { ...prev, obtainedMarks: saved } : prev));
+    onShowToast(
+      `Saved obtained marks: ${formatObtainedOverTotal(saved, effectiveMaxPoints(task))} (Pending).`,
+      'success'
+    );
+  };
+
   const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
     if (files.length === 0) return;
     setUploadingProof(true);
     try {
-      for (const file of files) {
-        const processed = await processAttachmentFile(file);
-        await addAttachment({
-          task,
-          uploaderName: currentUserName,
-          fileName: processed.fileName,
-          mimeType: processed.mimeType,
-          sizeBytes: processed.sizeBytes,
-          previewBase64: processed.previewBase64,
-        });
+      const ctx = {
+        adminUid: task.adminUid,
+        assigneeUids: task.assigneeUids,
+        uploaderName: currentUserName,
+      };
+      for (const file of files.slice(0, 10)) {
+        await uploadTaskFileAttachment(team.id, task.id, file, false, undefined, ctx);
       }
-      onShowToast('Proof attachment uploaded.', 'success');
+      onShowToast(`Uploaded ${files.length} proof attachment(s).`, 'success');
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Failed to upload proof.', 'error');
     } finally {
       setUploadingProof(false);
+    }
+  };
+
+  const handleReferenceDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingRefDoc(true);
+    try {
+      const ctx = {
+        adminUid: task.adminUid,
+        assigneeUids: task.assigneeUids,
+        uploaderName: currentUserName,
+      };
+      for (const file of files.slice(0, 10)) {
+        await uploadTaskFileAttachment(team.id, task.id, file, true, undefined, ctx);
+      }
+      onShowToast(`Added ${files.length} reference document(s).`, 'success');
+    } catch (err: unknown) {
+      onShowToast(err instanceof Error ? err.message : 'Failed to upload reference file.', 'error');
+    } finally {
+      setUploadingRefDoc(false);
     }
   };
 
@@ -384,7 +451,27 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
           <div className="rounded-3xl bg-white border border-[#EBE7E5] p-6 space-y-4 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
               <TaskStatusBadge status={task.status} />
-              <TaskPriorityBadge priority={task.priority} />
+              <TaskPriorityBadge
+                priority={priorityInfo.effectivePriority}
+                escalated={priorityInfo.escalated}
+                reason={priorityInfo.escalationReason}
+              />
+              {isPrivileged ? (
+                <TaskSeenSummaryBadge
+                  summary={summarizeTaskSeen(task, storedAssignments, members, submissions, attachments)}
+                />
+              ) : isAssignee ? (
+                <TaskSeenStatusBadge
+                  status={
+                    effectiveAssignments.find((a) => a.memberUid === uid)
+                      ? effectiveSeenStatus(effectiveAssignments.find((a) => a.memberUid === uid)!)
+                      : 'NOT_SEEN'
+                  }
+                />
+              ) : null}
+              {accessWindowLocked && (
+                <PillBadge label="Access Window Expired" bgClass="bg-[#FEF3C7]" textClass="text-[#B45309]" />
+              )}
               {isTaskOverdue(task) && (
                 <PillBadge label="Overdue" bgClass="bg-[#FEE2E2]" textClass="text-[#B91C1C]" />
               )}
@@ -398,12 +485,26 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
 
             <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-[#777777]">
               <span>Created by {task.createdByName}</span>
-              <span>Start: {task.startDate || '—'}</span>
+              <span>
+                Start: {task.startDate || '—'} {effectiveTaskStartTime(task)} IST
+              </span>
               <span>
                 Due: <strong className="text-[#171717]">{task.dueDate} {task.dueTime} IST</strong>
               </span>
               <span>Est: {task.estimatedHours}h • Logged: {task.loggedHours.toFixed(1)}h</span>
             </div>
+
+            {accessWindowLocked && (
+              <div className="rounded-2xl bg-[#FEF3C7] border border-amber-300 p-4 text-xs text-[#92400E] space-y-1">
+                <p className="font-bold text-[#B45309]">Access Window Expired</p>
+                <p>
+                  This task was not opened within its {task.estimatedHours}h access window starting{' '}
+                  {task.startDate} {effectiveTaskStartTime(task)} IST
+                  {accessWindowExpiresMs > 0 ? ` (expired ${formatMillisIst(accessWindowExpiresMs)})` : ''}.
+                  Task actions are locked; contact your Admin or Owner to extend the window.
+                </p>
+              </div>
+            )}
 
             {task.description && (
               <div className="rounded-2xl bg-[#F7F4F3] p-4 text-sm text-[#171717] whitespace-pre-wrap">
@@ -443,7 +544,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                   Reference Photos ({task.descriptionImageUrls.length}/{MAX_DESCRIPTION_IMAGES})
                 </span>
                 {(isPrivileged ||
-                  (isAssignee && taskStatus !== 'APPROVED' && taskStatus !== 'CANCELLED')) &&
+                  (isAssignee && !accessWindowLocked && taskStatus !== 'APPROVED' && taskStatus !== 'CANCELLED')) &&
                   task.descriptionImageUrls.length < MAX_DESCRIPTION_IMAGES && (
                     <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#F7F4F3] hover:bg-[#EBE7E5] px-3 py-1.5 text-xs font-semibold">
                       <Upload className="h-3.5 w-3.5" />
@@ -486,29 +587,109 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
               )}
             </div>
 
+            {/* Reference Documents Section */}
+            <div className="space-y-2 pt-2 border-t border-[#EBE7E5]">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#525252] flex items-center gap-1.5">
+                  <Paperclip className="h-3.5 w-3.5 text-[#3478E8]" />
+                  Reference Documents ({attachments.filter((a) => Boolean(a.isReferenceDoc)).length})
+                </span>
+                {isPrivileged && (
+                  <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#F7F4F3] hover:bg-[#EBE7E5] px-3 py-1.5 text-xs font-semibold">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingRefDoc ? 'Uploading...' : 'Add Reference File'}
+                    <input
+                      type="file"
+                      accept={ACCEPT_ALL_SUPPORTED_FILES}
+                      multiple
+                      onChange={handleReferenceDocUpload}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+              {attachments.filter((a) => Boolean(a.isReferenceDoc)).length === 0 ? (
+                <p className="text-xs text-[#777777]">No reference files attached.</p>
+              ) : (
+                <div className="space-y-2">
+                  {attachments
+                    .filter((a) => Boolean(a.isReferenceDoc))
+                    .map((att) => (
+                      <div
+                        key={att.id}
+                        className="rounded-2xl bg-[#F7F4F3] p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="h-4 w-4 text-[#3478E8] shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#171717] truncate">{att.fileName}</p>
+                            <p className="text-[11px] text-[#777777]">
+                              {att.uploaderName} • {formatBytes(att.sizeBytes)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewAttachment(att)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-[#3478E8]"
+                          >
+                            <Eye className="h-3.5 w-3.5" /> Preview
+                          </button>
+                          {att.downloadUrl && (
+                            <a
+                              href={att.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={att.fileName}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1 text-xs font-bold"
+                            >
+                              <Download className="h-3.5 w-3.5 text-[#C8DE75]" />
+                            </a>
+                          )}
+                          {isPrivileged && (
+                            <button
+                              type="button"
+                              onClick={() => deleteAttachment(team.id, task.id, att.id)}
+                              className="h-7 w-7 rounded-lg bg-white text-[#DC2626] flex items-center justify-center hover:bg-red-50"
+                              title="Delete reference file"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+
             {/* Member Action Controls */}
             {isAssignee && taskStatus !== 'CANCELLED' && taskStatus !== 'APPROVED' && (
               <div className="pt-3 border-t border-[#EBE7E5] flex flex-wrap items-center gap-2.5">
                 {taskStatus === 'ASSIGNED' && (
                   <button
                     type="button"
+                    disabled={accessWindowLocked}
                     onClick={handleStartProgress}
-                    className="inline-flex items-center gap-1.5 rounded-2xl bg-[#E6D9F5] hover:bg-purple-200 text-[#5B21B6] px-4 py-2.5 text-xs sm:text-sm font-bold"
+                    className="inline-flex items-center gap-1.5 rounded-2xl bg-[#E6D9F5] hover:bg-purple-200 text-[#5B21B6] px-4 py-2.5 text-xs sm:text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Play className="h-4 w-4" /> Mark In Progress
                   </button>
                 )}
                 <button
                   type="button"
+                  disabled={accessWindowLocked}
                   onClick={() => setSubmitOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-2xl bg-[#3478E8] hover:bg-[#2563EB] text-white px-5 py-2.5 text-xs sm:text-sm font-bold"
+                  className="inline-flex items-center gap-1.5 rounded-2xl bg-[#3478E8] hover:bg-[#2563EB] text-white px-5 py-2.5 text-xs sm:text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <CheckCircle2 className="h-4 w-4" /> Submit Work (Rev #{myNextRevision})
                 </button>
                 <button
                   type="button"
+                  disabled={accessWindowLocked}
                   onClick={() => setBlockerOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-2xl border border-[#EBE7E5] text-[#9D174D] hover:bg-[#FCE7F3] px-4 py-2.5 text-xs sm:text-sm font-semibold"
+                  className="inline-flex items-center gap-1.5 rounded-2xl border border-[#EBE7E5] text-[#9D174D] hover:bg-[#FCE7F3] px-4 py-2.5 text-xs sm:text-sm font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <ShieldAlert className="h-4 w-4" /> Report Blocker
                 </button>
@@ -547,14 +728,20 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                 {submissions.map((sub) => {
                   const subMs =
                     sub.submittedAtMillis > 0 ? sub.submittedAtMillis : timestampToMillis(sub.createdAt);
+                  const maxPts = effectiveMaxPoints(task);
                   return (
                     <div key={sub.id} className="rounded-2xl bg-[#F7F4F3] p-4 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-extrabold text-[#171717]">
                             Rev #{sub.revisionNumber} • {sub.memberName}
                           </span>
                           <ReviewStatusBadge status={sub.reviewStatus} />
+                          {sub.obtainedMarks != null && (
+                            <span className="rounded-full bg-[#E6D9F5] text-[#5B21B6] px-2.5 py-0.5 text-[11px] font-bold">
+                              Marks: {formatObtainedOverTotal(sub.obtainedMarks, maxPts)}
+                            </span>
+                          )}
                         </div>
                         <span className="text-[11px] text-[#777777]">
                           {subMs > 0 ? formatMillisIst(subMs) : 'Just now'} • {sub.progressPercent}% •{' '}
@@ -575,7 +762,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                             onClick={() => setReviewingSub(sub)}
                             className="rounded-xl bg-[#171717] hover:bg-black text-white px-4 py-1.5 text-xs font-semibold"
                           >
-                            Review Submission
+                            Grade / Approve / Reject
                           </button>
                         </div>
                       )}
@@ -641,6 +828,10 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
             <div className="space-y-2.5">
               {effectiveAssignments.map((a) => {
                 const mem = members.find((m) => m.uid === a.memberUid);
+                const seenSt = effectiveSeenStatus(a);
+                const seenMs = effectiveSeenAtMillis(a);
+                const marksVal = effectiveObtainedMarks(a);
+                const maxPts = effectiveMaxPoints(task);
                 return (
                   <div key={a.memberUid} className="rounded-2xl bg-[#F7F4F3] p-3.5 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -650,29 +841,35 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
                           {a.memberName}
                         </span>
                       </div>
-                      <PillBadge
-                        label={a.approvalStatus}
-                        bgClass={
-                          a.approvalStatus === 'APPROVED'
-                            ? 'bg-[#ECF7D4]'
-                            : a.approvalStatus === 'PENDING'
-                              ? 'bg-[#FEF3C7]'
-                              : 'bg-white'
-                        }
-                        textClass={
-                          a.approvalStatus === 'APPROVED'
-                            ? 'text-[#3F6212]'
-                            : a.approvalStatus === 'PENDING'
-                              ? 'text-[#B45309]'
-                              : 'text-[#525252]'
-                        }
-                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <TaskSeenStatusBadge status={seenSt} />
+                        <PillBadge
+                          label={a.approvalStatus}
+                          bgClass={
+                            a.approvalStatus === 'APPROVED'
+                              ? 'bg-[#ECF7D4]'
+                              : a.approvalStatus === 'PENDING'
+                                ? 'bg-[#FEF3C7]'
+                                : 'bg-white'
+                          }
+                          textClass={
+                            a.approvalStatus === 'APPROVED'
+                              ? 'text-[#3F6212]'
+                              : a.approvalStatus === 'PENDING'
+                                ? 'text-[#B45309]'
+                                : 'text-[#525252]'
+                          }
+                        />
+                      </div>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-[#777777]">
                       <span>
-                        {a.submissionCount} submissions • {a.proofCount} proofs
+                        {a.submissionCount} subs • {a.proofCount} proofs •{' '}
+                        {seenMs > 0 ? `Seen ${formatMillisIst(seenMs)}` : seenSt === 'SUBMITTED' ? 'Submitted' : 'Not Seen yet'}
                       </span>
-                      <span className="font-bold text-[#171717]">{formatPoints(a.finalPoints)}</span>
+                      <span className="font-bold text-[#171717]">
+                        Marks: {formatObtainedOverTotal(marksVal, maxPts)}
+                      </span>
                     </div>
                   </div>
                 );
@@ -682,94 +879,126 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
 
           {/* Proof Attachments */}
           <div className="rounded-3xl bg-white border border-[#EBE7E5] p-5 space-y-3 shadow-xs">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#171717] flex items-center gap-1.5">
                 <Paperclip className="h-4 w-4 text-[#3478E8]" />
-                Proofs &amp; Files ({attachments.length})
+                Proofs &amp; Work Files ({attachments.filter((a) => !a.isReferenceDoc).length})
               </h3>
-              {(isAssignee || isPrivileged) && (
-                <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#E8F1FD] text-[#1D4ED8] px-3 py-1.5 text-xs font-semibold hover:bg-blue-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  {uploadingProof ? 'Uploading...' : 'Upload Proof'}
-                  <input type="file" multiple onChange={handleProofUpload} className="hidden" />
-                </label>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAllProofsOpen(true)}
+                  data-testid="view-all-proofs-button"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#171717] hover:bg-black text-white px-3 py-1.5 text-xs font-semibold shadow-xs"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5 text-[#C8DE75]" />
+                  View All Proofs
+                </button>
+                {(isPrivileged || (isAssignee && !accessWindowLocked)) && (
+                  <label className="cursor-pointer inline-flex items-center gap-1 rounded-xl bg-[#E8F1FD] text-[#1D4ED8] px-3 py-1.5 text-xs font-semibold hover:bg-blue-100">
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingProof ? 'Uploading...' : 'Upload Proof'}
+                    <input
+                      type="file"
+                      accept={ACCEPT_ALL_SUPPORTED_FILES}
+                      multiple
+                      onChange={handleProofUpload}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
             </div>
 
-            {attachments.length === 0 ? (
+            {attachments.filter((a) => !a.isReferenceDoc).length === 0 ? (
               <p className="rounded-2xl bg-[#F7F4F3] p-4 text-xs text-[#777777] text-center">
                 No proof attachments uploaded yet (max 10 MB/file).
               </p>
             ) : (
               <div className="space-y-2.5">
-                {attachments.map((att) => (
-                  <div key={att.id} className="rounded-2xl bg-[#F7F4F3] p-3 space-y-2">
-                    {att.previewBase64 && (
-                      <img
-                        src={`data:${att.mimeType};base64,${att.previewBase64}`}
-                        alt={att.fileName}
-                        className="w-full max-h-40 object-cover rounded-xl border border-[#EBE7E5]"
-                      />
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="h-4 w-4 text-[#3478E8] shrink-0" />
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#171717] truncate">{att.fileName}</p>
-                          <p className="text-[11px] text-[#777777]">
-                            {att.uploaderName} • {formatBytes(att.sizeBytes)}
-                          </p>
+                {attachments
+                  .filter((a) => !a.isReferenceDoc)
+                  .map((att) => (
+                    <div key={att.id} className="rounded-2xl bg-[#F7F4F3] p-3 space-y-2">
+                      {att.previewBase64 && (
+                        <img
+                          src={`data:${att.mimeType};base64,${att.previewBase64}`}
+                          alt={att.fileName}
+                          className="w-full max-h-40 object-cover rounded-xl border border-[#EBE7E5]"
+                        />
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="h-4 w-4 text-[#3478E8] shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#171717] truncate">{att.fileName}</p>
+                            <p className="text-[11px] text-[#777777]">
+                              {att.uploaderName} • {formatBytes(att.sizeBytes)}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewAttachment(att)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-[#3478E8] shadow-xs hover:bg-[#E8F1FD]"
-                          title="Preview file without downloading"
-                        >
-                          <Eye className="h-3.5 w-3.5" /> Preview
-                        </button>
-                        {att.downloadUrl ? (
-                          <a
-                            href={att.downloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={att.fileName}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1 text-xs font-bold shadow-xs hover:bg-black"
-                            title="Download file"
-                          >
-                            <Download className="h-3.5 w-3.5 text-[#C8DE75]" /> Download
-                          </a>
-                        ) : att.previewBase64 ? (
-                          <a
-                            href={`data:${att.mimeType};base64,${att.previewBase64}`}
-                            download={att.fileName}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1 text-xs font-bold shadow-xs hover:bg-black"
-                            title="Download file"
-                          >
-                            <Download className="h-3.5 w-3.5 text-[#C8DE75]" /> Download
-                          </a>
-                        ) : null}
-                        {(isPrivileged || att.uploaderUid === uid) && (
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
                           <button
                             type="button"
-                            onClick={() => deleteAttachment(team.id, task.id, att.id)}
-                            className="h-7 w-7 rounded-lg bg-white text-[#DC2626] flex items-center justify-center hover:bg-red-50"
-                            title="Delete attachment"
+                            onClick={() => setPreviewAttachment(att)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-[#3478E8] shadow-xs hover:bg-[#E8F1FD]"
+                            title="Preview file without downloading"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Eye className="h-3.5 w-3.5" /> Preview
                           </button>
-                        )}
+                          {att.downloadUrl ? (
+                            <a
+                              href={att.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={att.fileName}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1 text-xs font-bold shadow-xs hover:bg-black"
+                              title="Download file"
+                            >
+                              <Download className="h-3.5 w-3.5 text-[#C8DE75]" /> Download
+                            </a>
+                          ) : att.previewBase64 ? (
+                            <a
+                              href={`data:${att.mimeType};base64,${att.previewBase64}`}
+                              download={att.fileName}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1 text-xs font-bold shadow-xs hover:bg-black"
+                              title="Download file"
+                            >
+                              <Download className="h-3.5 w-3.5 text-[#C8DE75]" /> Download
+                            </a>
+                          ) : null}
+                          {(isPrivileged || att.uploaderUid === uid) && (
+                            <button
+                              type="button"
+                              onClick={() => deleteAttachment(team.id, task.id, att.id)}
+                              className="h-7 w-7 rounded-lg bg-white text-[#DC2626] flex items-center justify-center hover:bg-red-50"
+                              title="Delete attachment"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      <ViewAllProofsModal
+        open={allProofsOpen}
+        taskTitle={task.title}
+        attachments={attachments}
+        submissions={submissions}
+        isLoading={!loaded}
+        currentUid={uid}
+        isPrivileged={isPrivileged}
+        onClose={() => setAllProofsOpen(false)}
+        onPreviewAttachment={setPreviewAttachment}
+        onDeleteAttachment={(attachmentId) => deleteAttachment(team.id, task.id, attachmentId)}
+      />
 
       <FilePreviewModal
         open={Boolean(previewAttachment)}
@@ -828,6 +1057,7 @@ export const TaskDetailPage: React.FC<TaskDetailPageProps> = ({
           task={task}
           submission={reviewingSub}
           onClose={() => setReviewingSub(null)}
+          onSaveObtainedMarks={handleSaveObtainedMarks}
           onReview={handleReview}
           onShowToast={onShowToast}
         />

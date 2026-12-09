@@ -18,39 +18,59 @@ import {
   UserPlus,
   Users,
   XCircle,
+  Eye,
+  Download,
+  Upload,
+  FileText,
+  FolderOpen,
+  Megaphone,
+  CheckSquare,
 } from 'lucide-react';
 import {
+  WORKSPACE_TYPE_LABELS,
   effectiveAdminUids,
   effectiveMemberRole,
   effectiveOwnerEmail,
   effectiveOwnerUid,
   isInvitationActivePending,
   parseJoinRequestStatus,
+  parseWorkspaceType,
   timestampToMillis,
   type ActivityLog,
+  type Announcement,
+  type TaskAttachment,
+  type TaskItem,
   type Team,
   type TeamInvitation,
   type TeamMember,
   type WorkspaceJoinRequest,
+  type WorkspaceSharedFile,
+  type WorkspaceType,
 } from '../types/models';
 import {
   approveJoinRequest,
+  deleteWorkspace,
+  deleteWorkspaceSharedFile,
   generateShareableWorkspaceInviteLink,
   rejectJoinRequest,
   revokeShareableWorkspaceInviteLink,
   updateTeamSettings,
+  uploadWorkspaceSharedFile,
 } from '../services/teamService';
 import { buildDeepLinkUrl, buildWebLinkUrl, extractTokenFromInput } from '../utils/inviteTokens';
-import { formatMillisIst } from '../utils/istTime';
+import { ACCEPT_ALL_SUPPORTED_FILES, formatBytes } from '../utils/attachments';
+import { formatMillisIst, formatTimestamp } from '../utils/istTime';
 import {
   AccountStatusBadge,
   InvitationStatusBadge,
   JoinRequestStatusBadge,
   MemberAvatarBadge,
+  PillBadge,
   RoleBadge,
+  WorkspaceTypeBadge,
 } from '../components/Badges';
-import { JoinRequestsStatusVisualizer } from '../components/Charts';
-import { WorkspaceAuditLogsModal } from '../components/WorkspaceModals';
+import { FilePreviewModal } from '../components/FilePreviewModal';
+import { ConfirmModal, WorkspaceAuditLogsModal } from '../components/WorkspaceModals';
 import { WorkspaceQrModal } from '../components/WorkspaceQrModal';
 
 interface WorkspacePageProps {
@@ -58,8 +78,12 @@ interface WorkspacePageProps {
   teams: Team[];
   uid: string;
   currentUserName: string;
+  isOwner: boolean;
   isPrivileged: boolean;
   members: TeamMember[];
+  tasks: TaskItem[];
+  announcements: Announcement[];
+  sharedFiles: WorkspaceSharedFile[];
   invitations: TeamInvitation[];
   joinRequests: WorkspaceJoinRequest[];
   activityLogs: ActivityLog[];
@@ -69,6 +93,7 @@ interface WorkspacePageProps {
   onOpenJoinByToken: () => void;
   onOpenInviteMember: () => void;
   onViewPortfolio: (memberUid: string) => void;
+  onWorkspaceDeleted?: (nextTeamId: string | null) => void;
   onShowToast: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -77,8 +102,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   teams,
   uid,
   currentUserName,
+  isOwner,
   isPrivileged,
   members,
+  tasks,
+  announcements,
+  sharedFiles,
   invitations,
   joinRequests,
   activityLogs,
@@ -88,18 +117,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   onOpenJoinByToken,
   onOpenInviteMember,
   onViewPortfolio,
+  onWorkspaceDeleted,
   onShowToast,
 }) => {
   const [wsName, setWsName] = useState(team.name);
   const [wsDesc, setWsDesc] = useState(team.description || '');
+  const [wsType, setWsType] = useState<WorkspaceType>(parseWorkspaceType(team.workspaceType));
   const [wsTimezone, setWsTimezone] = useState(team.timezone || 'Asia/Kolkata');
   const [wsTargetHours, setWsTargetHours] = useState(String(team.weeklyTargetHours || 40));
   const [allowRevision, setAllowRevision] = useState(team.allowSelfRevision);
   const [savingSettings, setSavingSettings] = useState(false);
 
+  const [wsFilter, setWsFilter] = useState<'ALL' | WorkspaceType>('ALL');
+  const [sharedFileDesc, setSharedFileDesc] = useState('');
+  const [uploadingShared, setUploadingShared] = useState(false);
+  const [previewSharedAttachment, setPreviewSharedAttachment] = useState<TaskAttachment | null>(null);
+
   const [copiedId, setCopiedId] = useState(false);
   const [busyShareable, setBusyShareable] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingWorkspace, setDeletingWorkspace] = useState(false);
   const [qrModalData, setQrModalData] = useState<{
     webLink: string;
     deepLink?: string;
@@ -109,17 +147,22 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   useEffect(() => {
     setWsName(team.name);
     setWsDesc(team.description || '');
+    setWsType(parseWorkspaceType(team.workspaceType));
     setWsTimezone(team.timezone || 'Asia/Kolkata');
     setWsTargetHours(String(team.weeklyTargetHours || 40));
     setAllowRevision(team.allowSelfRevision);
-  }, [team.id, team.name, team.description, team.timezone, team.weeklyTargetHours, team.allowSelfRevision]);
+  }, [team.id, team.name, team.description, team.workspaceType, team.timezone, team.weeklyTargetHours, team.allowSelfRevision]);
 
   const ownerUid = effectiveOwnerUid(team);
+  const canDeleteWorkspace = isOwner && uid === ownerUid;
   const ownerEmail = effectiveOwnerEmail(team);
   const adminUids = effectiveAdminUids(team);
   const ownerMember = members.find((m) => m.uid === ownerUid);
   const adminMembers = members.filter((m) => adminUids.includes(m.uid) && m.uid !== ownerUid);
   const pendingJoinReqs = joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'PENDING');
+  const collegeTeams = teams.filter((t) => parseWorkspaceType(t.workspaceType) === 'COLLEGE');
+  const classTeams = teams.filter((t) => parseWorkspaceType(t.workspaceType) === 'CLASS');
+  const activeTaskCount = tasks.filter((t) => !t.archived).length;
 
   const copyWorkspaceId = async () => {
     try {
@@ -140,6 +183,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         team,
         name: wsName,
         description: wsDesc,
+        workspaceType: wsType,
         timezone: wsTimezone,
         weeklyTargetHours: Number(wsTargetHours) || 40,
         allowSelfRevision: allowRevision,
@@ -150,6 +194,29 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       onShowToast(err instanceof Error ? err.message : 'Failed to save workspace settings.', 'error');
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSharedFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+    setUploadingShared(true);
+    try {
+      for (const file of picked.slice(0, 10)) {
+        await uploadWorkspaceSharedFile({
+          team,
+          file,
+          uploaderName: currentUserName,
+          description: sharedFileDesc,
+        });
+      }
+      setSharedFileDesc('');
+      onShowToast(`Uploaded ${picked.length} shared file(s) to ${team.name}!`, 'success');
+    } catch (err: unknown) {
+      onShowToast(err instanceof Error ? err.message : 'Shared file upload failed.', 'error');
+    } finally {
+      setUploadingShared(false);
     }
   };
 
@@ -213,6 +280,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-extrabold text-[#171717]">{team.name}</h2>
+                <WorkspaceTypeBadge workspaceType={team.workspaceType} />
                 <RoleBadge role={uid === ownerUid ? 'OWNER' : isPrivileged ? 'ADMIN' : 'MEMBER'} />
               </div>
               <p className="text-xs sm:text-sm text-[#525252]">
@@ -314,6 +382,334 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </select>
           </div>
         </div>
+      </div>
+
+      {/* College & Class Workspaces Switcher */}
+      <div className="rounded-3xl bg-white border border-[#EBE7E5] p-6 shadow-xs space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EBE7E5] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-2xl bg-[#E8F1FD] text-[#3478E8] flex items-center justify-center shrink-0">
+              <Building2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-extrabold text-[#171717]">
+                College &amp; Class Workspaces ({teams.length})
+              </h3>
+              <p className="text-xs text-[#777777]">
+                Centralized college workspace and isolated class workspaces synced between Android &amp; Web.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { id: 'ALL', label: `All (${teams.length})` },
+              { id: 'COLLEGE', label: `College (${collegeTeams.length})` },
+              { id: 'CLASS', label: `Class (${classTeams.length})` },
+            ] as const).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setWsFilter(tab.id)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                  wsFilter === tab.id
+                    ? 'bg-[#171717] text-white'
+                    : 'bg-[#F7F4F3] text-[#525252] hover:bg-[#EBE7E5]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {(wsFilter === 'ALL' || wsFilter === 'COLLEGE') && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#525252]">
+                College Workspace ({collegeTeams.length})
+              </h4>
+            </div>
+            {collegeTeams.length === 0 ? (
+              <p className="rounded-2xl bg-[#F7F4F3] p-4 text-xs text-[#777777]">
+                No centralized College Workspace created yet. Use &ldquo;New Workspace&rdquo; and select College Workspace to create one.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {collegeTeams.map((t) => {
+                  const isActive = t.id === team.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-2xl p-4 border transition flex flex-col justify-between gap-3 ${
+                        isActive
+                          ? 'border-[#171717] bg-[#FAF8F7] ring-1 ring-[#171717]'
+                          : 'border-[#EBE7E5] bg-[#FAF8F7] hover:bg-white'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <WorkspaceTypeBadge workspaceType="COLLEGE" />
+                          {isActive && (
+                            <span className="text-[10px] font-bold text-[#3F6212] bg-[#ECF7D4] px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <CheckCircle2 className="h-3 w-3" /> Active
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-bold text-[#171717]">{t.name}</h4>
+                        <p className="text-xs text-[#777777] line-clamp-2">
+                          {t.description || 'Centralized college-wide announcements, tasks, and shared resources.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t border-[#EBE7E5] text-xs">
+                        <span className="text-[#777777] font-medium flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5" /> {t.memberUids?.length || 1} members
+                        </span>
+                        {!isActive ? (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchWorkspace(t.id)}
+                            className="rounded-xl bg-[#171717] text-white px-3 py-1.5 text-xs font-bold"
+                          >
+                            Switch
+                          </button>
+                        ) : (
+                          <span className="text-xs font-bold text-[#3478E8]">Current</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(wsFilter === 'ALL' || wsFilter === 'CLASS') && (
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[#525252]">
+              Class Workspaces ({classTeams.length})
+            </h4>
+            {classTeams.length === 0 ? (
+              <p className="rounded-2xl bg-[#F7F4F3] p-4 text-xs text-[#777777]">
+                No Class Workspaces found.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {classTeams.map((t) => {
+                  const isActive = t.id === team.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-2xl p-4 border transition flex flex-col justify-between gap-3 ${
+                        isActive
+                          ? 'border-[#3478E8] bg-[#E8F1FD]/40 ring-1 ring-[#3478E8]'
+                          : 'border-[#EBE7E5] bg-[#FAF8F7] hover:bg-white'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <WorkspaceTypeBadge workspaceType="CLASS" />
+                          {isActive && (
+                            <span className="text-[10px] font-bold text-[#1D4ED8] bg-[#E8F1FD] px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <CheckCircle2 className="h-3 w-3" /> Active
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-bold text-[#171717] line-clamp-1">{t.name}</h4>
+                        <p className="text-xs text-[#777777] line-clamp-2">
+                          {t.description || 'Scoped class workspace for tasks, submissions, and shared files.'}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t border-[#EBE7E5] text-xs">
+                        <span className="text-[#777777] font-medium flex items-center gap-1">
+                          <Users className="h-3.5 w-3.5" /> {t.memberUids?.length || 1} members
+                        </span>
+                        {!isActive ? (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchWorkspace(t.id)}
+                            className="rounded-xl bg-white border border-[#EBE7E5] hover:bg-[#171717] hover:text-white px-3 py-1 text-xs font-bold transition"
+                          >
+                            Switch
+                          </button>
+                        ) : (
+                          <span className="text-xs font-bold text-[#3478E8]">Current</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Current Workspace Overview & Shared Files */}
+      <div className="rounded-3xl bg-white border border-[#EBE7E5] p-6 shadow-xs space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-2xl bg-[#ECF7D4] text-[#3F6212] flex items-center justify-center">
+              <FolderOpen className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#171717]">
+                {team.name} — Overview &amp; Shared Files
+              </h3>
+              <p className="text-xs text-[#777777]">
+                Scoped resources strictly isolated to members of this {WORKSPACE_TYPE_LABELS[parseWorkspaceType(team.workspaceType)]}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <PillBadge label={`${activeTaskCount} Tasks`} bgClass="bg-[#E8F1FD]" textClass="text-[#1D4ED8]" />
+            <PillBadge label={`${announcements.length} Announcements`} bgClass="bg-[#F3D9D2]" textClass="text-[#9A3412]" />
+            <PillBadge label={`${sharedFiles.length} Shared Files`} bgClass="bg-[#ECF7D4]" textClass="text-[#3F6212]" />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-[#F7F4F3] p-3.5 flex items-center gap-2.5">
+            <CheckSquare className="h-4 w-4 text-[#3478E8] shrink-0" />
+            <div>
+              <p className="text-base font-extrabold text-[#171717]">{activeTaskCount}</p>
+              <p className="text-[11px] text-[#777777]">Scoped Tasks</p>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[#F7F4F3] p-3.5 flex items-center gap-2.5">
+            <Megaphone className="h-4 w-4 text-[#A66BE8] shrink-0" />
+            <div>
+              <p className="text-base font-extrabold text-[#171717]">{announcements.length}</p>
+              <p className="text-[11px] text-[#777777]">Announcements</p>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[#F7F4F3] p-3.5 flex items-center gap-2.5">
+            <FolderOpen className="h-4 w-4 text-[#65A30D] shrink-0" />
+            <div>
+              <p className="text-base font-extrabold text-[#171717]">{sharedFiles.length}</p>
+              <p className="text-[11px] text-[#777777]">Shared Files</p>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-[#F7F4F3] p-3.5 flex items-center gap-2.5">
+            <Users className="h-4 w-4 text-[#171717] shrink-0" />
+            <div>
+              <p className="text-base font-extrabold text-[#171717]">{members.length}</p>
+              <p className="text-[11px] text-[#777777]">Members</p>
+            </div>
+          </div>
+        </div>
+
+        {isPrivileged && (
+          <div className="rounded-2xl bg-[#FAF8F7] border border-[#EBE7E5] p-4 flex flex-wrap items-center gap-3">
+            <input
+              type="text"
+              value={sharedFileDesc}
+              onChange={(e) => setSharedFileDesc(e.target.value)}
+              placeholder="Optional description or instructions for this shared file..."
+              className="flex-1 min-w-[200px] rounded-xl border border-[#EBE7E5] bg-white px-3.5 py-2 text-xs text-[#171717]"
+            />
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl bg-[#171717] hover:bg-black text-white px-4 py-2 text-xs font-bold">
+              <Upload className="h-3.5 w-3.5 text-[#C8DE75]" />
+              {uploadingShared ? 'Uploading...' : 'Upload Shared File'}
+              <input
+                type="file"
+                accept={ACCEPT_ALL_SUPPORTED_FILES}
+                multiple
+                disabled={uploadingShared}
+                onChange={handleSharedFileUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+        )}
+
+        {sharedFiles.length === 0 ? (
+          <p className="rounded-2xl bg-[#F7F4F3] p-6 text-center text-xs text-[#777777]">
+            No shared files uploaded to {team.name} yet (supports images, PDF, Word, PowerPoint, Excel, TXT, CSV, ZIP, RTF up to 10 MB).
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {sharedFiles.map((sf) => {
+              const previewItem: TaskAttachment = {
+                id: sf.id,
+                teamId: sf.teamId,
+                taskId: '',
+                adminUid: sf.adminUid,
+                assigneeUids: [],
+                uploaderUid: sf.uploaderUid,
+                uploaderName: sf.uploaderName,
+                fileName: sf.fileName,
+                mimeType: sf.mimeType,
+                sizeBytes: sf.sizeBytes,
+                storagePath: sf.storagePath,
+                downloadUrl: sf.downloadUrl,
+                createdAt: sf.createdAt,
+              };
+              return (
+                <div
+                  key={sf.id}
+                  className="rounded-2xl bg-[#F7F4F3] border border-[#EBE7E5] p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="h-9 w-9 rounded-xl bg-white text-[#3478E8] flex items-center justify-center shrink-0">
+                      <FileText className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#171717] truncate">{sf.fileName}</p>
+                      <p className="text-[11px] text-[#777777] truncate">
+                        {formatBytes(sf.sizeBytes)} • By {sf.uploaderName} • {formatTimestamp(sf.createdAt)}
+                      </p>
+                      {sf.description && (
+                        <p className="text-[11px] text-[#525252] truncate">{sf.description}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewSharedAttachment(previewItem)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1.5 text-xs font-bold text-[#3478E8] hover:bg-[#E8F1FD]"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Preview
+                    </button>
+                    {sf.downloadUrl && (
+                      <a
+                        href={sf.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download={sf.fileName}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#171717] text-white px-2.5 py-1.5 text-xs font-bold hover:bg-black"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[#C8DE75]" />
+                      </a>
+                    )}
+                    {isPrivileged && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await deleteWorkspaceSharedFile(team, sf, currentUserName);
+                            onShowToast(`Removed ${sf.fileName}.`, 'info');
+                          } catch (err: unknown) {
+                            onShowToast(
+                              err instanceof Error ? err.message : 'Failed to remove shared file.',
+                              'error'
+                            );
+                          }
+                        }}
+                        className="h-8 w-8 rounded-xl bg-white text-[#DC2626] hover:bg-[#FEE2E2] flex items-center justify-center"
+                        title="Remove shared file"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Shareable Workspace Link & QR + Settings */}
@@ -421,7 +817,23 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           {/* Join Requests Summary & Quick Actions (Admin/Owner) */}
           {isPrivileged && (
             <div className="space-y-3 pt-2 border-t border-[#EBE7E5]">
-              <JoinRequestsStatusVisualizer requests={joinRequests} />
+              <div className="flex flex-wrap items-center gap-2">
+                <PillBadge
+                  label={`Pending: ${pendingJoinReqs.length}`}
+                  bgClass="bg-[#FEF3C7]"
+                  textClass="text-[#B45309]"
+                />
+                <PillBadge
+                  label={`Approved: ${joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'ACCEPTED').length}`}
+                  bgClass="bg-[#ECF7D4]"
+                  textClass="text-[#3F6212]"
+                />
+                <PillBadge
+                  label={`Declined: ${joinRequests.filter((r) => parseJoinRequestStatus(r.status) === 'REJECTED').length}`}
+                  bgClass="bg-[#FEE2E2]"
+                  textClass="text-[#B91C1C]"
+                />
+              </div>
               {pendingJoinReqs.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs font-bold text-[#171717]">
@@ -513,6 +925,29 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             </div>
 
             <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1.5">
+                Workspace Type
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {(['COLLEGE', 'CLASS'] as WorkspaceType[]).map((wt) => (
+                  <button
+                    key={wt}
+                    type="button"
+                    disabled={!isPrivileged}
+                    onClick={() => setWsType(wt)}
+                    className={`rounded-2xl py-2 px-3 text-xs font-bold border transition disabled:opacity-70 ${
+                      wsType === wt
+                        ? 'bg-[#171717] text-white border-[#171717]'
+                        : 'bg-[#F7F4F3] text-[#525252] border-[#EBE7E5]'
+                    }`}
+                  >
+                    {WORKSPACE_TYPE_LABELS[wt]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold text-[#525252] mb-1">Description</label>
               <textarea
                 rows={2}
@@ -574,6 +1009,34 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               </div>
             )}
           </form>
+
+          {canDeleteWorkspace && (
+            <div
+              data-testid="workspace-danger-zone"
+              className="mt-4 rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#B91C1C]">
+                    Danger Zone
+                  </h4>
+                  <p className="text-xs text-[#7F1D1D] mt-0.5">
+                    Permanently delete &ldquo;{team.name}&rdquo; and remove its workspace tasks, shared files, invitations, and membership records.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingWorkspace}
+                data-testid="delete-workspace-button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-[#DC2626] hover:bg-[#B91C1C] text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deletingWorkspace ? 'Deleting Workspace...' : 'Delete Workspace'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -672,6 +1135,40 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           expiresAtMillis={qrModalData.expiresAtMillis}
           onClose={() => setQrModalData(null)}
           onCopied={(msg) => onShowToast(msg, 'success')}
+        />
+      )}
+
+      <FilePreviewModal
+        open={Boolean(previewSharedAttachment)}
+        attachment={previewSharedAttachment}
+        onClose={() => setPreviewSharedAttachment(null)}
+        onShowToast={onShowToast}
+      />
+
+      {canDeleteWorkspace && (
+        <ConfirmModal
+          open={confirmDeleteOpen}
+          title="Delete Workspace?"
+          message="Are you sure you want to delete this workspace? This action may permanently remove its associated data and cannot be undone."
+          confirmLabel="Delete Workspace"
+          danger
+          onClose={() => setConfirmDeleteOpen(false)}
+          onConfirm={async () => {
+            setDeletingWorkspace(true);
+            try {
+              const deletedName = team.name;
+              const nextTeamId = await deleteWorkspace({ team, actorName: currentUserName });
+              onShowToast(`Workspace "${deletedName}" deleted.`, 'info');
+              onWorkspaceDeleted?.(nextTeamId);
+            } catch (err: unknown) {
+              onShowToast(
+                err instanceof Error ? err.message : 'Failed to delete workspace.',
+                'error'
+              );
+            } finally {
+              setDeletingWorkspace(false);
+            }
+          }}
         />
       )}
     </div>

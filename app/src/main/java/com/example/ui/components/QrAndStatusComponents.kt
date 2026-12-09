@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -47,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -278,43 +280,38 @@ fun JoinRequestsStatusVisualizerCard(
                 )
             }
 
-            // Segmented proportion visualizer bar
-            Box(
+            // Animated horizontal progress breakdown + ratio bar
+            val ratioDenominator = totalCount.coerceAtLeast(1)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(SoftBackground)
                     .testTag("join_requests_ratio_bar")
             ) {
-                if (totalCount > 0) {
-                    Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-                        if (pendingCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(pendingCount.toFloat())
-                                    .fillMaxHeight()
-                                    .background(SoftOrangeText)
-                            )
-                        }
-                        if (acceptedCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(acceptedCount.toFloat())
-                                    .fillMaxHeight()
-                                    .background(SoftGreenText)
-                            )
-                        }
-                        if (rejectedCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(rejectedCount.toFloat())
-                                    .fillMaxHeight()
-                                    .background(SoftRedText)
-                            )
-                        }
-                    }
-                }
+                JoinStatusProgressRow(
+                    label = "Pending",
+                    count = pendingCount,
+                    total = totalCount,
+                    fraction = pendingCount.toFloat() / ratioDenominator.toFloat(),
+                    barColor = SoftOrangeText,
+                    trackColor = SoftOrangeContainer
+                )
+                JoinStatusProgressRow(
+                    label = "Accepted",
+                    count = acceptedCount,
+                    total = totalCount,
+                    fraction = acceptedCount.toFloat() / ratioDenominator.toFloat(),
+                    barColor = SoftGreenText,
+                    trackColor = SoftGreenContainer
+                )
+                JoinStatusProgressRow(
+                    label = "Rejected",
+                    count = rejectedCount,
+                    total = totalCount,
+                    fraction = rejectedCount.toFloat() / ratioDenominator.toFloat(),
+                    barColor = SoftRedText,
+                    trackColor = SoftRedContainer
+                )
             }
 
             if (latestPending != null && onOpenWaitingList != null) {
@@ -361,6 +358,52 @@ fun JoinRequestsStatusVisualizerCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun JoinStatusProgressRow(
+    label: String,
+    count: Int,
+    total: Int,
+    fraction: Float,
+    barColor: Color,
+    trackColor: Color
+) {
+    val pct = if (total > 0) ((count * 100.0) / total).toInt().coerceIn(0, 100) else 0
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (total > 0) fraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 450),
+        label = "join_status_$label"
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = PrimaryBlack
+            )
+            Text(
+                text = "$count ($pct%)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = SecondaryText
+            )
+        }
+        LinearProgressIndicator(
+            progress = { animatedFraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = barColor,
+            trackColor = trackColor
+        )
     }
 }
 

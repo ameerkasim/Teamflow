@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
@@ -65,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.ReportFormat
 import com.example.data.model.ReportType
 import com.example.data.model.SubmissionReviewStatus
 import com.example.data.model.TaskItem
@@ -72,15 +76,16 @@ import com.example.data.model.TaskStatus
 import com.example.data.model.TaskSubmission
 import com.example.data.model.TeamReport
 import com.example.ui.components.ConfirmationDialog
+import com.example.ui.components.MemberDeliveryProgressCard
 import com.example.ui.components.OverlappingAvatarGroup
 import com.example.ui.components.ReviewStatusBadge
 import com.example.ui.components.ReviewSubmissionDialog
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.TaskPriorityBadge
+import com.example.ui.components.TaskProgressOverviewCard
+import com.example.ui.components.TaskStatusBadge
 import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
 import com.example.ui.components.TeamFlowEmptyState
-import com.example.ui.components.WeeklyProductivityChart
 import com.example.ui.theme.AccentBlue
 import com.example.ui.theme.LimeGreen
 import com.example.ui.theme.LimeGreenText
@@ -94,6 +99,7 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.AnalyticsCalculator
 import com.example.util.IstTime
+import com.example.util.OfficeReportGenerator
 import com.example.util.PdfReportGenerator
 import com.example.util.PointsCalculator
 
@@ -103,10 +109,14 @@ fun ApprovalsScreen(
     submittedQueue: Map<String, List<TaskSubmission>>,
     onRefreshQueue: () -> Unit,
     onOpenTask: (String) -> Unit,
-    onReviewSubmission: (TaskItem, TaskSubmission, SubmissionReviewStatus, String, Double?, String?) -> Unit
+    onReviewSubmission: (TaskItem, TaskSubmission, SubmissionReviewStatus, String, Double?, String?) -> Unit,
+    onReviewSubmissionAsync: ((TaskItem, TaskSubmission, SubmissionReviewStatus, String, Double?, String?, (Result<Unit>) -> Unit) -> Unit)? = null,
+    onSaveSubmissionObtainedMarks: (TaskItem, TaskSubmission, Double, (Result<Unit>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.success(Unit)) }
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var activeReviewPair by remember { mutableStateOf<Pair<TaskItem, TaskSubmission>?>(null) }
+    var reviewSubmitting by remember { mutableStateOf(false) }
+    var reviewDialogError by remember { mutableStateOf<String?>(null) }
 
     val submittedTasks = remember(bundle.tasks) {
         bundle.tasks.filter { it.parsedStatus == TaskStatus.SUBMITTED && !it.archived }
@@ -199,7 +209,7 @@ fun ApprovalsScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    TaskPriorityBadge(task.parsedPriority)
+                                    TaskStatusBadge(task.parsedStatus)
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -215,8 +225,10 @@ fun ApprovalsScreen(
                                     )
                                 }
                                 if (latestPending != null) {
+                                    val taskTotalPts = PointsCalculator.effectiveMaxPoints(task)
+                                    val subObtained = PointsCalculator.effectiveObtainedMarks(latestPending)
                                     Text(
-                                        "Rev #${latestPending.revisionNumber} by ${latestPending.memberName} (${latestPending.progressPercent}%, ${latestPending.hoursSpent}h)",
+                                        "Rev #${latestPending.revisionNumber} by ${latestPending.memberName} (${latestPending.progressPercent}%, ${latestPending.hoursSpent}h) • Marks: ${PointsCalculator.formatObtainedOverTotal(subObtained, taskTotalPts)}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = AccentBlue,
                                         fontWeight = FontWeight.SemiBold
@@ -319,14 +331,50 @@ fun ApprovalsScreen(
             else sub.createdAt?.toDate()?.time ?: System.currentTimeMillis()
             PointsCalculator.calculateAutoEarnedPoints(assignedAt, deadlineAt, subMillis)
         }
+        val taskTotalPts = PointsCalculator.effectiveMaxPoints(task)
         ReviewSubmissionDialog(
             taskTitle = task.title,
             submission = sub,
             estimatedAutoPoints = estAutoPts,
-            onDismiss = { activeReviewPair = null },
+            maxPoints = taskTotalPts,
+            isSubmitting = reviewSubmitting,
+            externalError = reviewDialogError,
+            onSaveObtainedMarks = { marks ->
+                reviewSubmitting = true
+                reviewDialogError = null
+                onSaveSubmissionObtainedMarks(task, sub, marks) { res ->
+                    reviewSubmitting = false
+                    res.onSuccess {
+                        reviewDialogError = null
+                        activeReviewPair = null
+                    }.onFailure { err ->
+                        reviewDialogError = err.localizedMessage ?: "Failed to save obtained marks."
+                    }
+                }
+            },
+            onDismiss = {
+                if (!reviewSubmitting) {
+                    reviewDialogError = null
+                    activeReviewPair = null
+                }
+            },
             onReview = { decision, fb, manualPts, reason ->
-                onReviewSubmission(task, sub, decision, fb, manualPts, reason)
-                activeReviewPair = null
+                if (onReviewSubmissionAsync != null) {
+                    reviewSubmitting = true
+                    reviewDialogError = null
+                    onReviewSubmissionAsync(task, sub, decision, fb, manualPts, reason) { res ->
+                        reviewSubmitting = false
+                        res.onSuccess {
+                            reviewDialogError = null
+                            activeReviewPair = null
+                        }.onFailure { err ->
+                            reviewDialogError = err.localizedMessage ?: "Failed to review submission."
+                        }
+                    }
+                } else {
+                    onReviewSubmission(task, sub, decision, fb, manualPts, reason)
+                    activeReviewPair = null
+                }
             }
         )
     }
@@ -355,12 +403,14 @@ fun ReportsScreen(
     val context = LocalContext.current
     var weekOffset by rememberSaveable { mutableIntStateOf(0) }
     var selectedReportType by rememberSaveable { mutableStateOf(ReportType.WEEKLY_TEAM) }
+    var selectedFormat by rememberSaveable { mutableStateOf(ReportFormat.PDF) }
     var selectedMemberUid by rememberSaveable { mutableStateOf<String?>(if (bundle.isAdmin) null else currentUserId) }
     var selectedStatusFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var customStartDate by rememberSaveable { mutableStateOf(IstTime.daysAgoDate(30)) }
     var customEndDate by rememberSaveable { mutableStateOf(IstTime.todayDate()) }
     var pdfResultMessage by remember { mutableStateOf<String?>(null) }
     var lastGeneratedUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var lastGeneratedFormat by remember { mutableStateOf(ReportFormat.PDF) }
     var reportPendingDelete by remember { mutableStateOf<TeamReport?>(null) }
     var inspectingReport by remember { mutableStateOf<TeamReport?>(null) }
 
@@ -419,6 +469,10 @@ fun ReportsScreen(
         else bundle.memberPerformance.filter { it.memberUid == effectiveMemberUid }
     }
 
+    val scopedProgressMetrics = remember(filteredTasks, effectiveMemberUid) {
+        AnalyticsCalculator.computeTaskProgressMetrics(filteredTasks, effectiveMemberUid)
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -428,7 +482,22 @@ fun ReportsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Weekly Report (Mon-Sun)
+        item {
+            TaskProgressOverviewCard(
+                metrics = scopedProgressMetrics,
+                title = "Report Scope Progress",
+                modifier = Modifier.widthIn(max = 820.dp)
+            )
+        }
+
+        item {
+            MemberDeliveryProgressCard(
+                stats = scopedPerformance,
+                modifier = Modifier.widthIn(max = 820.dp)
+            )
+        }
+
+        // Weekly Breakdown Summary (Mon-Sun)
         item {
             Card(
                 shape = TeamFlowCardShape,
@@ -447,7 +516,7 @@ fun ReportsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Weekly Productivity (Mon–Sun)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PrimaryBlack)
+                            Text("Weekly Activity Breakdown (Mon–Sun)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PrimaryBlack)
                             Text(
                                 "${weekDates.first()} to ${weekDates.last()}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -463,8 +532,6 @@ fun ReportsScreen(
                             }
                         }
                     }
-
-                    WeeklyProductivityChart(breakdowns = weeklyBreakdowns)
 
                     weeklyBreakdowns.forEach { day ->
                         Row(
@@ -483,7 +550,7 @@ fun ReportsScreen(
             }
         }
 
-        // PDF Report Builder
+        // Multi-Format Report Builder
         item {
             Card(
                 shape = TeamFlowCardShape,
@@ -497,8 +564,8 @@ fun ReportsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SectionHeader(
-                        title = "A4 PDF Report Generator",
-                        subtitle = if (bundle.isAdmin) "Team & individual reports (Asia/Kolkata)" else "Personal performance PDF export"
+                        title = "Export Report (PDF, Word, Excel)",
+                        subtitle = if (bundle.isAdmin) "Team & individual reports (Asia/Kolkata)" else "Personal performance export"
                     )
 
                     Row(
@@ -638,6 +705,41 @@ fun ReportsScreen(
                     }
 
                     Text(
+                        "Report Format",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PrimaryBlack
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReportFormat.entries.forEach { fmt ->
+                            val selected = selectedFormat == fmt
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedFormat = fmt },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SoftBackground,
+                                    labelColor = PrimaryBlack,
+                                    selectedContainerColor = PrimaryBlack,
+                                    selectedLabelColor = PureWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = SoftBorder,
+                                    selectedBorderColor = PrimaryBlack
+                                ),
+                                label = { Text(fmt.label) },
+                                modifier = Modifier.testTag("report_format_${fmt.extension}")
+                            )
+                        }
+                    }
+
+                    Text(
                         "Preview Scope: ${filteredTasks.size} tasks • ${filteredUpdates.size} daily updates",
                         style = MaterialTheme.typography.bodySmall,
                         color = SecondaryText
@@ -651,18 +753,42 @@ fun ReportsScreen(
                                 ReportType.CUSTOM_RANGE -> "$customStartDate to $customEndDate"
                                 else -> "All Dates (${IstTime.todayDate()})"
                             }
-                            PdfReportGenerator.generateAndGetUri(
-                                context = context,
-                                team = bundle.team,
-                                reportType = selectedReportType,
-                                dateRangeLabel = rangeLabel,
-                                tasks = filteredTasks,
-                                dailyUpdates = filteredUpdates,
-                                memberPerformance = scopedPerformance,
-                                generatedByName = currentUserName
-                            ).onSuccess { uri ->
+                            val result = when (selectedFormat) {
+                                ReportFormat.PDF -> PdfReportGenerator.generateAndGetUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    reportType = selectedReportType,
+                                    dateRangeLabel = rangeLabel,
+                                    tasks = filteredTasks,
+                                    dailyUpdates = filteredUpdates,
+                                    memberPerformance = scopedPerformance,
+                                    generatedByName = currentUserName
+                                )
+                                ReportFormat.DOCX -> OfficeReportGenerator.generateWorkspaceDocxUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    reportType = selectedReportType,
+                                    dateRangeLabel = rangeLabel,
+                                    tasks = filteredTasks,
+                                    dailyUpdates = filteredUpdates,
+                                    memberPerformance = scopedPerformance,
+                                    generatedByName = currentUserName
+                                )
+                                ReportFormat.XLSX -> OfficeReportGenerator.generateWorkspaceXlsxUri(
+                                    context = context,
+                                    team = bundle.team,
+                                    reportType = selectedReportType,
+                                    dateRangeLabel = rangeLabel,
+                                    tasks = filteredTasks,
+                                    dailyUpdates = filteredUpdates,
+                                    memberPerformance = scopedPerformance,
+                                    generatedByName = currentUserName
+                                )
+                            }
+                            result.onSuccess { uri ->
                                 lastGeneratedUri = uri
-                                pdfResultMessage = "A4 PDF ready (${filteredTasks.size} tasks included)."
+                                lastGeneratedFormat = selectedFormat
+                                pdfResultMessage = "${selectedFormat.label} ready (${filteredTasks.size} tasks included)."
                                 if (bundle.isAdmin) {
                                     val targetMember = bundle.members.firstOrNull { it.uid == effectiveMemberUid }
                                     val approvedCount = filteredTasks.count { it.parsedStatus == TaskStatus.APPROVED }.toLong()
@@ -685,12 +811,16 @@ fun ReportsScreen(
                                         approvedCount,
                                         filteredUpdates.size.toLong(),
                                         totalHours,
-                                        uri.lastPathSegment ?: "${selectedReportType.name.lowercase()}.pdf"
+                                        uri.lastPathSegment ?: "${selectedReportType.name.lowercase()}.${selectedFormat.extension}"
                                     )
                                 }
-                                PdfReportGenerator.openPdf(context, uri)
+                                if (selectedFormat == ReportFormat.PDF) {
+                                    PdfReportGenerator.openPdf(context, uri)
+                                } else {
+                                    OfficeReportGenerator.openReport(context, uri, selectedFormat)
+                                }
                             }.onFailure { err ->
-                                pdfResultMessage = err.localizedMessage ?: "PDF export failed"
+                                pdfResultMessage = err.localizedMessage ?: "${selectedFormat.label} export failed"
                             }
                         },
                         shape = TeamFlowButtonShape,
@@ -699,14 +829,24 @@ fun ReportsScreen(
                             .fillMaxWidth()
                             .testTag("generate_pdf_button")
                     ) {
-                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (selectedFormat == ReportFormat.PDF) Icons.Outlined.PictureAsPdf else Icons.Outlined.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
-                        Text("Generate & Open A4 PDF")
+                        Text("Generate & Open ${selectedFormat.extension.uppercase()}")
                     }
 
                     lastGeneratedUri?.let { uri ->
                         OutlinedButton(
-                            onClick = { PdfReportGenerator.sharePdf(context, uri, selectedReportType.label) },
+                            onClick = {
+                                if (lastGeneratedFormat == ReportFormat.PDF) {
+                                    PdfReportGenerator.sharePdf(context, uri, selectedReportType.label)
+                                } else {
+                                    OfficeReportGenerator.shareReport(context, uri, lastGeneratedFormat, selectedReportType.label)
+                                }
+                            },
                             shape = TeamFlowButtonShape,
                             border = BorderStroke(1.dp, SoftBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
@@ -714,7 +854,7 @@ fun ReportsScreen(
                         ) {
                             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Share PDF")
+                            Text("Share ${lastGeneratedFormat.extension.uppercase()}")
                         }
                     }
 
@@ -743,7 +883,7 @@ fun ReportsScreen(
                 item {
                     TeamFlowEmptyState(
                         title = "No Saved Reports Yet",
-                        subtitle = "Generated A4 PDF reports and Task Category reports will appear here.",
+                        subtitle = "Generated PDF, DOCX, and XLSX reports will appear here.",
                         modifier = Modifier.widthIn(max = 820.dp)
                     )
                 }
@@ -821,13 +961,16 @@ fun ReportsScreen(
     }
 
     inspectingReport?.let { report ->
-        val cachedPdfFile = remember(report.id, report.fileName) {
+        val cachedReportFormat = remember(report.fileName) {
+            OfficeReportGenerator.detectFormatFromFileName(report.fileName)
+        }
+        val cachedReportFile = remember(report.id, report.fileName) {
             val cleanName = report.fileName.substringAfterLast('/')
             if (cleanName.isBlank()) null
             else File(File(context.cacheDir, "reports"), cleanName).takeIf { it.exists() }
         }
-        val cachedPdfUri = remember(cachedPdfFile) {
-            cachedPdfFile?.let { file ->
+        val cachedReportUri = remember(cachedReportFile) {
+            cachedReportFile?.let { file ->
                 runCatching {
                     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 }.getOrNull()
@@ -880,9 +1023,9 @@ fun ReportsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = SecondaryText
                     )
-                    if (cachedPdfUri == null) {
+                    if (cachedReportUri == null) {
                         Text(
-                            text = "Snapshot metrics preserved. Cached PDF file (${report.fileName.ifBlank { "report.pdf" }}) is not stored in local device cache.",
+                            text = "Snapshot metrics preserved. Cached ${cachedReportFormat.extension.uppercase()} file (${report.fileName.ifBlank { "report.${cachedReportFormat.extension}" }}) is not stored in local device cache.",
                             style = MaterialTheme.typography.labelSmall,
                             color = SecondaryText
                         )
@@ -891,21 +1034,33 @@ fun ReportsScreen(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (cachedPdfUri != null) {
+                    if (cachedReportUri != null) {
                         OutlinedButton(
-                            onClick = { PdfReportGenerator.sharePdf(context, cachedPdfUri, report.title) },
+                            onClick = {
+                                if (cachedReportFormat == ReportFormat.PDF) {
+                                    PdfReportGenerator.sharePdf(context, cachedReportUri, report.title)
+                                } else {
+                                    OfficeReportGenerator.shareReport(context, cachedReportUri, cachedReportFormat, report.title)
+                                }
+                            },
                             shape = TeamFlowButtonShape,
                             border = BorderStroke(1.dp, SoftBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack)
                         ) {
-                            Text("Share PDF")
+                            Text("Share ${cachedReportFormat.extension.uppercase()}")
                         }
                         Button(
-                            onClick = { PdfReportGenerator.openPdf(context, cachedPdfUri) },
+                            onClick = {
+                                if (cachedReportFormat == ReportFormat.PDF) {
+                                    PdfReportGenerator.openPdf(context, cachedReportUri)
+                                } else {
+                                    OfficeReportGenerator.openReport(context, cachedReportUri, cachedReportFormat)
+                                }
+                            },
                             shape = TeamFlowButtonShape,
                             colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite)
                         ) {
-                            Text("Open PDF")
+                            Text("Open ${cachedReportFormat.extension.uppercase()}")
                         }
                     }
                     TextButton(

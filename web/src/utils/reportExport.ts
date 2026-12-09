@@ -1,13 +1,29 @@
 import { jsPDF } from 'jspdf';
 import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
+import ExcelJS from 'exceljs';
+import {
   REPORT_TYPE_LABELS,
-  TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   parseReportType,
-  parseTaskPriority,
   parseTaskStatus,
+  parseWorkspaceType,
   timestampToMillis,
+  WORKSPACE_TYPE_LABELS,
   type DailyUpdate,
+  type ReportFormat,
   type ReportType,
   type TaskAssignment,
   type TaskAttachment,
@@ -22,8 +38,11 @@ import {
   computeTeamAnalytics,
   effectiveDeadlineAtMillis,
   effectiveMaxPoints,
+  effectiveObtainedMarks,
+  formatObtainedOverTotal,
   formatPoints,
 } from './analyticsAndPoints';
+import { triggerBlobDownload } from './attachments';
 import { formatDurationMillis, formatMillisIst, nowReadableIst } from './istTime';
 
 export interface GenerateReportPdfInput {
@@ -42,15 +61,72 @@ export interface GenerateReportPdfInput {
   generatedByName: string;
 }
 
-export interface GeneratedPdfResult {
+export interface GeneratedReportResult {
   fileName: string;
+  format: ReportFormat;
   taskCount: number;
   approvedCount: number;
   dailyUpdatesCount: number;
   totalHours: number;
 }
 
-export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): GeneratedPdfResult {
+export type GeneratedPdfResult = GeneratedReportResult;
+
+function buildScopedReportDataset(input: GenerateReportPdfInput) {
+  const activeTasks = input.tasks.filter((t) => !t.archived);
+  const filteredTasks = input.targetTask
+    ? [input.targetTask]
+    : input.targetMember
+      ? activeTasks.filter((t) => t.assigneeUids.includes(input.targetMember!.uid))
+      : activeTasks;
+
+  const filteredUpdates = input.targetMember
+    ? input.dailyUpdates.filter((u) => u.memberUid === input.targetMember!.uid)
+    : input.dailyUpdates;
+
+  const approvedCount = filteredTasks.filter((t) => parseTaskStatus(t.status) === 'APPROVED').length;
+  const totalTaskHours = filteredTasks.reduce((acc, t) => acc + (t.loggedHours || 0), 0);
+  const totalUpdateHours = filteredUpdates.reduce((acc, u) => acc + (u.hoursWorked || 0), 0);
+  const totalHours = Math.round(Math.max(totalTaskHours, totalUpdateHours) * 100) / 100;
+
+  const analytics = computeTeamAnalytics(input.members, filteredTasks);
+  const perfRows = computeMemberPerformance(
+    input.targetMember ? [input.targetMember] : input.members,
+    filteredTasks,
+    filteredUpdates,
+    []
+  );
+  const taskAssignments = input.targetTask
+    ? buildEffectiveAssignmentsForTask(
+        input.targetTask,
+        input.assignments || [],
+        input.members,
+        input.submissions || [],
+        input.attachments || []
+      )
+    : [];
+
+  return {
+    filteredTasks,
+    filteredUpdates,
+    approvedCount,
+    totalHours,
+    analytics,
+    perfRows,
+    taskAssignments,
+  };
+}
+
+function buildReportFilename(input: GenerateReportPdfInput, ext: 'pdf' | 'docx' | 'xlsx'): string {
+  const safeSlug = (input.title || input.reportType)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 48);
+  return `issac_ttm_${safeSlug || 'report'}_${Date.now()}.${ext}`;
+}
+
+export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): GeneratedReportResult {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'pt',
@@ -90,7 +166,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     });
   };
 
-  // Header Banner
+  const workspaceLabel = WORKSPACE_TYPE_LABELS[parseWorkspaceType(input.team.workspaceType)];
   doc.setFillColor(23, 23, 23);
   doc.roundedRect(margin, y, contentWidth, 68, 10, 10, 'F');
   doc.setFont('helvetica', 'bold');
@@ -101,7 +177,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
   doc.setFontSize(9.5);
   doc.setTextColor(220, 220, 220);
   doc.text(
-    `${input.team.name}  •  ${input.dateRangeLabel}  •  Generated ${nowReadableIst()}`,
+    `${input.team.name} (${workspaceLabel})  •  ${input.dateRangeLabel}  •  Generated ${nowReadableIst()}`,
     margin + 16,
     y + 44
   );
@@ -114,24 +190,16 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
   );
   y += 86;
 
-  // Task-specific Category Report vs Standard Workspace Report
-  const activeTasks = input.tasks.filter((t) => !t.archived);
-  const filteredTasks = input.targetTask
-    ? [input.targetTask]
-    : input.targetMember
-      ? activeTasks.filter((t) => t.assigneeUids.includes(input.targetMember!.uid))
-      : activeTasks;
+  const {
+    filteredTasks,
+    filteredUpdates,
+    approvedCount,
+    totalHours,
+    analytics,
+    perfRows,
+    taskAssignments,
+  } = buildScopedReportDataset(input);
 
-  const filteredUpdates = input.targetMember
-    ? input.dailyUpdates.filter((u) => u.memberUid === input.targetMember!.uid)
-    : input.dailyUpdates;
-
-  const approvedCount = filteredTasks.filter((t) => parseTaskStatus(t.status) === 'APPROVED').length;
-  const totalTaskHours = filteredTasks.reduce((acc, t) => acc + (t.loggedHours || 0), 0);
-  const totalUpdateHours = filteredUpdates.reduce((acc, u) => acc + (u.hoursWorked || 0), 0);
-  const totalHours = Math.max(totalTaskHours, totalUpdateHours);
-
-  // KPI Grid
   ensureSpace(64);
   const cardW = (contentWidth - 24) / 4;
   const kpis = [
@@ -160,7 +228,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     drawTextWrapped('TASK TRACKING SPECIFICATION', margin, contentWidth, 10.5, [52, 120, 232], true);
     y += 4;
     drawTextWrapped(
-      `Title: ${task.title} | Category: ${task.category} | Priority: ${TASK_PRIORITY_LABELS[parseTaskPriority(task.priority)]} | Status: ${TASK_STATUS_LABELS[parseTaskStatus(task.status)]}`,
+      `Title: ${task.title} | Category: ${task.category} | Status: ${TASK_STATUS_LABELS[parseTaskStatus(task.status)]}`,
       margin,
       contentWidth,
       9.5,
@@ -178,17 +246,10 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     }
     y += 8;
 
-    const effAssignments = buildEffectiveAssignmentsForTask(
-      task,
-      input.assignments || [],
-      input.members,
-      input.submissions || [],
-      input.attachments || []
-    );
-    drawTextWrapped(`ASSIGNEE BREAKDOWN (${effAssignments.length})`, margin, contentWidth, 10.5, [52, 120, 232], true);
+    drawTextWrapped(`ASSIGNEE BREAKDOWN (${taskAssignments.length})`, margin, contentWidth, 10.5, [52, 120, 232], true);
     y += 4;
 
-    effAssignments.forEach((a) => {
+    taskAssignments.forEach((a) => {
       ensureSpace(64);
       doc.setFillColor(247, 244, 243);
       doc.roundedRect(margin, y, contentWidth, 56, 6, 6, 'F');
@@ -200,7 +261,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
       doc.setFontSize(8.5);
       doc.setTextColor(70, 70, 70);
       doc.text(
-        `Status: ${a.approvalStatus}  •  Submissions: ${a.submissionCount}  •  Proofs: ${a.proofCount}  •  Final Points: ${formatPoints(a.finalPoints)} (Auto: ${formatPoints(a.autoPoints)})`,
+        `Status: ${a.approvalStatus}  •  Submissions: ${a.submissionCount}  •  Proofs: ${a.proofCount}  •  Marks: ${formatObtainedOverTotal(effectiveObtainedMarks(a), effectiveMaxPoints(task))}  •  Final: ${formatPoints(a.finalPoints)}`,
         margin + 10,
         y + 32
       );
@@ -212,8 +273,6 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
       y += 64;
     });
   } else {
-    // Member Performance Section
-    const analytics = computeTeamAnalytics(input.members, filteredTasks);
     drawTextWrapped(
       `WORKSPACE SUMMARY • Completion Rate: ${analytics.completionRatePercent}% • Pending Approval: ${analytics.pendingApprovalCount} • Overdue: ${analytics.overdueCount}`,
       margin,
@@ -224,12 +283,6 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     );
     y += 8;
 
-    const perfRows = computeMemberPerformance(
-      input.targetMember ? [input.targetMember] : input.members,
-      filteredTasks,
-      filteredUpdates,
-      []
-    );
     if (perfRows.length > 0) {
       drawTextWrapped('MEMBER PERFORMANCE BREAKDOWN', margin, contentWidth, 10.5, [23, 23, 23], true);
       y += 4;
@@ -254,10 +307,9 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
       y += 6;
     }
 
-    // Tasks List
     drawTextWrapped(`TASKS (${filteredTasks.length})`, margin, contentWidth, 10.5, [23, 23, 23], true);
     y += 4;
-    filteredTasks.slice(0, 40).forEach((task) => {
+    filteredTasks.slice(0, 60).forEach((task) => {
       ensureSpace(42);
       doc.setDrawColor(232, 228, 226);
       doc.roundedRect(margin, y, contentWidth, 36, 5, 5, 'S');
@@ -269,7 +321,7 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
       doc.setFontSize(8.2);
       doc.setTextColor(95, 95, 95);
       doc.text(
-        `${TASK_STATUS_LABELS[parseTaskStatus(task.status)]}  •  ${TASK_PRIORITY_LABELS[parseTaskPriority(task.priority)]}  •  Due ${task.dueDate} ${task.dueTime}  •  ${task.loggedHours.toFixed(1)}h  •  ${task.assigneeNames.join(', ').slice(0, 40)}`,
+        `${TASK_STATUS_LABELS[parseTaskStatus(task.status)]}  •  ${task.category}  •  Due ${task.dueDate} ${task.dueTime}  •  ${task.loggedHours.toFixed(1)}h  •  ${task.assigneeNames.join(', ').slice(0, 40)}`,
         margin + 10,
         y + 28
       );
@@ -297,7 +349,6 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     }
   }
 
-  // Footer
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i += 1) {
     doc.setPage(i);
@@ -311,22 +362,398 @@ export function generateAndDownloadReportPdf(input: GenerateReportPdfInput): Gen
     );
   }
 
-  const safeSlug = (input.title || input.reportType)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_|_$/g, '')
-    .slice(0, 48);
-  const fileName = `issac_ttm_${safeSlug || 'report'}_${Date.now()}.pdf`;
+  const fileName = buildReportFilename(input, 'pdf');
   doc.save(fileName);
-
-  // Also include reference to timestampToMillis so helper isn't orphaned
   void timestampToMillis;
 
   return {
     fileName,
+    format: 'PDF',
     taskCount: filteredTasks.length,
     approvedCount,
     dailyUpdatesCount: filteredUpdates.length,
-    totalHours: Math.round(totalHours * 100) / 100,
+    totalHours,
   };
+}
+
+function makeTableCell(text: string, header = false): TableCell {
+  return new TableCell({
+    shading: header
+      ? { type: ShadingType.SOLID, color: '171717', fill: '171717' }
+      : { type: ShadingType.SOLID, color: 'F7F4F3', fill: 'F7F4F3' },
+    children: [
+      new Paragraph({
+        children: [
+          new TextRun({
+            text: text || '-',
+            bold: header,
+            size: header ? 20 : 18,
+            color: header ? 'FFFFFF' : '171717',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildDocxTable(headers: string[], rows: string[][]): Table {
+  const safeRows = rows.length > 0 ? rows : [headers.map(() => '-')];
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 1, color: 'D6CFCB' },
+      bottom: { style: BorderStyle.SINGLE, size: 1, color: 'D6CFCB' },
+      left: { style: BorderStyle.SINGLE, size: 1, color: 'D6CFCB' },
+      right: { style: BorderStyle.SINGLE, size: 1, color: 'D6CFCB' },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 1, color: 'E5DFDC' },
+      insideVertical: { style: BorderStyle.SINGLE, size: 1, color: 'E5DFDC' },
+    },
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        children: headers.map((h) => makeTableCell(h, true)),
+      }),
+      ...safeRows.map(
+        (r) =>
+          new TableRow({
+            children: r.map((cell) => makeTableCell(cell, false)),
+          })
+      ),
+    ],
+  });
+}
+
+function createDocxDocument(input: GenerateReportPdfInput): Document {
+  const {
+    filteredTasks,
+    filteredUpdates,
+    approvedCount,
+    totalHours,
+    analytics,
+    perfRows,
+    taskAssignments,
+  } = buildScopedReportDataset(input);
+  const workspaceLabel = WORKSPACE_TYPE_LABELS[parseWorkspaceType(input.team.workspaceType)];
+  const reportTitle = input.title || REPORT_TYPE_LABELS[parseReportType(input.reportType)];
+
+  const children: (Paragraph | Table)[] = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      children: [new TextRun({ text: reportTitle, bold: true, size: 32, color: '171717' })],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `${input.team.name} (${workspaceLabel}) • ${input.dateRangeLabel} • Generated ${nowReadableIst()}`,
+          size: 20,
+          color: '525252',
+        }),
+      ],
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Prepared by ${input.generatedByName || 'ISSAC TEAM TASK MANAGEMENT'}`,
+          size: 18,
+          color: '777777',
+        }),
+      ],
+    }),
+    new Paragraph({ text: '' }),
+    new Paragraph({
+      heading: HeadingLevel.HEADING_2,
+      children: [new TextRun({ text: 'Executive Summary', bold: true, size: 24 })],
+    }),
+    buildDocxTable(
+      ['Metric', 'Value'],
+      [
+        ['Workspace', `${input.team.name} (${workspaceLabel})`],
+        ['Report Type', REPORT_TYPE_LABELS[parseReportType(input.reportType)]],
+        ['Period', input.dateRangeLabel],
+        ['Total Tasks', String(filteredTasks.length)],
+        ['Approved Tasks', String(approvedCount)],
+        ['Overall Completion Rate', `${analytics.completionRatePercent}%`],
+        ['Daily Updates', String(filteredUpdates.length)],
+        ['Hours Logged', `${totalHours.toFixed(1)}h`],
+      ]
+    ),
+    new Paragraph({ text: '' }),
+  ];
+
+  if (input.targetTask) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        children: [new TextRun({ text: 'Task Assignee Breakdown', bold: true, size: 24 })],
+      }),
+      buildDocxTable(
+        ['Member', 'Email', 'Approval Status', 'Submissions', 'Proofs', 'Marks (Obtained/Total)', 'Final Points'],
+        taskAssignments.map((a) => [
+          a.memberName,
+          a.memberEmail || a.memberUid,
+          a.approvalStatus,
+          String(a.submissionCount),
+          String(a.proofCount),
+          formatObtainedOverTotal(effectiveObtainedMarks(a), effectiveMaxPoints(input.targetTask!)),
+          formatPoints(a.finalPoints),
+        ])
+      ),
+      new Paragraph({ text: '' })
+    );
+  } else {
+    if (perfRows.length > 0) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_2,
+          children: [new TextRun({ text: 'Member Performance Breakdown', bold: true, size: 24 })],
+        }),
+        buildDocxTable(
+          ['Member', 'Role', 'Assigned', 'Approved', 'Completion %', 'Updates', 'Hours'],
+          perfRows.map((m) => [
+            m.displayName,
+            m.role,
+            String(m.assignedCount),
+            String(m.approvedCount),
+            `${m.completionRatePercent}%`,
+            String(m.dailyUpdatesCount),
+            `${m.totalHoursLogged.toFixed(1)}h`,
+          ])
+        ),
+        new Paragraph({ text: '' })
+      );
+    }
+
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        children: [new TextRun({ text: `Tasks (${filteredTasks.length})`, bold: true, size: 24 })],
+      }),
+      buildDocxTable(
+        ['Title', 'Category', 'Status', 'Due Date (IST)', 'Hours', 'Assignees'],
+        filteredTasks.map((t) => [
+          t.title,
+          t.category,
+          TASK_STATUS_LABELS[parseTaskStatus(t.status)],
+          `${t.dueDate} ${t.dueTime}`,
+          `${(t.loggedHours || 0).toFixed(1)}h`,
+          t.assigneeNames.join(', ') || 'Unassigned',
+        ])
+      ),
+      new Paragraph({ text: '' })
+    );
+  }
+
+  if (filteredUpdates.length > 0) {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_2,
+        children: [new TextRun({ text: `Daily Updates (${filteredUpdates.length})`, bold: true, size: 24 })],
+      }),
+      buildDocxTable(
+        ['Member', 'Date', 'Hours', 'Revision', 'Completed Summary'],
+        filteredUpdates.slice(0, 50).map((u) => [
+          u.memberName,
+          u.date,
+          `${u.hoursWorked.toFixed(1)}h`,
+          `#${u.revisionCount}`,
+          u.completedToday.replace(/\s+/g, ' ').slice(0, 180),
+        ])
+      )
+    );
+  }
+
+  children.push(
+    new Paragraph({ text: '' }),
+    new Paragraph({
+      alignment: AlignmentType.RIGHT,
+      children: [
+        new TextRun({
+          text: `ISSAC TEAM TASK MANAGEMENT • ${input.team.name}`,
+          size: 16,
+          color: '888888',
+        }),
+      ],
+    })
+  );
+
+  return new Document({
+    sections: [{ children }],
+  });
+}
+
+export async function buildReportDocxBytes(input: GenerateReportPdfInput): Promise<Uint8Array> {
+  const doc = createDocxDocument(input);
+  const arrayBuffer = await Packer.toArrayBuffer(doc);
+  return new Uint8Array(arrayBuffer);
+}
+
+export async function buildReportDocxBlob(input: GenerateReportPdfInput): Promise<Blob> {
+  const bytes = await buildReportDocxBytes(input);
+  return new Blob([bytes.buffer as ArrayBuffer], {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+}
+
+export async function generateAndDownloadReportDocx(
+  input: GenerateReportPdfInput
+): Promise<GeneratedReportResult> {
+  const { filteredTasks, filteredUpdates, approvedCount, totalHours } = buildScopedReportDataset(input);
+  const blob = await buildReportDocxBlob(input);
+  const fileName = buildReportFilename(input, 'docx');
+  triggerBlobDownload(fileName, blob);
+
+  return {
+    fileName,
+    format: 'DOCX',
+    taskCount: filteredTasks.length,
+    approvedCount,
+    dailyUpdatesCount: filteredUpdates.length,
+    totalHours,
+  };
+}
+
+export async function buildReportXlsxArrayBuffer(input: GenerateReportPdfInput): Promise<ArrayBuffer> {
+  const {
+    filteredTasks,
+    filteredUpdates,
+    approvedCount,
+    totalHours,
+    analytics,
+    perfRows,
+    taskAssignments,
+  } = buildScopedReportDataset(input);
+  const workspaceLabel = WORKSPACE_TYPE_LABELS[parseWorkspaceType(input.team.workspaceType)];
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'ISSAC TEAM TASK MANAGEMENT';
+  workbook.created = new Date();
+
+  const summarySheet = workbook.addWorksheet('Summary');
+  summarySheet.addRow(['ISSAC TEAM TASK MANAGEMENT — Report Summary']);
+  summarySheet.addRow(['Report Title', input.title || REPORT_TYPE_LABELS[parseReportType(input.reportType)]]);
+  summarySheet.addRow(['Workspace', `${input.team.name} (${workspaceLabel})`]);
+  summarySheet.addRow(['Report Type', REPORT_TYPE_LABELS[parseReportType(input.reportType)]]);
+  summarySheet.addRow(['Date Range', input.dateRangeLabel]);
+  summarySheet.addRow(['Prepared By', input.generatedByName || 'ISSAC TTM']);
+  summarySheet.addRow(['Generated At (IST)', nowReadableIst()]);
+  summarySheet.addRow(['Total Tasks', filteredTasks.length]);
+  summarySheet.addRow(['Approved Tasks', approvedCount]);
+  summarySheet.addRow(['Completion Rate %', analytics.completionRatePercent]);
+  summarySheet.addRow(['Daily Updates Count', filteredUpdates.length]);
+  summarySheet.addRow(['Total Logged Hours', totalHours]);
+
+  const tasksSheet = workbook.addWorksheet('Tasks');
+  tasksSheet.addRow(['Title', 'Category', 'Status', 'Start Date', 'Due Date', 'Progress Percent', 'Logged Hours', 'Max Points', 'Assignees']);
+  const taskRows = filteredTasks.map((t) => [
+    t.title,
+    t.category,
+    TASK_STATUS_LABELS[parseTaskStatus(t.status)],
+    t.startDate,
+    `${t.dueDate} ${t.dueTime} IST`,
+    t.progressPercent,
+    t.loggedHours,
+    effectiveMaxPoints(t),
+    t.assigneeNames.join(', '),
+  ]);
+  if (taskRows.length > 0) {
+    tasksSheet.addRows(taskRows);
+  } else {
+    tasksSheet.addRow(['No tasks in selected scope']);
+  }
+
+  if (input.targetTask) {
+    const assignSheet = workbook.addWorksheet('Assignees');
+    assignSheet.addRow(['Member', 'Email', 'Approval Status', 'Submissions', 'Proofs', 'Marks (Obtained/Total)', 'Auto Points', 'Final Points', 'First Submitted IST', 'Duration']);
+    const assignRows = taskAssignments.map((a) => [
+      a.memberName,
+      a.memberEmail || a.memberUid,
+      a.approvalStatus,
+      a.submissionCount,
+      a.proofCount,
+      formatObtainedOverTotal(effectiveObtainedMarks(a), effectiveMaxPoints(input.targetTask!)),
+      a.autoPoints,
+      a.finalPoints,
+      a.firstSubmittedAtMillis > 0 ? formatMillisIst(a.firstSubmittedAtMillis) : 'Not submitted',
+      a.firstSubmittedAtMillis > 0 ? formatDurationMillis(a.timeTakenMillis) : '-',
+    ]);
+    if (assignRows.length > 0) {
+      assignSheet.addRows(assignRows);
+    } else {
+      assignSheet.addRow(['No assignees']);
+    }
+  } else {
+    const perfSheet = workbook.addWorksheet('Member Performance');
+    perfSheet.addRow(['Member', 'Email', 'Role', 'Assigned', 'Submitted', 'Approved', 'Completion Percent', 'On-Time Percent', 'Daily Updates', 'Hours Logged']);
+    const perfData = perfRows.map((m) => [
+      m.displayName,
+      m.email,
+      m.role,
+      m.assignedCount,
+      m.submittedCount,
+      m.approvedCount,
+      m.completionRatePercent,
+      m.onTimeRatePercent,
+      m.dailyUpdatesCount,
+      Number(m.totalHoursLogged.toFixed(2)),
+    ]);
+    if (perfData.length > 0) {
+      perfSheet.addRows(perfData);
+    } else {
+      perfSheet.addRow(['No members in scope']);
+    }
+  }
+
+  const updatesSheet = workbook.addWorksheet('Daily Updates');
+  updatesSheet.addRow(['Date', 'Member', 'Hours Worked', 'Revision', 'Completed Today', 'Work In Progress', 'Blockers']);
+  const updateRows = filteredUpdates.map((u) => [
+    u.date,
+    u.memberName,
+    u.hoursWorked,
+    u.revisionCount,
+    u.completedToday,
+    u.workInProgress || '',
+    u.blockers || '',
+  ]);
+  if (updateRows.length > 0) {
+    updatesSheet.addRows(updateRows);
+  } else {
+    updatesSheet.addRow(['No daily updates in scope']);
+  }
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return arrayBuffer instanceof ArrayBuffer ? arrayBuffer : new Uint8Array(arrayBuffer as ArrayBuffer).buffer;
+}
+
+export async function generateAndDownloadReportXlsx(
+  input: GenerateReportPdfInput
+): Promise<GeneratedReportResult> {
+  const { filteredTasks, filteredUpdates, approvedCount, totalHours } = buildScopedReportDataset(input);
+  const buffer = await buildReportXlsxArrayBuffer(input);
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const fileName = buildReportFilename(input, 'xlsx');
+  triggerBlobDownload(fileName, blob);
+
+  return {
+    fileName,
+    format: 'XLSX',
+    taskCount: filteredTasks.length,
+    approvedCount,
+    dailyUpdatesCount: filteredUpdates.length,
+    totalHours,
+  };
+}
+
+export async function generateAndDownloadReport(
+  input: GenerateReportPdfInput,
+  format: ReportFormat
+): Promise<GeneratedReportResult> {
+  if (format === 'DOCX') {
+    return generateAndDownloadReportDocx(input);
+  }
+  if (format === 'XLSX') {
+    return generateAndDownloadReportXlsx(input);
+  }
+  return generateAndDownloadReportPdf(input);
 }

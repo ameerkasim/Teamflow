@@ -32,18 +32,29 @@ service firebase.storage {
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|audio/.*|video/mp4|application/msword|application/vnd\\.openxmlformats-officedocument\\..*|application/vnd\\.ms-excel|application/zip|application/octet-stream)');
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|text/rtf|application/rtf|audio/.*|video/mp4|application/msword|application/vnd\\.ms-powerpoint|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\..*|application/zip|application/x-zip-compressed|application/octet-stream)');
       allow delete: if request.auth != null;
     }
 
-    // Admin reference documents for tasks & AI evaluation (max 10 MB)
+    // Admin reference documents for tasks (max 10 MB)
     match /teams/{teamId}/tasks/{taskId}/reference_docs/{fileName} {
       allow read: if request.auth != null;
       allow create, update: if request.auth != null
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp)|text/plain|text/markdown|application/msword|application/vnd\\.openxmlformats-officedocument\\..*|application/octet-stream)');
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|text/rtf|application/rtf|application/msword|application/vnd\\.ms-powerpoint|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\..*|application/zip|application/x-zip-compressed|application/octet-stream)');
+      allow delete: if request.auth != null;
+    }
+
+    // Workspace shared files for College and Class Workspaces (max 10 MB)
+    match /teams/{teamId}/shared_files/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|text/rtf|application/rtf|application/msword|application/vnd\\.ms-powerpoint|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\..*|application/zip|application/x-zip-compressed|application/octet-stream)');
       allow delete: if request.auth != null;
     }
 
@@ -55,6 +66,17 @@ service firebase.storage {
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('audio/.*');
+      allow delete: if request.auth != null;
+    }
+
+    // Daily update attachments (max 10 MB)
+    match /teams/{teamId}/daily_updates/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/(jpeg|jpg|png|webp|gif)|text/plain|text/csv|text/markdown|text/rtf|application/rtf|audio/.*|video/mp4|application/msword|application/vnd\\.ms-powerpoint|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\..*|application/zip|application/x-zip-compressed|application/octet-stream)');
       allow delete: if request.auth != null;
     }
 

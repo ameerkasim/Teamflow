@@ -22,6 +22,7 @@ import {
   KeyRound,
   Smartphone,
   Keyboard,
+  Eye,
 } from 'lucide-react';
 import { type MemberRole, type Team } from '../types/models';
 import { MemberAvatarBadge, RoleBadge } from './Badges';
@@ -40,7 +41,8 @@ export type NavSectionId =
   | 'announcements'
   | 'notifications'
   | 'settings'
-  | 'portfolio';
+  | 'portfolio'
+  | 'work_preview';
 
 interface NavItemConfig {
   id: NavSectionId;
@@ -115,6 +117,7 @@ export const Layout: React.FC<LayoutProps> = ({
       adminOnly: true,
       badgeCount: pendingApprovalCount,
     },
+    { id: 'work_preview', label: 'Work Preview', icon: Eye },
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
     { id: 'daily_updates', label: 'Daily Updates', icon: CalendarClock },
     {
@@ -124,7 +127,6 @@ export const Layout: React.FC<LayoutProps> = ({
       adminOnly: true,
       badgeCount: pendingJoinRequestsCount,
     },
-    // Workspace directly below Team and above Reports (matching Android nav drawer!)
     { id: 'workspace', label: 'Workspace', icon: Building2 },
     { id: 'reports', label: 'Reports', icon: FileBarChart2 },
     {
@@ -317,7 +319,7 @@ export const Layout: React.FC<LayoutProps> = ({
     (activeSection === 'portfolio' ? 'Member Portfolio' : 'ISSAC TEAM TASK MANAGEMENT');
 
   return (
-    <div className="min-h-screen bg-[#F7F4F3] text-[#171717] flex">
+    <div className="min-h-screen bg-[#F7F4F3] text-[#171717] flex overflow-x-hidden">
       {/* Desktop / Laptop Permanent Sidebar */}
       <aside className="hidden lg:block w-68 shrink-0 sticky top-0 h-screen">
         {renderNavList()}
@@ -332,7 +334,7 @@ export const Layout: React.FC<LayoutProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col overflow-x-hidden">
         {/* Sticky Top Header */}
         <header className="sticky top-0 z-20 bg-[#F7F4F3]/90 backdrop-blur-md border-b border-[#EBE7E5] px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">

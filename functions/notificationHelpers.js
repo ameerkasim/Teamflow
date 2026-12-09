@@ -4,6 +4,9 @@ const PUSH_ELIGIBLE_TYPES = new Set([
   "TASK_ASSIGNMENT_UPDATED",
   "TASK_DEADLINE_CHANGED",
   "TASK_DUE_REMINDER",
+  "TASK_REMINDER",
+  "SCHEDULED_TASK_PUBLISHED",
+  "TASK_CANCELLED",
   "TASK_SUBMITTED",
   "SUBMISSION_RECEIVED",
   "SUBMISSION_APPROVED",
@@ -14,9 +17,14 @@ const PUSH_ELIGIBLE_TYPES = new Set([
   "ANNOUNCEMENT",
   "JOIN_REQUEST_SUBMITTED",
   "JOIN_REQUEST_APPROVED",
+  "JOIN_REQUEST_REJECTED",
   "ROLE_UPDATED",
   "OWNERSHIP_TRANSFERRED",
   "POINTS_ADJUSTED",
+  "LEADERBOARD_ADJUSTED",
+  "DAILY_UPDATE_APPROVED",
+  "DAILY_UPDATE_REJECTED",
+  "DAILY_UPDATE_REVIEWED",
   "FEEDBACK_ADDED",
 ]);
 
@@ -25,17 +33,40 @@ const INVALID_TOKEN_CODES = new Set([
   "messaging/invalid-registration-token",
 ]);
 
+const DEFAULT_WEB_ORIGIN = "https://gen-lang-client-0654512471.web.app";
+
 function channelIdForType(type) {
-  if (type === "TASK_ASSIGNED") return "teamflow_task_assignments";
+  const clean = String(type || "").trim().toUpperCase();
   if (
-    type === "SUBMISSION_APPROVED" ||
-    type === "TASK_APPROVED" ||
-    type === "SUBMISSION_RECEIVED" ||
-    type === "TASK_SUBMITTED"
+    clean === "TASK_ASSIGNED" ||
+    clean === "TASK_ASSIGNMENT_UPDATED" ||
+    clean === "SCHEDULED_TASK_PUBLISHED"
+  ) {
+    return "teamflow_task_assignments";
+  }
+  if (
+    clean === "SUBMISSION_APPROVED" ||
+    clean === "TASK_APPROVED" ||
+    clean === "SUBMISSION_RECEIVED" ||
+    clean === "TASK_SUBMITTED" ||
+    clean === "SUBMISSION_REJECTED" ||
+    clean === "CHANGES_REQUESTED" ||
+    clean === "TASK_REJECTED"
   ) {
     return "teamflow_task_approvals";
   }
   return "teamflow_alerts";
+}
+
+function buildWebPushLink({ notificationId, teamId, taskId, type, targetType }) {
+  const params = new URLSearchParams();
+  if (teamId) params.set("notifTeamId", String(teamId));
+  if (taskId) params.set("notifTaskId", String(taskId));
+  if (type) params.set("notifType", String(type));
+  if (targetType) params.set("notifTargetType", String(targetType));
+  if (notificationId) params.set("notifId", String(notificationId));
+  const qs = params.toString();
+  return qs ? `${DEFAULT_WEB_ORIGIN}/?${qs}` : `${DEFAULT_WEB_ORIGIN}/`;
 }
 
 /**
@@ -126,17 +157,25 @@ function deduplicateTokenDocs(tokenDocs) {
 }
 
 /**
- * Builds the FCM multicast message payload compatible with Android foreground,
- * background, and killed-app system tray + Intent.extras deep-link extraction.
+ * Builds the FCM multicast message payload compatible with Android & Web foreground,
+ * background, and killed-app system tray + deep-link extraction.
  */
 function buildFcmMulticastMessage({ tokens, notificationId, teamId, notif, nowMillis = Date.now() }) {
   const type = String(notif?.type || "TASK_ASSIGNED").trim();
-  const title = String(notif?.title || "TeamFlow Update");
+  const title = String(notif?.title || "ISSAC TTM Update");
   const body = String(notif?.message || "You have a new workspace update.");
   const targetType = String(notif?.targetType || "TASK");
   const taskId = String(notif?.targetId || "");
-  const actorName = String(notif?.actorName || "TeamFlow");
+  const actorName = String(notif?.actorName || "ISSAC TTM");
   const channelId = channelIdForType(type);
+  const tag = `teamflow_${notificationId}`;
+  const webLink = buildWebPushLink({
+    notificationId,
+    teamId,
+    taskId,
+    type,
+    targetType,
+  });
 
   return {
     tokens,
@@ -157,13 +196,31 @@ function buildFcmMulticastMessage({ tokens, notificationId, teamId, notif, nowMi
       body,
       actorName,
       timestamp: String(nowMillis),
+      link: webLink,
     },
     android: {
       priority: "high",
       notification: {
         channelId,
-        tag: `teamflow_${notificationId}`,
+        tag,
         defaultSound: true,
+      },
+    },
+    webpush: {
+      headers: {
+        Urgency: "high",
+        TTL: "86400",
+      },
+      notification: {
+        title,
+        body,
+        icon: "/assets/issac-ttm-logo-192.png",
+        badge: "/assets/issac-ttm-favicon.png",
+        tag,
+        renotify: true,
+      },
+      fcmOptions: {
+        link: webLink,
       },
     },
   };
@@ -190,6 +247,7 @@ module.exports = {
   PUSH_ELIGIBLE_TYPES,
   INVALID_TOKEN_CODES,
   channelIdForType,
+  buildWebPushLink,
   validateNotificationDispatch,
   deduplicateTokenDocs,
   buildFcmMulticastMessage,

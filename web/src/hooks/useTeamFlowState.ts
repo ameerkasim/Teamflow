@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import {
@@ -22,6 +22,7 @@ import {
   type TeamReport,
   type UserProfile,
   type WorkspaceJoinRequest,
+  type WorkspaceSharedFile,
 } from '../types/models';
 import {
   ensureUserProfileAndPersonalWorkspace,
@@ -37,6 +38,7 @@ import {
   subscribeTeamMembers,
   subscribeUserProfile,
   subscribeUserTeams,
+  subscribeWorkspaceSharedFiles,
 } from '../services/teamService';
 import {
   subscribeApprovalHistory,
@@ -49,6 +51,15 @@ import {
 } from '../services/taskService';
 import { todayDate } from '../utils/istTime';
 import { isShareableInvitation } from '../types/models';
+import {
+  ensurePushServiceWorkerRegistration,
+  parsePushDeepLinkFromSearch,
+  parsePushDeepLinkPayload,
+  registerWebFcmToken,
+  showBrowserNotificationIfEligible,
+  subscribeWebForegroundMessages,
+  type PushDeepLinkTarget,
+} from '../services/pushNotificationService';
 
 export interface ToastMessage {
   id: number;
@@ -63,6 +74,12 @@ export function useTeamFlowState() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [pendingPushRoute, setPendingPushRoute] = useState<PushDeepLinkTarget | null>(() =>
+    typeof window !== 'undefined' ? parsePushDeepLinkFromSearch(window.location.search) : null
+  );
+  const initialNotifsLoadedRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const syncedFcmUidRef = useRef<string>('');
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -84,18 +101,37 @@ export function useTeamFlowState() {
   const [pointTransactions, setPointTransactions] = useState<PointTransaction[]>([]);
   const [pointAdjustments, setPointAdjustments] = useState<PointAdjustment[]>([]);
   const [scheduledTasks, setScheduledTasks] = useState<ScheduledTask[]>([]);
+  const [sharedFiles, setSharedFiles] = useState<WorkspaceSharedFile[]>([]);
 
   const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     setToast({ id: Date.now(), text, tone });
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
+  const consumePendingPushRoute = useCallback(() => setPendingPushRoute(null), []);
 
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  // Listen to notificationclick postMessage events forwarded by firebase-messaging-sw.js
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'ISSAC_TTM_NOTIFICATION_CLICK') {
+        const parsed = parsePushDeepLinkPayload(
+          (event.data?.payload || {}) as Record<string, unknown>
+        );
+        if (parsed) {
+          setPendingPushRoute(parsed);
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
 
   // Connectivity monitor
   useEffect(() => {
@@ -158,6 +194,28 @@ export function useTeamFlowState() {
     return subscribePendingInviteTeams(email, uid, setPendingInviteTeams);
   }, [uid, email]);
 
+  // Keep Web FCM token synced & listen to foreground FCM messages when alerts are enabled
+  const alertsEnabled = userProfile?.notificationsEnabled !== false;
+  useEffect(() => {
+    if (!uid) {
+      syncedFcmUidRef.current = '';
+      return;
+    }
+    void ensurePushServiceWorkerRegistration();
+    if (alertsEnabled && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      if (syncedFcmUidRef.current !== uid) {
+        syncedFcmUidRef.current = uid;
+        void registerWebFcmToken(uid, true);
+      }
+    }
+    const unsubFg = subscribeWebForegroundMessages((payload) => {
+      if (alertsEnabled) {
+        showToast(`${payload.title}: ${payload.body}`, 'info');
+      }
+    });
+    return () => unsubFg();
+  }, [uid, alertsEnabled, showToast]);
+
   // Resolve active team
   const activeTeam = useMemo<Team | null>(() => {
     if (teams.length === 0) return null;
@@ -205,11 +263,14 @@ export function useTeamFlowState() {
       setPointTransactions([]);
       setPointAdjustments([]);
       setScheduledTasks([]);
+      setSharedFiles([]);
       return;
     }
 
     const teamId = activeTeam.id;
     const adminUid = activeTeam.adminUid;
+    initialNotifsLoadedRef.current = false;
+    seenNotifIdsRef.current.clear();
 
     if (!isPrivileged) {
       setScheduledTasks([]);
@@ -223,19 +284,40 @@ export function useTeamFlowState() {
       subscribeTaskAssignments(teamId, adminUid, isPrivileged, uid, setTaskAssignments),
       subscribeDailyUpdates(teamId, adminUid, isPrivileged, uid, setDailyUpdates),
       subscribeAnnouncements(teamId, adminUid, isPrivileged, uid, setAnnouncements),
-      subscribeNotifications(teamId, uid, setNotifications),
+      subscribeNotifications(teamId, uid, (incoming) => {
+        setNotifications(incoming);
+        if (!initialNotifsLoadedRef.current) {
+          initialNotifsLoadedRef.current = true;
+          incoming.forEach((n) => seenNotifIdsRef.current.add(n.id));
+          return;
+        }
+        for (const notif of incoming) {
+          if (seenNotifIdsRef.current.has(notif.id)) continue;
+          seenNotifIdsRef.current.add(notif.id);
+          if (!notif.read && userProfile?.notificationsEnabled !== false) {
+            void showBrowserNotificationIfEligible(notif, (target) => {
+              setPendingPushRoute(target);
+            }).then((outcome) => {
+              if (outcome === 'FOREGROUND_ONLY') {
+                showToast(`${notif.title} — ${notif.message}`, 'info');
+              }
+            });
+          }
+        }
+      }),
       subscribeApprovalHistory(teamId, adminUid, isPrivileged, uid, setApprovalHistory),
       subscribeActivityLogs(teamId, adminUid, isPrivileged, uid, setActivityLogs),
       subscribeReports(teamId, adminUid, isPrivileged, uid, setReports),
       subscribePointTransactions(teamId, adminUid, isPrivileged, uid, setPointTransactions),
       subscribePointAdjustments(teamId, adminUid, isPrivileged, uid, setPointAdjustments),
+      subscribeWorkspaceSharedFiles(teamId, uid, setSharedFiles),
       ...(isPrivileged ? [subscribeToScheduledTasks(teamId, setScheduledTasks)] : []),
     ];
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [activeTeam?.id, activeTeam?.adminUid, isPrivileged, uid, email]);
+  }, [activeTeam?.id, activeTeam?.adminUid, isPrivileged, uid, email, userProfile?.notificationsEnabled, showToast]);
 
   const currentMember = useMemo(
     () => members.find((m) => m.uid === uid) || null,
@@ -310,10 +392,13 @@ export function useTeamFlowState() {
     pointTransactions,
     pointAdjustments,
     scheduledTasks,
+    sharedFiles,
     pendingApprovalCount,
     unreadNotificationsCount,
     unreadAnnouncementsCount,
     pendingJoinRequestsCount,
     activeShareableInvite,
+    pendingPushRoute,
+    consumePendingPushRoute,
   };
 }

@@ -2,7 +2,6 @@ import {
   parseJoinRequestStatus,
   timestampToMillis,
   type ActivityLog,
-  type JoinRequestStatus,
   type WorkspaceJoinRequest,
 } from '../types/models';
 import { formatMillisIst } from './istTime';
@@ -97,48 +96,4 @@ export function buildJoinRequestActivityEvents(
     });
 
   return events.sort((a, b) => b.timestampMillis - a.timestampMillis);
-}
-
-function escapeCsvCell(value: string): string {
-  const safe = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (/[",\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
-}
-
-export function buildJoinRequestsCsv(
-  requests: WorkspaceJoinRequest[],
-  defaultWorkspaceName: string
-): string {
-  const header = [
-    'Request ID',
-    'Workspace',
-    'Applicant Name',
-    'Applicant Email',
-    'Status',
-    'Requested Timestamp (IST)',
-    'Reviewed Timestamp (IST)',
-    'Reviewed By',
-    'Review Note',
-  ].join(',');
-
-  const rows = requests.map((req) => {
-    const reqMs = req.requestedAtMillis > 0 ? req.requestedAtMillis : timestampToMillis(req.createdAt);
-    const revMs = req.reviewedAtMillis || 0;
-    const st: JoinRequestStatus = parseJoinRequestStatus(req.status);
-    return [
-      escapeCsvCell(req.id),
-      escapeCsvCell(req.teamName || defaultWorkspaceName),
-      escapeCsvCell(req.applicantName || ''),
-      escapeCsvCell(req.applicantEmail || ''),
-      escapeCsvCell(st),
-      escapeCsvCell(reqMs > 0 ? formatMillisIst(reqMs) : ''),
-      escapeCsvCell(revMs > 0 ? formatMillisIst(revMs) : ''),
-      escapeCsvCell(req.reviewedByName || ''),
-      escapeCsvCell(req.adminReviewNote || ''),
-    ].join(',');
-  });
-
-  return [header, ...rows].join('\n');
 }

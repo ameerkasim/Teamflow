@@ -6,11 +6,13 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/teamService';
+import { resolveWebNotificationSection } from '../services/pushNotificationService';
 import { formatTimestamp } from '../utils/istTime';
 import { type NavSectionId } from '../components/Layout';
 
 interface NotificationsPageProps {
   teamId: string;
+  isPrivileged?: boolean;
   notifications: TeamNotification[];
   onNavigate: (section: NavSectionId) => void;
   onOpenScheduledTasks?: () => void;
@@ -20,6 +22,7 @@ interface NotificationsPageProps {
 
 export const NotificationsPage: React.FC<NotificationsPageProps> = ({
   teamId,
+  isPrivileged = true,
   notifications,
   onNavigate,
   onOpenScheduledTasks,
@@ -33,20 +36,18 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({
       if (!n.read) {
         await markNotificationRead(teamId, n.id);
       }
-      if (n.targetType === 'TASK' && n.targetId) {
-        onSelectTask(n.targetId);
-      } else if (n.targetType === 'SCHEDULED_TASK') {
-        if (onOpenScheduledTasks) {
-          onOpenScheduledTasks();
-        } else {
-          onNavigate('tasks');
-        }
-      } else if (n.targetType === 'ANNOUNCEMENT') {
-        onNavigate('announcements');
-      } else if (n.targetType === 'JOIN_REQUEST') {
-        onNavigate('team');
+      const route = resolveWebNotificationSection({
+        targetType: n.targetType,
+        type: n.type,
+        taskId: n.targetId,
+        isPrivileged,
+      });
+      if (route.openScheduledTab && onOpenScheduledTasks) {
+        onOpenScheduledTasks();
+      } else if (route.taskId) {
+        onSelectTask(route.taskId);
       } else {
-        onNavigate('workspace');
+        onNavigate(route.section);
       }
     } catch (err: unknown) {
       onShowToast(err instanceof Error ? err.message : 'Failed to open notification.', 'error');

@@ -19,9 +19,14 @@ class TeamFlowFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val uid = Firebase.auth.currentUser?.uid ?: return
+        val prefs = WorkspacePreferences(applicationContext)
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            prefs.savePendingFcmToken(token)
+            return
+        }
         serviceScope.launch {
-            val enabled = WorkspacePreferences(applicationContext).isNotificationsEnabledSync(uid)
+            val enabled = prefs.isNotificationsEnabledSync(uid)
             FcmTokenManager.saveToken(
                 context = applicationContext,
                 uid = uid,
@@ -39,26 +44,27 @@ class TeamFlowFirebaseMessagingService : FirebaseMessagingService() {
             fallbackBody = message.notification?.body
         ) ?: return
 
-        serviceScope.launch {
-            val uid = Firebase.auth.currentUser?.uid
-            if (uid != null && !WorkspacePreferences(applicationContext).isNotificationsEnabledSync(uid)) {
-                Log.d(TAG, "Suppressing foreground FCM alert; user disabled workspace alerts")
-                return@launch
-            }
-            val systemId = (payload.notificationId.ifBlank { "${payload.teamId}_${payload.taskId}_${payload.title}" }).hashCode()
-            LocalNotificationHelper.showSystemAlert(
-                context = applicationContext,
-                notificationId = systemId,
-                title = payload.title,
-                message = payload.body,
-                channelId = payload.channelId,
-                notificationDocId = payload.notificationId.takeIf { it.isNotBlank() },
-                teamId = payload.teamId.takeIf { it.isNotBlank() },
-                taskId = payload.taskId.takeIf { it.isNotBlank() },
-                type = payload.type.takeIf { it.isNotBlank() },
-                targetType = payload.targetType.takeIf { it.isNotBlank() }
-            )
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid != null && !WorkspacePreferences(applicationContext).isNotificationsEnabledFast(uid)) {
+            Log.d(TAG, "Suppressing foreground FCM alert; user disabled workspace alerts")
+            return
         }
+        val systemId = (payload.notificationId.ifBlank {
+            "${payload.teamId}_${payload.taskId}_${payload.title}"
+        }).hashCode()
+        LocalNotificationHelper.showSystemAlert(
+            context = applicationContext,
+            notificationId = systemId,
+            title = payload.title,
+            message = payload.body,
+            channelId = payload.channelId,
+            notificationDocId = payload.notificationId.takeIf { it.isNotBlank() },
+            teamId = payload.teamId.takeIf { it.isNotBlank() },
+            taskId = payload.taskId.takeIf { it.isNotBlank() },
+            type = payload.type.takeIf { it.isNotBlank() },
+            targetType = payload.targetType.takeIf { it.isNotBlank() },
+            senderName = payload.actorName
+        )
     }
 
     override fun onDestroy() {

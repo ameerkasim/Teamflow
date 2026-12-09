@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
-import { X, Activity, KeyRound, MailPlus, Building2, Megaphone } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { X, Activity, KeyRound, MailPlus, Building2, Megaphone, ImageUp } from 'lucide-react';
 import {
+  WORKSPACE_TYPE_LABELS,
   type ActivityLog,
   type AnnouncementPriority,
   type MemberRole,
+  type WorkspaceType,
 } from '../types/models';
 import { formatTimestamp } from '../utils/istTime';
 import { extractTokenFromInput } from '../utils/inviteTokens';
+import { decodeTeamFlowInviteFromFile } from '../utils/qrImageDecoder';
 
 export const AnnouncementModal: React.FC<{
   open: boolean;
@@ -318,10 +321,16 @@ export const InviteMemberModal: React.FC<{
 export const CreateWorkspaceModal: React.FC<{
   open: boolean;
   onClose: () => void;
-  onCreate: (payload: { name: string; description: string; weeklyTargetHours: number }) => Promise<void>;
+  onCreate: (payload: {
+    name: string;
+    description: string;
+    workspaceType: WorkspaceType;
+    weeklyTargetHours: number;
+  }) => Promise<void>;
 }> = ({ open, onClose, onCreate }) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [workspaceType, setWorkspaceType] = useState<WorkspaceType>('CLASS');
   const [weeklyTargetHours, setWeeklyTargetHours] = useState('40');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -340,10 +349,12 @@ export const CreateWorkspaceModal: React.FC<{
       await onCreate({
         name: name.trim(),
         description: description.trim(),
+        workspaceType,
         weeklyTargetHours: Number(weeklyTargetHours) || 40,
       });
       setName('');
       setDescription('');
+      setWorkspaceType('CLASS');
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create workspace.');
@@ -387,6 +398,25 @@ export const CreateWorkspaceModal: React.FC<{
             placeholder="Product Engineering"
             className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2.5 text-sm"
           />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-[#525252] mb-1.5">Workspace Type</label>
+          <div className="grid grid-cols-2 gap-2">
+            {(['COLLEGE', 'CLASS'] as WorkspaceType[]).map((wt) => (
+              <button
+                key={wt}
+                type="button"
+                onClick={() => setWorkspaceType(wt)}
+                className={`rounded-2xl py-2 px-3 text-xs font-bold border transition ${
+                  workspaceType === wt
+                    ? 'bg-[#171717] text-white border-[#171717]'
+                    : 'bg-[#F7F4F3] text-[#525252] border-[#EBE7E5] hover:bg-[#EBE7E5]'
+                }`}
+              >
+                {WORKSPACE_TYPE_LABELS[wt]}
+              </button>
+            ))}
+          </div>
         </div>
         <div>
           <label className="block text-xs font-semibold text-[#525252] mb-1">Description</label>
@@ -439,6 +469,8 @@ export const JoinByTokenModal: React.FC<{
 }> = ({ open, onClose, onResolveToken }) => {
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [decodingImage, setDecodingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
 
@@ -455,6 +487,28 @@ export const JoinByTokenModal: React.FC<{
     onResolveToken(token);
   };
 
+  const handleQrFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setDecodingImage(true);
+    setError(null);
+    try {
+      const token = await decodeTeamFlowInviteFromFile(file);
+      setInput('');
+      onClose();
+      onResolveToken(token);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'The selected image does not contain a valid ISSAC TEAM TASK MANAGEMENT invitation QR code.'
+      );
+    } finally {
+      setDecodingImage(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
       <form
@@ -466,15 +520,44 @@ export const JoinByTokenModal: React.FC<{
             <div className="h-9 w-9 rounded-2xl bg-[#E8F1FD] flex items-center justify-center text-[#3478E8]">
               <KeyRound className="h-4 w-4" />
             </div>
-            <h3 className="text-base font-bold text-[#171717]">Join with Invite Link or Token</h3>
+            <h3 className="text-base font-bold text-[#171717]">Join with Invite Link or QR</h3>
           </div>
           <button type="button" onClick={onClose} className="h-9 w-9 rounded-full bg-[#F7F4F3] flex items-center justify-center">
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+          onChange={handleQrFileSelected}
+          className="hidden"
+          data-testid="join-qr-file-input"
+        />
+
+        <button
+          type="button"
+          disabled={decodingImage}
+          onClick={() => fileInputRef.current?.click()}
+          className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] hover:bg-[#EFECE9] px-4 py-2.5 text-sm font-semibold text-[#171717] flex items-center justify-center gap-2 disabled:opacity-50"
+          data-testid="join-upload-qr-button"
+        >
+          <ImageUp className="h-4 w-4 text-[#3478E8]" />
+          {decodingImage ? 'Reading QR Code...' : 'Upload QR Screenshot (JPG, PNG, WEBP)'}
+        </button>
+
+        <div className="flex items-center gap-2 text-[11px] font-semibold text-[#9B9591] uppercase">
+          <span className="h-px flex-1 bg-[#EBE7E5]" />
+          <span>or paste link / token</span>
+          <span className="h-px flex-1 bg-[#EBE7E5]" />
+        </div>
+
         {error && (
-          <div className="rounded-2xl bg-[#FEE2E2] text-[#B91C1C] px-3 py-2 text-xs font-semibold">
+          <div
+            className="rounded-2xl bg-[#FEE2E2] text-[#B91C1C] px-3 py-2 text-xs font-semibold"
+            data-testid="join-qr-error-banner"
+          >
             {error}
           </div>
         )}
@@ -482,16 +565,28 @@ export const JoinByTokenModal: React.FC<{
         <input
           type="text"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setError(null);
+          }}
           placeholder="Paste https://.../invite?token=... or token string"
           className="w-full rounded-2xl border border-[#EBE7E5] bg-[#F7F4F3] px-4 py-2.5 text-sm"
         />
 
         <div className="flex justify-end gap-3">
-          <button type="button" onClick={onClose} className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={decodingImage}
+            className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold disabled:opacity-50"
+          >
             Cancel
           </button>
-          <button type="submit" className="rounded-2xl bg-[#3478E8] text-white px-5 py-2 text-sm font-semibold">
+          <button
+            type="submit"
+            disabled={decodingImage}
+            className="rounded-2xl bg-[#3478E8] text-white px-5 py-2 text-sm font-semibold disabled:opacity-50"
+          >
             Preview Invitation
           </button>
         </div>
@@ -571,8 +666,9 @@ export const ConfirmModal: React.FC<{
         <div className="flex justify-end gap-2.5">
           <button
             type="button"
+            disabled={busy}
             onClick={onClose}
-            className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold text-[#525252]"
+            className="rounded-2xl border border-[#EBE7E5] px-4 py-2 text-sm font-semibold text-[#525252] disabled:opacity-50"
           >
             Cancel
           </button>

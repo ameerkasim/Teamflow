@@ -63,15 +63,15 @@ object FcmTokenManager {
         uid: String,
         token: String,
         notificationsEnabled: Boolean
-    ) {
+    ): Boolean {
         val cleanToken = token.trim()
-        if (uid.isBlank() || cleanToken.length < 10) return
+        if (uid.isBlank() || cleanToken.length < 10) return false
         val tokenHash = hashToken(cleanToken)
-        if (tokenHash.isBlank()) return
+        if (tokenHash.isBlank()) return false
 
         val appContext = context.applicationContext
         val path = "users/$uid/fcm_tokens/$tokenHash"
-        try {
+        return try {
             val prefs = WorkspacePreferences(appContext)
             prefs.saveNotificationsEnabled(uid, notificationsEnabled)
             prefs.saveLastFcmTokenHash(uid, tokenHash)
@@ -83,11 +83,13 @@ object FcmTokenManager {
             } else {
                 docRef.set(buildCreateTokenMap(uid, cleanToken, notificationsEnabled)).await()
             }
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to persist FCM device token: ${e.message}")
             handleFirestoreError(e, OperationType.WRITE, path)
+            false
         }
     }
 
@@ -97,19 +99,31 @@ object FcmTokenManager {
     ) {
         val uid = Firebase.auth.currentUser?.uid ?: return
         val appContext = context.applicationContext
+        val prefs = WorkspacePreferences(appContext)
+        prefs.saveNotificationsEnabledFast(uid, notificationsEnabled)
+        val pendingToken = prefs.consumePendingFcmToken()
         try {
-            val token = FirebaseMessaging.getInstance().token.await()
-            if (!token.isNullOrBlank()) {
-                saveToken(
+            val liveToken = runCatching { FirebaseMessaging.getInstance().token.await() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            val resolvedToken = liveToken ?: pendingToken
+            if (!resolvedToken.isNullOrBlank()) {
+                val saved = saveToken(
                     context = appContext,
                     uid = uid,
-                    token = token,
+                    token = resolvedToken,
                     notificationsEnabled = notificationsEnabled
                 )
+                if (!saved) {
+                    prefs.savePendingFcmToken(resolvedToken)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!pendingToken.isNullOrBlank()) {
+                prefs.savePendingFcmToken(pendingToken)
+            }
             Log.w(TAG, "Unable to fetch current FCM registration token: ${e.message}")
         }
     }
@@ -175,6 +189,8 @@ object FcmTokenManager {
                 handleFirestoreError(e, OperationType.DELETE, path)
             }
         }
+        runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
+        prefs.savePendingFcmToken(null)
         prefs.saveLastFcmTokenHash(uid, null)
     }
 }

@@ -343,7 +343,7 @@ class IssacBrandingAndNavigationTest {
                     currentUserId = "admin_1",
                     onBack = { topBarBackCalled = true },
                     onSystemBack = { systemBackCalled = true },
-                    onEditTask = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onEditTask = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     onMemberProgressUpdate = { _, _, _, _, _ -> },
                     onSubmitWork = { _, _, _, _, _, _, _, _, _, _ -> },
                     onReviewSubmission = { _, _, _, _, _, _ -> },
@@ -351,7 +351,7 @@ class IssacBrandingAndNavigationTest {
                     onCancelTask = { _, _ -> },
                     onDeleteTask = {},
                     onAddComment = { _, _ -> },
-                    onUploadAttachment = { _, _ -> },
+                    onUploadAttachment = { _, _, _ -> },
                     onDeleteAttachment = { _, _, _ -> }
                 )
             }

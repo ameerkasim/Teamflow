@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +38,6 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MarkEmailRead
@@ -50,7 +47,6 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,8 +93,6 @@ import com.example.ui.components.ConfirmationDialog
 import com.example.ui.components.InspectMemberPortfolioDialog
 import com.example.ui.components.InviteMemberDialog
 import com.example.ui.components.JoinRequestItemCard
-import com.example.ui.components.JoinRequestsExportCsvDialog
-import com.example.ui.components.JoinRequestsExportSectionCard
 import com.example.ui.components.JoinRequestsStatusVisualizerCard
 import com.example.ui.components.LegacyInvitationHistoryCard
 import com.example.ui.components.LegacyInvitationHistoryHeader
@@ -128,7 +122,6 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
-import com.example.util.JoinRequestsCsvExporter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -182,8 +175,6 @@ fun TeamManagementScreen(
     var joinRequestStatusFilter by rememberSaveable(bundle.team.id) { mutableStateOf<JoinRequestStatus?>(null) }
     var showInviteDialog by remember { mutableStateOf(false) }
     var showQrCodeDialog by remember { mutableStateOf(false) }
-    var showCsvExportDialog by remember { mutableStateOf(false) }
-    var pendingCsvContentForSave by remember { mutableStateOf("") }
     var inspectingMember by remember { mutableStateOf<TeamMember?>(null) }
     var confirmingStatusChange by remember { mutableStateOf<Pair<TeamMember, AccountStatus>?>(null) }
     var confirmingPermanentDelete by remember { mutableStateOf<TeamMember?>(null) }
@@ -193,25 +184,6 @@ fun TeamManagementScreen(
     var confirmingRevokeShareableTokenHash by remember { mutableStateOf<String?>(null) }
     var confirmingDeleteInvite by remember { mutableStateOf<TeamInvitation?>(null) }
     var confirmingClearHistory by remember { mutableStateOf(false) }
-
-    val csvCreateDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        if (uri != null) {
-            val res = JoinRequestsCsvExporter.writeCsvToUri(
-                context = context,
-                uri = uri,
-                csvContent = pendingCsvContentForSave
-            )
-            if (res.isSuccess) {
-                onNotifyMessage("Join requests CSV exported successfully")
-            } else {
-                onNotifyMessage(
-                    res.exceptionOrNull()?.localizedMessage ?: "Failed to save join requests CSV"
-                )
-            }
-        }
-    }
 
     val shareableDocId = "shareable_${bundle.team.id}"
     val activeShareableInvite = remember(bundle.invitations, shareableDocId) {
@@ -425,13 +397,6 @@ fun TeamManagementScreen(
                 )
             }
 
-            item {
-                JoinRequestsExportSectionCard(
-                    sortedJoinRequests = sortedJoinRequests,
-                    onOpenExportDialog = { showCsvExportDialog = true }
-                )
-            }
-
             if (filteredJoinRequests.isEmpty()) {
                 item {
                     val filterLabel = joinRequestStatusFilter?.label?.lowercase()
@@ -507,21 +472,6 @@ fun TeamManagementScreen(
             inviteUrl = activeShareableUrl,
             expiresAtMillis = activeShareableExpiresAtMillis,
             onDismiss = { showQrCodeDialog = false },
-            onNotifyMessage = onNotifyMessage
-        )
-    }
-
-    if (showCsvExportDialog) {
-        JoinRequestsExportCsvDialog(
-            workspaceName = bundle.team.name,
-            sortedJoinRequests = sortedJoinRequests,
-            filteredJoinRequests = filteredJoinRequests,
-            joinRequestStatusFilter = joinRequestStatusFilter,
-            onDismiss = { showCsvExportDialog = false },
-            onSaveCsvRequested = { csvContent, fileName ->
-                pendingCsvContentForSave = csvContent
-                csvCreateDocumentLauncher.launch(fileName)
-            },
             onNotifyMessage = onNotifyMessage
         )
     }
@@ -933,8 +883,9 @@ fun NotificationsScreen(
                     notification = notif,
                     onOpen = {
                         if (!notif.read) onMarkRead(notif.id)
-                        if (notif.targetId.isNotBlank()) {
-                            onOpenTarget(notif.targetType, notif.targetId)
+                        val resolvedTargetType = notif.targetType.ifBlank { notif.type }
+                        if (notif.targetId.isNotBlank() || resolvedTargetType.isNotBlank()) {
+                            onOpenTarget(resolvedTargetType, notif.targetId)
                         }
                     },
                     onDelete = { onDeleteNotification(notif.id) },

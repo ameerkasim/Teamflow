@@ -166,3 +166,32 @@ export function formatDurationMillis(durationMillis: number): string {
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${mins}m`;
 }
+
+export const DAILY_UPDATE_DEADLINE_IST = '16:00';
+
+export type DailyUpdateTimeliness = 'SUBMITTED_ON_TIME' | 'SUBMITTED_LATE' | 'NOT_SUBMITTED';
+
+export function dailyUpdateDeadlineMillis(isoDate: string): number | null {
+  return parseIstDateTimeToMillis(isoDate, DAILY_UPDATE_DEADLINE_IST);
+}
+
+export function dailyUpdateSubmissionMillis(update: {
+  submittedAtMillis?: number;
+  createdAt?: Timestamp | Date | number | null;
+}): number {
+  if (update.submittedAtMillis && update.submittedAtMillis > 0) {
+    return update.submittedAtMillis;
+  }
+  return timestampToMillis(update.createdAt);
+}
+
+export function computeDailyUpdateTimeliness(
+  isoDate: string,
+  submittedMillis: number
+): DailyUpdateTimeliness {
+  if (!submittedMillis || submittedMillis <= 0) return 'NOT_SUBMITTED';
+  const deadline = dailyUpdateDeadlineMillis(isoDate);
+  if (deadline !== null && submittedMillis > deadline) return 'SUBMITTED_LATE';
+  return 'SUBMITTED_ON_TIME';
+}
+

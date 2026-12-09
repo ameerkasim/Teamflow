@@ -13,6 +13,7 @@ import com.example.data.model.Announcement
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.ApprovalHistory
 import com.example.data.model.DailyUpdate
+import com.example.data.model.DailyUpdateApprovalStatus
 import com.example.data.model.DailyUpdateRevision
 import com.example.data.model.MemberRole
 import com.example.data.model.PointAdjustment
@@ -35,12 +36,16 @@ import com.example.data.model.TeamMember
 import com.example.data.model.TeamNotification
 import com.example.data.model.TeamReport
 import com.example.data.model.UserProfile
+import com.example.data.model.WorkPreviewItem
 import com.example.data.model.JoinRequestStatus
 import com.example.data.model.WorkspaceJoinRequest
+import com.example.data.model.WorkspaceSharedFile
+import com.example.data.model.WorkspaceType
 import com.example.data.repository.GeneratedInvitationResult
 import com.example.data.repository.ResolvedInvitePreview
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TeamRepository
+import com.example.data.repository.recoverSharedFilesPermissionDenied
 import com.example.util.AnalyticsCalculator
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
@@ -86,7 +91,8 @@ data class WorkspaceDataBundle(
     val pointTransactions: List<PointTransaction> = emptyList(),
     val pointAdjustments: List<PointAdjustment> = emptyList(),
     val joinRequests: List<WorkspaceJoinRequest> = emptyList(),
-    val scheduledTasks: List<ScheduledTaskItem> = emptyList()
+    val scheduledTasks: List<ScheduledTaskItem> = emptyList(),
+    val sharedFiles: List<WorkspaceSharedFile> = emptyList()
 ) {
     val analytics: TeamAnalyticsSnapshot
         get() = AnalyticsCalculator.computeTeamAnalytics(members, tasks)
@@ -138,6 +144,9 @@ class TeamFlowViewModel(
     private val _submittedTasksQueue = MutableStateFlow<Map<String, List<TaskSubmission>>>(emptyMap())
     val submittedTasksQueue: StateFlow<Map<String, List<TaskSubmission>>> = _submittedTasksQueue.asStateFlow()
 
+    private val _workPreviewsState = MutableStateFlow<UiState<List<WorkPreviewItem>>>(UiState.Loading)
+    val workPreviewsState: StateFlow<UiState<List<WorkPreviewItem>>> = _workPreviewsState.asStateFlow()
+
     private val _isInitializingWorkspace = MutableStateFlow(true)
 
     fun syncProfileOnSignIn(user: FirebaseUser) {
@@ -170,6 +179,8 @@ class TeamFlowViewModel(
             }
         }
     }
+
+    private val seenAttemptedKeys = mutableSetOf<String>()
 
     val userProfileState: StateFlow<UiState<UserProfile?>> = teamRepository.observeUserProfile(currentUserId)
         .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
@@ -289,8 +300,12 @@ class TeamFlowViewModel(
                 } else {
                     flowOf(emptyList())
                 }
+                val sharedFilesFlow = teamRepository.observeSharedFiles(team.id, currentUserId)
+                    .recoverSharedFilesPermissionDenied { err ->
+                        Log.w(TAG, "Shared files unavailable due to permissions; continuing with empty list", err)
+                    }
 
-                combine(baseFlow, secondaryFlow, tertiaryFlow, scheduledTasksFlow) { part, sec, enh, scheduledTasks ->
+                combine(baseFlow, secondaryFlow, tertiaryFlow, scheduledTasksFlow, sharedFilesFlow) { part, sec, enh, scheduledTasks, sharedFiles ->
                     UiState.Success(
                         WorkspaceDataBundle(
                             team = team,
@@ -310,7 +325,8 @@ class TeamFlowViewModel(
                             pointTransactions = enh.pointTransactions,
                             pointAdjustments = enh.pointAdjustments,
                             joinRequests = enh.joinRequests,
-                            scheduledTasks = scheduledTasks
+                            scheduledTasks = scheduledTasks,
+                            sharedFiles = sharedFiles
                         )
                     ) as UiState<WorkspaceDataBundle?>
                 }.catch { error ->
@@ -370,6 +386,44 @@ class TeamFlowViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    init {
+        viewModelScope.launch {
+            teamsState.collect { ui ->
+                when (ui) {
+                    is UiState.Success -> {
+                        val teams = ui.data
+                        if (teams.isEmpty()) {
+                            _workPreviewsState.value = UiState.Success(emptyList())
+                        } else {
+                            refreshWorkPreviews(teams)
+                        }
+                    }
+                    is UiState.Error -> _workPreviewsState.value = UiState.Error(ui.message)
+                    is UiState.Loading -> Unit
+                }
+            }
+        }
+    }
+
+    fun refreshWorkPreviews(teamsOverride: List<Team>? = null) {
+        val teams = teamsOverride ?: (teamsState.value as? UiState.Success)?.data ?: emptyList()
+        if (teams.isEmpty()) {
+            _workPreviewsState.value = UiState.Success(emptyList())
+            return
+        }
+        viewModelScope.launch {
+            if (_workPreviewsState.value !is UiState.Success) {
+                _workPreviewsState.value = UiState.Loading
+            }
+            taskRepository.fetchWorkspaceWorkPreviews(teams, currentUserId)
+                .onSuccess { items -> _workPreviewsState.value = UiState.Success(items) }
+                .onFailure { err ->
+                    val root = unwrapFirestoreError(err)
+                    _workPreviewsState.value = UiState.Error(root.localizedMessage ?: "Failed to load work previews")
+                }
+        }
+    }
 
     private fun resolveCachedTeam(teamId: String): Team? {
         val current = activeTeam.value
@@ -651,9 +705,10 @@ class TeamFlowViewModel(
         )
     }
 
-    private inline fun runMutation(
+    private inline fun <T> runMutation(
         successMessage: String? = null,
-        crossinline block: suspend () -> Result<*>
+        noinline onResult: ((Result<T>) -> Unit)? = null,
+        crossinline block: suspend () -> Result<T>
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -666,10 +721,16 @@ class TeamFlowViewModel(
             }.onFailure { err ->
                 _feedback.value = BannerFeedback(err.localizedMessage ?: "Operation failed", isError = true)
             }
+            onResult?.invoke(result)
         }
     }
 
-    fun createWorkspace(name: String, description: String?, weeklyTargetHours: Long) {
+    fun createWorkspace(
+        name: String,
+        description: String?,
+        weeklyTargetHours: Long,
+        workspaceType: WorkspaceType = WorkspaceType.CLASS
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             val res = teamRepository.createWorkspace(
@@ -678,7 +739,8 @@ class TeamFlowViewModel(
                 weeklyTargetHours = weeklyTargetHours,
                 creatorName = currentActorName(),
                 creatorEmail = currentUserEmail,
-                creatorPhotoUrl = currentUserPhotoUrl
+                creatorPhotoUrl = currentUserPhotoUrl,
+                workspaceType = workspaceType
             )
             _isBusy.value = false
             res.onSuccess { id ->
@@ -687,6 +749,27 @@ class TeamFlowViewModel(
             }.onFailure { err ->
                 _feedback.value = BannerFeedback(err.localizedMessage ?: "Failed to create workspace", isError = true)
             }
+        }
+    }
+
+    fun uploadSharedFile(team: Team, attachment: PreparedAttachment, description: String? = null) {
+        runMutation("Uploaded ${attachment.fileName} to Shared Files") {
+            teamRepository.uploadSharedFile(
+                team = team,
+                prepared = attachment,
+                description = description,
+                uploaderName = currentActorName()
+            )
+        }
+    }
+
+    fun deleteSharedFile(team: Team, file: WorkspaceSharedFile) {
+        runMutation("Removed ${file.fileName}") {
+            teamRepository.deleteSharedFile(
+                team = team,
+                file = file,
+                actorName = currentActorName()
+            )
         }
     }
 
@@ -854,7 +937,7 @@ class TeamFlowViewModel(
     }
 
     fun permanentlyDeleteMember(team: Team, member: TeamMember) {
-        runMutation("${member.displayName} permanently deleted from workspace") {
+        runMutation("Successfully Removed Member") {
             teamRepository.permanentlyDeleteTeamMember(team, member, currentActorName())
         }
     }
@@ -904,7 +987,8 @@ class TeamFlowViewModel(
         description: String?,
         timezone: String,
         weeklyTargetHours: Long,
-        allowSelfRevision: Boolean
+        allowSelfRevision: Boolean,
+        workspaceType: WorkspaceType = team.parsedWorkspaceType
     ) {
         runMutation("Workspace settings updated") {
             teamRepository.updateTeamSettings(
@@ -914,8 +998,33 @@ class TeamFlowViewModel(
                 timezone = timezone,
                 weeklyTargetHours = weeklyTargetHours,
                 allowSelfRevision = allowSelfRevision,
-                actorName = currentActorName()
+                actorName = currentActorName(),
+                workspaceType = workspaceType
             )
+        }
+    }
+
+    fun deleteWorkspace(team: Team) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = teamRepository.deleteWorkspace(team = team, actorName = currentActorName())
+            res.onSuccess { nextTeamId ->
+                workspacePreferences.saveAppDownloadUrl(team.id, null)
+                taskRepository.clearCachedTasksForTeam(team.id)
+                workspacePreferences.saveActiveTeamId(currentUserId, nextTeamId)
+                _selectedTeamId.value = nextTeamId
+                _selectedTaskId.value = null
+                _selectedDailyUpdateId.value = null
+                _submittedTasksQueue.value = emptyMap()
+                _isBusy.value = false
+                _feedback.value = BannerFeedback("Workspace \"${team.name}\" deleted")
+            }.onFailure { err ->
+                _isBusy.value = false
+                _feedback.value = BannerFeedback(
+                    err.localizedMessage ?: "Failed to delete workspace",
+                    isError = true
+                )
+            }
         }
     }
 
@@ -932,9 +1041,13 @@ class TeamFlowViewModel(
         dueDate: String,
         dueTime: String,
         estimatedHours: Double,
-        pendingDescriptionImageUris: List<Uri> = emptyList()
+        maxPointsOverride: Double? = null,
+        pendingDescriptionImageUris: List<Uri> = emptyList(),
+        pendingReferenceFiles: List<PreparedAttachment> = emptyList(),
+        startTime: String = IstTime.nowTime(),
+        onResult: ((Result<String>) -> Unit)? = null
     ) {
-        runMutation("Task \"$title\" assigned") {
+        runMutation("Task created successfully!", onResult = onResult) {
             taskRepository.createTask(
                 team = team,
                 title = title,
@@ -949,7 +1062,10 @@ class TeamFlowViewModel(
                 dueTime = dueTime,
                 estimatedHours = estimatedHours,
                 createdByName = currentActorName(),
-                pendingDescriptionImageUris = pendingDescriptionImageUris
+                maxPointsOverride = maxPointsOverride,
+                pendingDescriptionImageUris = pendingDescriptionImageUris,
+                pendingReferenceFiles = pendingReferenceFiles,
+                startTime = startTime
             )
         }
     }
@@ -967,10 +1083,14 @@ class TeamFlowViewModel(
         dueDate: String,
         dueTime: String,
         estimatedHours: Double,
+        maxPointsOverride: Double? = null,
         existingDescriptionImageUrls: List<String> = task.descriptionImageUrls,
-        pendingDescriptionImageUris: List<Uri> = emptyList()
+        pendingDescriptionImageUris: List<Uri> = emptyList(),
+        pendingReferenceFiles: List<PreparedAttachment> = emptyList(),
+        startTime: String = task.startTime ?: IstTime.nowTime(),
+        onResult: ((Result<Unit>) -> Unit)? = null
     ) {
-        runMutation("Task updated") {
+        runMutation("Task updated", onResult = onResult) {
             taskRepository.updateTaskByAdmin(
                 task = task,
                 title = title,
@@ -986,8 +1106,11 @@ class TeamFlowViewModel(
                 estimatedHours = estimatedHours,
                 actorName = currentActorName(),
                 team = resolveCachedTeam(task.teamId),
+                maxPointsOverride = maxPointsOverride,
                 existingDescriptionImageUrls = existingDescriptionImageUrls,
-                pendingDescriptionImageUris = pendingDescriptionImageUris
+                pendingDescriptionImageUris = pendingDescriptionImageUris,
+                pendingReferenceFiles = pendingReferenceFiles,
+                startTime = startTime
             )
         }
     }
@@ -1033,6 +1156,18 @@ class TeamFlowViewModel(
         }
     }
 
+    fun markTaskSeenIfAssignee(task: TaskItem, isAdmin: Boolean) {
+        val uid = currentUserId
+        if (isAdmin || uid.isBlank() || uid !in task.assigneeUids) return
+        val key = "${task.teamId}:${task.id}:$uid"
+        if (!seenAttemptedKeys.add(key)) return
+        viewModelScope.launch {
+            taskRepository.markTaskSeen(task).onFailure {
+                seenAttemptedKeys.remove(key)
+            }
+        }
+    }
+
     fun submitTaskWork(
         task: TaskItem,
         nextRevisionNumber: Long,
@@ -1043,9 +1178,11 @@ class TeamFlowViewModel(
         blockers: String?,
         nextAction: String?,
         hoursSpent: Double,
-        attachment: PreparedAttachment? = null
+        attachment: PreparedAttachment? = null,
+        attachments: List<PreparedAttachment> = emptyList(),
+        onResult: ((Result<String>) -> Unit)? = null
     ) {
-        runMutation("Work submitted for admin review") {
+        runMutation("Work submitted for admin review", onResult = onResult) {
             val res = taskRepository.submitTaskWork(
                 task = task,
                 memberName = currentActorName(),
@@ -1059,20 +1196,25 @@ class TeamFlowViewModel(
                 hoursSpent = hoursSpent
             )
             res.onSuccess { subId ->
-                if (attachment != null) {
+                val allAttachments = (listOfNotNull(attachment) + attachments)
+                    .distinctBy { it.fileName to it.sizeBytes }
+                for (att in allAttachments) {
                     taskRepository.addAttachment(
                         task = task,
                         uploaderName = currentActorName(),
-                        fileName = attachment.fileName,
-                        mimeType = attachment.mimeType,
-                        sizeBytes = attachment.sizeBytes,
-                        previewBase64 = attachment.previewBase64,
-                        submissionId = subId
+                        fileName = att.fileName,
+                        mimeType = att.mimeType,
+                        sizeBytes = att.sizeBytes,
+                        previewBase64 = att.previewBase64,
+                        submissionId = subId,
+                        localFile = att.localFile,
+                        isReferenceDoc = false
                     )
                 }
                 activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->
                     loadTaskEvidence(team, task.id)
                 }
+                refreshWorkPreviews()
             }
             res
         }
@@ -1084,9 +1226,10 @@ class TeamFlowViewModel(
         decision: SubmissionReviewStatus,
         feedback: String,
         manualAdjustedPoints: Double? = null,
-        adjustmentReason: String? = null
+        adjustmentReason: String? = null,
+        onResult: ((Result<Unit>) -> Unit)? = null
     ) {
-        runMutation("Submission marked ${decision.label}") {
+        runMutation("Submission marked ${decision.label}", onResult = onResult) {
             taskRepository.reviewSubmission(
                 task = task,
                 submission = submission,
@@ -1101,6 +1244,31 @@ class TeamFlowViewModel(
                     activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->
                         loadTaskEvidence(team, task.id)
                     }
+                    refreshWorkPreviews()
+                }
+            }
+        }
+    }
+
+    fun saveSubmissionObtainedMarks(
+        task: TaskItem,
+        submission: TaskSubmission,
+        obtainedMarks: Double,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        runMutation("Marks saved (pending approval)", onResult = onResult) {
+            taskRepository.saveSubmissionObtainedMarks(
+                task = task,
+                submission = submission,
+                obtainedMarks = obtainedMarks,
+                actorName = currentActorName(),
+                team = resolveCachedTeam(task.teamId)
+            ).also { res ->
+                res.onSuccess {
+                    activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->
+                        loadTaskEvidence(team, task.id)
+                    }
+                    refreshWorkPreviews()
                 }
             }
         }
@@ -1125,6 +1293,24 @@ class TeamFlowViewModel(
         }
     }
 
+    fun adjustLeaderboardMemberPoints(
+        team: Team,
+        member: TeamMember,
+        deltaPoints: Double,
+        reason: String
+    ) {
+        val sign = if (deltaPoints >= 0.0) "+" else ""
+        runMutation("Leaderboard points ($sign$deltaPoints) updated for ${member.displayName}") {
+            taskRepository.adjustLeaderboardMemberPoints(
+                team = team,
+                member = member,
+                deltaPoints = deltaPoints,
+                reason = reason,
+                actorName = currentActorName()
+            )
+        }
+    }
+
     fun archiveTask(task: TaskItem, archived: Boolean) {
         runMutation(if (archived) "Task archived" else "Task restored") {
             taskRepository.archiveTask(task, archived, currentActorName(), resolveCachedTeam(task.teamId))
@@ -1143,8 +1329,14 @@ class TeamFlowViewModel(
         }
     }
 
-    fun createScheduledTask(scheduledTask: ScheduledTaskItem) {
-        runMutation("Task scheduled for ${scheduledTask.scheduledPublishDate} ${scheduledTask.scheduledPublishTime} IST") {
+    fun createScheduledTask(
+        scheduledTask: ScheduledTaskItem,
+        onResult: ((Result<String>) -> Unit)? = null
+    ) {
+        runMutation(
+            "Task scheduled for ${scheduledTask.scheduledPublishDate} ${scheduledTask.scheduledPublishTime} IST",
+            onResult = onResult
+        ) {
             taskRepository.createScheduledTask(scheduledTask)
         }
     }
@@ -1199,7 +1391,11 @@ class TeamFlowViewModel(
         }
     }
 
-    fun uploadTaskAttachment(task: TaskItem, attachment: PreparedAttachment) {
+    fun uploadTaskAttachment(
+        task: TaskItem,
+        attachment: PreparedAttachment,
+        isReferenceDoc: Boolean = false
+    ) {
         runMutation("Attached ${attachment.fileName}") {
             taskRepository.addAttachment(
                 task = task,
@@ -1207,7 +1403,9 @@ class TeamFlowViewModel(
                 fileName = attachment.fileName,
                 mimeType = attachment.mimeType,
                 sizeBytes = attachment.sizeBytes,
-                previewBase64 = attachment.previewBase64
+                previewBase64 = attachment.previewBase64,
+                localFile = attachment.localFile,
+                isReferenceDoc = isReferenceDoc
             ).also { res ->
                 res.onSuccess {
                     activeTeam.value?.takeIf { it.id == task.teamId }?.let { team ->
@@ -1258,7 +1456,8 @@ class TeamFlowViewModel(
         blockers: String?,
         tomorrowPlan: String?,
         hoursWorked: Double,
-        attachmentName: String? = null
+        attachmentName: String? = null,
+        attachment: PreparedAttachment? = null
     ) {
         runMutation(if (existingUpdate == null) "Daily update submitted" else "Daily update revised") {
             taskRepository.submitOrReviseDailyUpdate(
@@ -1273,7 +1472,26 @@ class TeamFlowViewModel(
                 blockers = blockers,
                 tomorrowPlan = tomorrowPlan,
                 hoursWorked = hoursWorked,
-                attachmentName = attachmentName
+                attachmentName = attachmentName,
+                attachment = attachment
+            )
+        }
+    }
+
+    fun reviewDailyUpdate(
+        team: Team,
+        update: DailyUpdate,
+        decision: DailyUpdateApprovalStatus,
+        feedback: String
+    ) {
+        val label = if (decision == DailyUpdateApprovalStatus.APPROVED) "approved" else "marked for revision"
+        runMutation("Daily update $label") {
+            taskRepository.reviewDailyUpdate(
+                team = team,
+                update = update,
+                decision = decision,
+                feedback = feedback,
+                reviewerName = currentActorName()
             )
         }
     }

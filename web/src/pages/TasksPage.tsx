@@ -19,16 +19,26 @@ import {
   parseTaskStatus,
   type ScheduleStatus,
   type ScheduledTask,
+  type TaskAssignment,
   type TaskItem,
   type TaskStatus,
   type TeamMember,
 } from '../types/models';
-import { effectiveMaxPoints, formatPoints } from '../utils/analyticsAndPoints';
+import {
+  effectiveMaxPoints,
+  effectiveSeenStatus,
+  effectiveTaskPriority,
+  formatPoints,
+  isTaskAccessWindowLockedForMember,
+  summarizeTaskSeen,
+} from '../utils/analyticsAndPoints';
 import { formatMillisIst, isTaskOverdue } from '../utils/istTime';
 import {
   OverlappingAvatarGroup,
   PillBadge,
   TaskPriorityBadge,
+  TaskSeenStatusBadge,
+  TaskSeenSummaryBadge,
   TaskStatusBadge,
 } from '../components/Badges';
 import { RescheduleTaskModal } from '../components/TaskModals';
@@ -36,6 +46,7 @@ import { RescheduleTaskModal } from '../components/TaskModals';
 interface TasksPageProps {
   tasks: TaskItem[];
   scheduledTasks?: ScheduledTask[];
+  storedAssignments?: TaskAssignment[];
   members: TeamMember[];
   uid: string;
   isPrivileged: boolean;
@@ -97,6 +108,7 @@ function describeTargetAudience(sched: ScheduledTask): string {
 export const TasksPage: React.FC<TasksPageProps> = ({
   tasks,
   scheduledTasks = [],
+  storedAssignments = [],
   members,
   uid,
   isPrivileged,
@@ -306,7 +318,6 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                           {sched.category}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <TaskPriorityBadge priority={sched.priority} />
                           <PillBadge
                             label={SCHEDULE_STATUS_LABELS[sched.status] || sched.status}
                             bgClass={st.bg}
@@ -445,6 +456,15 @@ export const TasksPage: React.FC<TasksPageProps> = ({
           {filtered.map((task) => {
             const overdue = isTaskOverdue(task);
             const maxPts = effectiveMaxPoints(task);
+            const seenSummary = isPrivileged
+              ? summarizeTaskSeen(task, storedAssignments, members)
+              : null;
+            const myAssignment = !isPrivileged
+              ? storedAssignments.find((a) => a.taskId === task.id && a.memberUid === uid)
+              : undefined;
+            const mySeenStatus = myAssignment ? effectiveSeenStatus(myAssignment) : 'NOT_SEEN';
+            const priorityInfo = effectiveTaskPriority(task);
+            const accessExpired = isTaskAccessWindowLockedForMember(task, myAssignment, isPrivileged);
             return (
               <button
                 key={task.id}
@@ -457,11 +477,23 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#777777]">
                       {task.category}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      <TaskPriorityBadge
+                        priority={priorityInfo.effectivePriority}
+                        escalated={priorityInfo.escalated}
+                        reason={priorityInfo.escalationReason}
+                      />
+                      {seenSummary ? (
+                        <TaskSeenSummaryBadge summary={seenSummary} />
+                      ) : (
+                        <TaskSeenStatusBadge status={mySeenStatus} />
+                      )}
+                      {accessExpired && (
+                        <PillBadge label="Access Expired" bgClass="bg-[#FEF3C7]" textClass="text-[#B45309]" />
+                      )}
                       {overdue && (
                         <PillBadge label="Overdue" bgClass="bg-[#FEE2E2]" textClass="text-[#B91C1C]" />
                       )}
-                      <TaskPriorityBadge priority={task.priority} />
                     </div>
                   </div>
 

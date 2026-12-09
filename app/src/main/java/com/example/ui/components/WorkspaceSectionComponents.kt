@@ -30,20 +30,17 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,11 +49,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +83,6 @@ import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
 import com.example.util.InviteTokenHelper
 import com.example.util.IstTime
-import com.example.util.JoinRequestsCsvExporter
 import com.example.util.PointsCalculator
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -288,94 +279,6 @@ fun ShareableWorkspaceInviteCard(
                     Spacer(Modifier.width(8.dp))
                     Text("Generate Invitation Link", fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-fun JoinRequestsExportSectionCard(
-    sortedJoinRequests: List<WorkspaceJoinRequest>,
-    onOpenExportDialog: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        shape = TeamFlowCardShape,
-        colors = CardDefaults.cardColors(containerColor = PureWhite),
-        border = BorderStroke(1.dp, SoftBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = modifier
-            .widthIn(max = 820.dp)
-            .fillMaxWidth()
-            .testTag("join_requests_export_card")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SoftLavender),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.TableChart,
-                        contentDescription = null,
-                        tint = SoftLavenderText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Export Join Requests Report",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = PrimaryBlack
-                    )
-                    Text(
-                        text = if (sortedJoinRequests.isEmpty()) {
-                            "No pending, accepted, or rejected requests to export"
-                        } else {
-                            "Pending (${sortedJoinRequests.count { it.parsedStatus == JoinRequestStatus.PENDING }}), Accepted (${sortedJoinRequests.count { it.parsedStatus == JoinRequestStatus.ACCEPTED }}), Rejected (${sortedJoinRequests.count { it.parsedStatus == JoinRequestStatus.REJECTED }})"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SecondaryText
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Button(
-                onClick = onOpenExportDialog,
-                enabled = sortedJoinRequests.isNotEmpty(),
-                shape = TeamFlowButtonShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryBlack,
-                    contentColor = PureWhite
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("export_join_requests_csv_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.FileDownload,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Export CSV",
-                    fontWeight = FontWeight.SemiBold
-                )
             }
         }
     }
@@ -937,195 +840,6 @@ fun LegacyInvitationHistoryCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun JoinRequestsExportCsvDialog(
-    workspaceName: String,
-    sortedJoinRequests: List<WorkspaceJoinRequest>,
-    filteredJoinRequests: List<WorkspaceJoinRequest>,
-    joinRequestStatusFilter: JoinRequestStatus?,
-    onDismiss: () -> Unit,
-    onSaveCsvRequested: (csvContent: String, fileName: String) -> Unit,
-    onNotifyMessage: (String) -> Unit
-) {
-    val context = LocalContext.current
-    var includeAllStatusesInExport by rememberSaveable(workspaceName) { mutableStateOf(true) }
-    val requestsToExport = if (joinRequestStatusFilter != null && !includeAllStatusesInExport) {
-        filteredJoinRequests
-    } else {
-        sortedJoinRequests
-    }
-    val exportFileName = remember(workspaceName) {
-        JoinRequestsCsvExporter.buildDefaultFileName(workspaceName)
-    }
-    val pendingExportCount = requestsToExport.count { it.parsedStatus == JoinRequestStatus.PENDING }
-    val acceptedExportCount = requestsToExport.count { it.parsedStatus == JoinRequestStatus.ACCEPTED }
-    val rejectedExportCount = requestsToExport.count { it.parsedStatus == JoinRequestStatus.REJECTED }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = PureWhite,
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.testTag("export_join_requests_csv_dialog"),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Outlined.TableChart, contentDescription = null, tint = PrimaryBlack)
-                Text(
-                    text = "Export Join Requests CSV",
-                    fontWeight = FontWeight.Bold,
-                    color = PrimaryBlack
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Export ${requestsToExport.size} join request(s) for $workspaceName as a CSV file for reporting.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SecondaryText
-                )
-
-                if (joinRequestStatusFilter != null) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = includeAllStatusesInExport,
-                            onClick = { includeAllStatusesInExport = true },
-                            label = { Text("All Statuses (${sortedJoinRequests.size})") },
-                            modifier = Modifier.testTag("export_scope_all_chip")
-                        )
-                        FilterChip(
-                            selected = !includeAllStatusesInExport,
-                            onClick = { includeAllStatusesInExport = false },
-                            label = { Text("${joinRequestStatusFilter.label} Only (${filteredJoinRequests.size})") },
-                            modifier = Modifier.testTag("export_scope_filtered_chip")
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PillBadge(
-                        text = "Pending: $pendingExportCount",
-                        containerColor = SoftOrangeContainer,
-                        contentColor = SoftOrangeText
-                    )
-                    PillBadge(
-                        text = "Accepted: $acceptedExportCount",
-                        containerColor = SoftGreenContainer,
-                        contentColor = SoftGreenText
-                    )
-                    PillBadge(
-                        text = "Rejected: $rejectedExportCount",
-                        containerColor = SoftRedContainer,
-                        contentColor = SoftRedText
-                    )
-                }
-
-                Surface(
-                    color = SoftBackground,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, SoftBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "File Name",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = PrimaryBlack
-                        )
-                        Text(
-                            text = exportFileName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SecondaryText
-                        )
-                        Text(
-                            text = "Columns: Request ID, Workspace, Name, Email, Status, Submitted At, Reviewing Admin, Reviewed At, Note",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SoftLavenderText
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val res = JoinRequestsCsvExporter.createAndShareCsv(
-                            context = context,
-                            workspaceName = workspaceName,
-                            requests = requestsToExport
-                        )
-                        onDismiss()
-                        if (res.isSuccess) {
-                            onNotifyMessage("Prepared CSV report (${requestsToExport.size} requests)")
-                        } else {
-                            onNotifyMessage(
-                                res.exceptionOrNull()?.localizedMessage ?: "Failed to share CSV report"
-                            )
-                        }
-                    },
-                    enabled = requestsToExport.isNotEmpty(),
-                    shape = TeamFlowButtonShape,
-                    border = BorderStroke(1.dp, SoftBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PrimaryBlack),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("share_join_requests_csv_button")
-                ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share CSV")
-                }
-
-                Button(
-                    onClick = {
-                        val csv = JoinRequestsCsvExporter.buildCsvContent(
-                            requests = requestsToExport,
-                            defaultWorkspaceName = workspaceName
-                        )
-                        onDismiss()
-                        onSaveCsvRequested(csv, exportFileName)
-                    },
-                    enabled = requestsToExport.isNotEmpty(),
-                    shape = TeamFlowButtonShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryBlack,
-                        contentColor = PureWhite
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("save_join_requests_csv_device_button")
-                ) {
-                    Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save CSV")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("cancel_csv_export_dialog_button")
-            ) {
-                Text("Cancel", color = SecondaryText)
-            }
-        }
-    )
-}
-
 @Composable
 fun InspectMemberPortfolioDialog(
     member: TeamMember,
@@ -1152,11 +866,25 @@ fun InspectMemberPortfolioDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = SecondaryText
                 )
-                member.jobTitle?.let { Text("Title: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack) }
-                member.bio?.let { Text("Bio: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack) }
-                if (member.skills.isNotEmpty()) {
+                member.jobTitle?.takeIf { it.isNotBlank() }?.let {
+                    Text("Department: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack)
+                }
+                val memberYear = com.example.util.ProfileFieldHelper.extractYearFromSkills(member.skills)
+                if (memberYear.isNotBlank()) {
                     Text(
-                        "Skills: ${member.skills.joinToString()}",
+                        "Year: $memberYear",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLavenderText,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                member.bio?.let { Text("Bio: $it", style = MaterialTheme.typography.bodySmall, color = PrimaryBlack) }
+                val legacyTags = member.skills.filter {
+                    it.isNotBlank() && !com.example.util.ProfileFieldHelper.isYearValue(it)
+                }
+                if (legacyTags.isNotEmpty()) {
+                    Text(
+                        "Tags: ${legacyTags.joinToString()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = SoftLavenderText,
                         fontWeight = FontWeight.Medium

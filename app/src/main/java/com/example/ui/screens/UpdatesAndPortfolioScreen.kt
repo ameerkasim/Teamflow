@@ -26,11 +26,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditCalendar
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WorkHistory
 import androidx.compose.material3.AlertDialog
@@ -40,10 +43,15 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -63,17 +71,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AccountStatus
 import com.example.data.model.DailyUpdate
+import com.example.data.model.DailyUpdateApprovalStatus
 import com.example.data.model.DailyUpdateRevision
+import com.example.data.model.MemberRole
 import com.example.data.model.TaskStatus
 import com.example.data.model.TeamMember
+import com.example.ui.components.AttachmentPreviewDialog
+import com.example.ui.components.DailyUpdateApprovalBadge
 import com.example.ui.components.DailyUpdateDialog
+import com.example.ui.components.DailyUpdateReviewDialog
+import com.example.ui.components.DailyUpdateTimelinessBadge
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MemberAvatarBadge
 import com.example.ui.components.PastelHeroBrush
 import com.example.ui.components.PillBadge
+import com.example.ui.components.PreviewableFile
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.TaskPriorityBadge
 import com.example.ui.components.TaskStatusBadge
 import com.example.ui.components.TeamFlowButtonShape
 import com.example.ui.components.TeamFlowCardShape
@@ -85,6 +100,7 @@ import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SecondaryText
 import com.example.ui.theme.SoftBackground
 import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SoftBlueText
 import com.example.ui.theme.SoftBorder
 import com.example.ui.theme.SoftGreenContainer
 import com.example.ui.theme.SoftGreenText
@@ -96,8 +112,11 @@ import com.example.ui.theme.SoftPeach
 import com.example.ui.theme.SoftRedContainer
 import com.example.ui.theme.SoftRedText
 import com.example.ui.viewmodel.WorkspaceDataBundle
+import com.example.util.AttachmentHelper
 import com.example.util.IstTime
+import com.example.util.PreparedAttachment
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DailyUpdatesScreen(
     bundle: WorkspaceDataBundle,
@@ -115,7 +134,22 @@ fun DailyUpdatesScreen(
         tomorrowPlan: String?,
         hoursWorked: Double,
         attachmentName: String?
-    ) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onSubmitOrReviseWithAttachment: ((
+        existing: DailyUpdate?,
+        date: String,
+        completedToday: String,
+        workInProgress: String?,
+        pendingTasks: String?,
+        challenges: String?,
+        blockers: String?,
+        tomorrowPlan: String?,
+        hoursWorked: Double,
+        attachmentName: String?,
+        attachment: PreparedAttachment?
+    ) -> Unit)? = null,
+    onReviewDailyUpdate: (DailyUpdate, DailyUpdateApprovalStatus, String) -> Unit = { _, _, _ -> },
+    onShowMessage: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val today = remember { IstTime.todayDate() }
     val sevenDaysAgo = remember { IstTime.daysAgoDate(7) }
@@ -126,9 +160,30 @@ fun DailyUpdatesScreen(
     var showEditorFor by remember { mutableStateOf<DailyUpdate?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var inspectingRevisionsFor by remember { mutableStateOf<DailyUpdate?>(null) }
+    var reviewingUpdateFor by remember { mutableStateOf<DailyUpdate?>(null) }
+    var previewFile by remember { mutableStateOf<PreviewableFile?>(null) }
 
     val myTodayUpdate = remember(bundle.dailyUpdates, currentUserId, today) {
         bundle.dailyUpdates.firstOrNull { it.memberUid == currentUserId && it.date == today }
+    }
+
+    val activeMembers = remember(bundle.members) {
+        bundle.members.filter { it.parsedRole == MemberRole.MEMBER && it.parsedStatus == AccountStatus.ACTIVE }
+    }
+    val todayUpdates = remember(bundle.dailyUpdates, today) {
+        bundle.dailyUpdates.filter { it.date == today }
+    }
+    val submittedMemberUidsToday = remember(todayUpdates) {
+        todayUpdates.map { it.memberUid }.toSet()
+    }
+    val onTimeTodayCount = remember(todayUpdates) {
+        todayUpdates.count { IstTime.computeDailyUpdateTimeliness(it) == IstTime.DailyUpdateTimeliness.SUBMITTED_ON_TIME }
+    }
+    val lateTodayCount = remember(todayUpdates) {
+        todayUpdates.count { IstTime.computeDailyUpdateTimeliness(it) == IstTime.DailyUpdateTimeliness.SUBMITTED_LATE }
+    }
+    val notSubmittedMembersToday = remember(activeMembers, submittedMemberUidsToday) {
+        activeMembers.filter { it.uid !in submittedMemberUidsToday }
     }
 
     val filteredUpdates = remember(bundle.dailyUpdates, dateFilter, selectedMemberUid, today, sevenDaysAgo) {
@@ -293,6 +348,46 @@ fun DailyUpdatesScreen(
             }
         }
 
+        if (bundle.isAdmin || activeMembers.isNotEmpty()) {
+            item {
+                Card(
+                    shape = TeamFlowCardShape,
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .widthIn(max = 820.dp)
+                        .fillMaxWidth()
+                        .testTag("daily_update_deadline_tracker_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Today's 4:00 PM IST Cutoff Tracker",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryBlack
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PillBadge("Submitted ${todayUpdates.size}", SoftBlueContainer, SoftBlueText)
+                            PillBadge("On Time $onTimeTodayCount", SoftGreenContainer, SoftGreenText)
+                            PillBadge("Late $lateTodayCount", SoftOrangeContainer, SoftOrangeText)
+                            PillBadge("Missing ${notSubmittedMembersToday.size}", SoftRedContainer, SoftRedText)
+                        }
+                        if (bundle.isAdmin && notSubmittedMembersToday.isNotEmpty()) {
+                            Text(
+                                "Pending today: ${notSubmittedMembersToday.joinToString { it.displayName }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SoftRedText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (filteredUpdates.isEmpty()) {
             item {
                 TeamFlowEmptyState(
@@ -307,8 +402,18 @@ fun DailyUpdatesScreen(
             items(filteredUpdates, key = { it.id }) { update ->
                 DailyUpdateCard(
                     update = update,
+                    isAdmin = bundle.isAdmin,
                     canRevise = update.memberUid == currentUserId && bundle.team.allowSelfRevision,
                     onRevise = { showEditorFor = update },
+                    onReview = { reviewingUpdateFor = update },
+                    onPreviewAttachment = {
+                        previewFile = PreviewableFile(
+                            fileName = update.attachmentName ?: "daily_update_attachment",
+                            mimeType = update.attachmentMimeType ?: "application/octet-stream",
+                            sizeBytes = update.attachmentSizeBytes ?: 0L,
+                            downloadUrl = update.attachmentUrl
+                        )
+                    },
                     onViewHistory = {
                         inspectingRevisionsFor = update
                         onLoadRevisions(update.id)
@@ -327,7 +432,15 @@ fun DailyUpdatesScreen(
             onSave = { date, completed, wip, pending, challenges, blockers, tomorrow, hours, attach ->
                 onSubmitOrRevise(null, date, completed, wip, pending, challenges, blockers, tomorrow, hours, attach)
                 showCreateDialog = false
-            }
+            },
+            onSaveWithAttachment = if (onSubmitOrReviseWithAttachment != null) {
+                { date, completed, wip, pending, challenges, blockers, tomorrow, hours, attachName, prep ->
+                    onSubmitOrReviseWithAttachment(
+                        null, date, completed, wip, pending, challenges, blockers, tomorrow, hours, attachName, prep
+                    )
+                    showCreateDialog = false
+                }
+            } else null
         )
     }
 
@@ -339,7 +452,34 @@ fun DailyUpdatesScreen(
             onSave = { date, completed, wip, pending, challenges, blockers, tomorrow, hours, attach ->
                 onSubmitOrRevise(existing, date, completed, wip, pending, challenges, blockers, tomorrow, hours, attach)
                 showEditorFor = null
+            },
+            onSaveWithAttachment = if (onSubmitOrReviseWithAttachment != null) {
+                { date, completed, wip, pending, challenges, blockers, tomorrow, hours, attachName, prep ->
+                    onSubmitOrReviseWithAttachment(
+                        existing, date, completed, wip, pending, challenges, blockers, tomorrow, hours, attachName, prep
+                    )
+                    showEditorFor = null
+                }
+            } else null
+        )
+    }
+
+    reviewingUpdateFor?.let { target ->
+        DailyUpdateReviewDialog(
+            update = target,
+            onDismiss = { reviewingUpdateFor = null },
+            onConfirm = { decision, feedback ->
+                onReviewDailyUpdate(target, decision, feedback)
+                reviewingUpdateFor = null
             }
+        )
+    }
+
+    previewFile?.let { file ->
+        AttachmentPreviewDialog(
+            file = file,
+            onDismiss = { previewFile = null },
+            onShowMessage = onShowMessage
         )
     }
 
@@ -425,14 +565,21 @@ fun DailyUpdatesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DailyUpdateCard(
     update: DailyUpdate,
+    isAdmin: Boolean,
     canRevise: Boolean,
     onRevise: () -> Unit,
+    onReview: () -> Unit,
+    onPreviewAttachment: () -> Unit,
     onViewHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val timeliness = remember(update) { IstTime.computeDailyUpdateTimeliness(update) }
+    val approvalStatus = update.parsedApprovalStatus
+
     Card(
         shape = TeamFlowCardShape,
         colors = CardDefaults.cardColors(containerColor = PureWhite),
@@ -485,6 +632,14 @@ private fun DailyUpdateCard(
                 }
             }
 
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DailyUpdateTimelinessBadge(timeliness)
+                DailyUpdateApprovalBadge(approvalStatus)
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "Completed Today",
@@ -529,6 +684,76 @@ private fun DailyUpdateCard(
                 )
             }
 
+            if (!update.attachmentUrl.isNullOrBlank() || !update.attachmentName.isNullOrBlank()) {
+                Surface(
+                    color = SoftBackground,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SoftBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp), tint = SecondaryText)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    update.attachmentName ?: "Attached file",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                update.attachmentSizeBytes?.let { sz ->
+                                    Text(AttachmentHelper.formatSize(sz), style = MaterialTheme.typography.labelSmall, color = SecondaryText)
+                                }
+                            }
+                        }
+                        if (!update.attachmentUrl.isNullOrBlank()) {
+                            TextButton(onClick = onPreviewAttachment) {
+                                Text("Open / Preview", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (approvalStatus != DailyUpdateApprovalStatus.PENDING || !update.reviewFeedback.isNullOrBlank()) {
+                val (bg, fg) = if (approvalStatus == DailyUpdateApprovalStatus.REJECTED) {
+                    SoftRedContainer to SoftRedText
+                } else {
+                    SoftGreenContainer to SoftGreenText
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            "${approvalStatus.label}${update.reviewedByName?.let { " by $it" } ?: ""}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = fg
+                        )
+                        update.reviewFeedback?.takeIf { it.isNotBlank() }?.let { fb ->
+                            Text(fb, style = MaterialTheme.typography.bodySmall, color = fg)
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -542,7 +767,7 @@ private fun DailyUpdateCard(
                 ) {
                     Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Revision History", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("History", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (canRevise) {
                     OutlinedButton(
@@ -554,7 +779,21 @@ private fun DailyUpdateCard(
                     ) {
                         Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Edit / Revise", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Revise", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (isAdmin) {
+                    Button(
+                        onClick = onReview,
+                        shape = TeamFlowButtonShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlack, contentColor = PureWhite),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("review_daily_update_button_${update.id}")
+                    ) {
+                        Icon(Icons.Outlined.RateReview, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Review", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -685,7 +924,11 @@ fun MemberPortfolioScreen(
                         }
                     }
 
-                    if (!member.bio.isNullOrBlank() || member.skills.isNotEmpty()) {
+                    val memberYear = com.example.util.ProfileFieldHelper.extractYearFromSkills(member.skills)
+                    val remainingTags = member.skills.filter {
+                        it.isNotBlank() && !com.example.util.ProfileFieldHelper.isYearValue(it)
+                    }
+                    if (!member.bio.isNullOrBlank() || !member.jobTitle.isNullOrBlank() || member.skills.isNotEmpty()) {
                         Column(
                             modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -694,14 +937,28 @@ fun MemberPortfolioScreen(
                                 Text(it, style = MaterialTheme.typography.bodyMedium, color = PrimaryBlack)
                             }
 
-                            if (member.skills.isNotEmpty()) {
+                            if (!member.jobTitle.isNullOrBlank() || memberYear.isNotBlank() || remainingTags.isNotEmpty()) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    member.skills.forEach { skill ->
+                                    member.jobTitle?.takeIf { it.isNotBlank() }?.let { dept ->
                                         PillBadge(
-                                            text = skill,
+                                            text = "Department: $dept",
+                                            containerColor = SoftBlueContainer,
+                                            contentColor = SoftBlueText
+                                        )
+                                    }
+                                    if (memberYear.isNotBlank()) {
+                                        PillBadge(
+                                            text = "Year: $memberYear",
+                                            containerColor = SoftLavender,
+                                            contentColor = SoftLavenderText
+                                        )
+                                    }
+                                    remainingTags.forEach { tag ->
+                                        PillBadge(
+                                            text = tag,
                                             containerColor = SoftLavender,
                                             contentColor = SoftLavenderText
                                         )
@@ -895,10 +1152,8 @@ fun MemberPortfolioScreen(
                                 color = PrimaryBlack,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(Modifier.width(8.dp))
-                            TaskPriorityBadge(task.parsedPriority)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             TaskStatusBadge(task.parsedStatus)
@@ -926,6 +1181,7 @@ fun MemberPortfolioScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PortfolioEditorDialog(
     member: TeamMember,
@@ -940,9 +1196,13 @@ private fun PortfolioEditorDialog(
     ) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf(member.displayName) }
-    var jobTitle by rememberSaveable { mutableStateOf(member.jobTitle ?: "") }
+    var department by rememberSaveable { mutableStateOf(member.jobTitle ?: "") }
     var bio by rememberSaveable { mutableStateOf(member.bio ?: "") }
-    var skillsText by rememberSaveable { mutableStateOf(member.skills.joinToString(", ")) }
+    var selectedYear by rememberSaveable {
+        mutableStateOf(com.example.util.ProfileFieldHelper.extractYearFromSkills(member.skills))
+    }
+    var deptMenuExpanded by remember { mutableStateOf(false) }
+    var yearDropdownExpanded by remember { mutableStateOf(false) }
     var achievementsText by rememberSaveable { mutableStateOf(member.achievements.joinToString("\n")) }
     var samplesText by rememberSaveable { mutableStateOf(member.workSamples.joinToString("\n")) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -964,42 +1224,97 @@ private fun PortfolioEditorDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 440.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it; errorMsg = null },
-                    label = { Text("Display Name *") },
+                    label = { Text("Full Name *") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = jobTitle,
-                    onValueChange = { jobTitle = it },
-                    label = { Text("Role / Job Title") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = department,
+                        onValueChange = { department = it },
+                        label = { Text("Department") },
+                        placeholder = { Text("e.g. CSE") },
+                        trailingIcon = {
+                            IconButton(onClick = { deptMenuExpanded = true }) {
+                                Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Choose department")
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = deptMenuExpanded,
+                        onDismissRequest = { deptMenuExpanded = false }
+                    ) {
+                        com.example.util.ProfileFieldHelper.DEPARTMENT_OPTIONS.forEach { deptOption ->
+                            DropdownMenuItem(
+                                text = { Text(deptOption) },
+                                onClick = {
+                                    department = deptOption
+                                    deptMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                ExposedDropdownMenuBox(
+                    expanded = yearDropdownExpanded,
+                    onExpandedChange = { yearDropdownExpanded = !yearDropdownExpanded }
+                ) {
+                    OutlinedTextField(
+                        value = selectedYear.ifBlank { "Not specified" },
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Year") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = yearDropdownExpanded)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = yearDropdownExpanded,
+                        onDismissRequest = { yearDropdownExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Not specified") },
+                            onClick = {
+                                selectedYear = ""
+                                yearDropdownExpanded = false
+                            }
+                        )
+                        com.example.util.ProfileFieldHelper.YEAR_OPTIONS.forEach { yearOption ->
+                            DropdownMenuItem(
+                                text = { Text(yearOption) },
+                                onClick = {
+                                    selectedYear = yearOption
+                                    yearDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = bio,
                     onValueChange = { bio = it },
                     label = { Text("Bio & Focus Area") },
                     minLines = 2,
                     maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = skillsText,
-                    onValueChange = { skillsText = it },
-                    label = { Text("Skills (comma separated)") },
                     shape = RoundedCornerShape(14.dp),
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth()
@@ -1036,9 +1351,9 @@ private fun PortfolioEditorDialog(
                     } else {
                         onSave(
                             cleanName,
-                            jobTitle.trim().ifBlank { null },
+                            department.trim().ifBlank { null },
                             bio.trim().ifBlank { null },
-                            skillsText.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                            com.example.util.ProfileFieldHelper.mergeYearIntoSkills(selectedYear, member.skills),
                             achievementsText.lines().map { it.trim() }.filter { it.isNotBlank() },
                             samplesText.lines().map { it.trim() }.filter { it.isNotBlank() }
                         )
